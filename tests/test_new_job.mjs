@@ -192,3 +192,27 @@ test("small browser drag can copy without an extra confirmation step", () => {
 
   assert.equal(shouldConfirmBrowserUploadForTest([smallBrowserFile]), false);
 });
+
+test("new job shows one-click platform profiles that mirror the profile select", () => {
+  const html = renderNewJobFormForTest();
+  const choices = html.slice(html.indexOf('class="profile-choices"'), html.indexOf("</fieldset>"));
+
+  for (const value of ["douyin", "bilibili", "youtube_shorts", "fast"]) {
+    assert.match(choices, new RegExp(`type="radio" name="profile-choice" value="${value}" />`));
+  }
+  assert.match(choices, /type="radio" name="profile-choice" value="" checked \/>/, "Custom stays the default choice");
+  assert.ok(html.indexOf('class="profile-choices"') < html.indexOf('id="workflow-profile"'), "quick choices come before the full select");
+  assert.match(html, /id="workflow-profile"/);
+});
+
+test("the start button sits in a sticky run bar after the wizard steps", () => {
+  const html = renderNewJobFormForTest();
+  const css = readFileSync(new URL("../web/css/style.css", import.meta.url), "utf8");
+  const bar = html.slice(html.indexOf('class="new-job-run-bar"'));
+
+  assert.ok(html.indexOf('class="new-job-run-bar"') > html.indexOf('id="new-step-run"'));
+  assert.match(bar, /id="form-error"/);
+  assert.match(bar, /class="button primary" type="submit"/);
+  assert.equal((html.match(/type="submit"/g) || []).length, 1, "there is still exactly one start button");
+  assert.match(css, /\.new-job-run-bar\s*\{[^}]*position:\s*sticky;[^}]*bottom:/s);
+});

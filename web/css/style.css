@@ -1328,7 +1328,53 @@ canvas.timeline.is-panning { cursor: grabbing; }
   font-size: 14px;
 }
 .wizard-step-run { grid-column: 1 / -1; }
-.wizard-step-run .button.primary { width: 100%; }
+
+/* Start stays reachable: the run bar sticks to the bottom of the viewport while the form is on screen. */
+.new-job-run-bar {
+  position: sticky;
+  bottom: var(--space-4);
+  z-index: var(--z-sticky);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-glass);
+  box-shadow: 0 8px 24px var(--shadow-floating);
+}
+/* Between the mobile layout and wide screens the fixed shortcut-help button would sit over the bar's right end. */
+@media (min-width: 861px) and (max-width: 1320px) {
+  .new-job-run-bar { margin-right: var(--space-16); }
+}
+.new-job-run-bar #form-error { flex: 1; min-width: 0; }
+.new-job-run-bar #form-error:empty { display: none; }
+.new-job-run-bar .button.primary { min-width: 240px; }
+
+/* One-click platform profiles mirror the full profile select below them. */
+.profile-choices { min-width: 0; margin: 0 0 var(--space-4); padding: 0; border: 0; }
+.profile-choices legend { margin-bottom: var(--space-2); padding: 0; font-weight: 600; color: var(--text-primary); }
+.profile-choice-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.profile-choice { position: relative; }
+.profile-choice span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+}
+.profile-choice span:hover { border-color: var(--border-hover); color: var(--text-primary); }
+.profile-choice input:checked + span { border-color: var(--accent); background: var(--accent-dim); color: var(--accent-text); }
+.profile-choice input:focus-visible + span { outline: var(--focus-ring); outline-offset: 2px; }
 
 .new-job-disclosure {
   border-top: 1px solid var(--border);
