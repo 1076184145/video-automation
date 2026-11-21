@@ -414,7 +414,9 @@ kbd {
 .thumb { border-radius: var(--radius-md); background: var(--bg-elevated); min-height: 80px; overflow: hidden; border: 1px solid var(--border); position: relative; }
 .thumb img { width: 100%; height: 100%; min-height: 120px; object-fit: cover; display: block; transition: transform var(--transition); }
 .job-card:hover .thumb img { transform: scale(1.02); }
-.dashboard-actionable { display: grid; gap: 14px; }
+.dashboard-actionable,
+.dashboard-ready { display: grid; gap: 14px; }
+.dashboard-filters[hidden] { display: none; }
 .section-heading {
   display: flex;
   align-items: flex-end;
@@ -1924,6 +1926,19 @@ details[open] > summary .settings-disclosure {
   color: var(--text-primary);
 }
 
+.onboarding-empty > p {
+  max-width: 640px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.onboarding-health-link {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.onboarding-health-link:hover { color: var(--text-primary); }
+
 .error-hint {
   display: grid;
   gap: 10px;
@@ -2480,7 +2495,8 @@ select { color-scheme: light; }
 
 /* Review inbox: open rows instead of nested cards */
 .dashboard-actionable,
-.dashboard-processing {
+.dashboard-processing,
+.dashboard-ready {
   gap: var(--space-6);
   margin-bottom: var(--space-12);
 }
@@ -2528,6 +2544,10 @@ select { color-scheme: light; }
 .dashboard-history { margin-top: 0; padding-top: var(--space-4); }
 
 .queue-panel > .section-heading { margin-bottom: var(--space-4); }
+/* An empty queue on the review inbox collapses to one row below the jobs; pause stays reachable. */
+#queue-panel.is-empty .queue-panel { margin: var(--space-6) 0; padding-top: var(--space-4); border-top: 1px solid var(--border); }
+#queue-panel.is-empty .queue-panel > .section-heading { align-items: center; margin-bottom: 0; }
+#queue-panel.is-empty .queue-empty { display: none; }
 .queue-list { border-block: 1px solid var(--border); }
 .queue-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: var(--space-4); align-items: center; min-height: 88px; padding: var(--space-3) 0; border-bottom: 1px solid var(--border); }
 .queue-row:last-child { border-bottom: 0; }

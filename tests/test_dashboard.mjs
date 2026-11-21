@@ -211,3 +211,45 @@ test("review inbox separates processing work and shows project context", () => {
   assert.match(html, /每周直播精选/);
   assert.match(html, /最近完成/);
 });
+
+test("first-run empty state says what the product does and starts with import", () => {
+  const html = renderDashboardJobsForTest([]);
+
+  assert.match(html, /把本地长录播整理成可审核的短视频/);
+  assert.match(html, /不需要 API Key/);
+  assert.match(html, /不会修改原视频/);
+  const steps = html.slice(html.indexOf("onboarding-steps"), html.indexOf("</div>", html.indexOf("onboarding-steps")));
+  assert.ok(steps.indexOf("拖入录播") < steps.indexOf("抖音"), "import comes before choosing a profile");
+  assert.ok(!steps.includes('href="#/health"'), "environment repair is no longer step one");
+  assert.match(html, /class="onboarding-health-link" href="#\/health"/);
+});
+
+test("finished jobs with a final video are surfaced as ready to post while history stays collapsed", () => {
+  const finished = (index, files) => ({
+    job_dir: `D:/jobs/finished-${index}`,
+    source_path: `D:/videos/finished-${index}.mp4`,
+    status: "done",
+    created_at: `2026-06-0${index}T10:00:00Z`,
+    updated_at: `2026-06-0${index}T11:00:00Z`,
+    files,
+  });
+  const withFinal = [{ name: "final.mp4" }];
+  const html = renderDashboardJobsForTest([
+    finished(1, withFinal), finished(2, withFinal), finished(3, withFinal), finished(4, withFinal), finished(5, []),
+  ]);
+
+  const ready = html.slice(html.indexOf('class="dashboard-ready"'), html.indexOf("dashboard-history"));
+  assert.match(ready, /可以发布/);
+  assert.match(ready, /finished-4\.mp4/);
+  assert.match(ready, /finished-2\.mp4/);
+  assert.doesNotMatch(ready, /finished-1\.mp4/, "only the three most recent finished videos are surfaced");
+  assert.doesNotMatch(ready, /finished-5\.mp4/, "jobs without final.mp4 are not called ready to post");
+  assert.match(html, /<details class="dashboard-history">/);
+  assert.match(html, /finished-5\.mp4/);
+});
+
+test("no ready-to-post section is rendered when no finished job has a final video", () => {
+  const html = renderDashboardJobsForTest(jobs);
+
+  assert.doesNotMatch(html, /dashboard-ready/);
+});

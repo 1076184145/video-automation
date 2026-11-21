@@ -9,13 +9,16 @@ import { compareJobs, groupedBatches, MAX_RENDERED_JOBS, renderJobCard, renderJo
 import { animateContentRefresh, removeWithMotion } from "./motion.js";
 import { showToast } from "./toast.js";
 import { emptyState, errorState, skeletonGrid } from "./ui-states.js";
-import { escapeHtml, jobName, statusGroup } from "./utils.js";
+import { escapeHtml, fileMap, jobName, statusGroup } from "./utils.js";
 
 // Dashboard controller: owns job/queue/health state, polling, SSE updates,
 // and section composition. Card markup lives in job-card.js; shared loading /
 // empty / error states live in ui-states.js.
 
 export { MAX_RENDERED_JOBS };
+
+// How many recent finished jobs with a final video the review inbox shows uncollapsed.
+export const READY_TO_POST_LIMIT = 3;
 
 let filter = "all";
 let search = "";
@@ -265,9 +268,9 @@ function pageShell() {
     <div class="pill-row dashboard-filters">${["all", "processing", "review", "done", "failed"].map((item) => `
       <button class="pill ${filter === item ? "active" : ""}" data-filter="${item}">${t(`status.${item}`)}</button>
     `).join("")}</div>
-    <div id="queue-panel"></div>
     <div id="health-banner"></div>
     <div id="dashboard-jobs">${skeletonGrid(4)}</div>
+    <div id="queue-panel"></div>
   `;
 }
 
@@ -284,7 +287,10 @@ function updateQueue(queue) {
   const removedRows = Array.from(target.querySelectorAll("[data-queue-id]"))
     .filter((row) => !nextIds.has(String(row.dataset.queueId || "")));
   const commit = () => {
-    if (lastQueueKey === key && target.isConnected) target.innerHTML = html;
+    if (lastQueueKey !== key || !target.isConnected) return;
+    target.innerHTML = html;
+    // An empty queue collapses to one compact row; pause/resume stays available.
+    target.classList.toggle("is-empty", nextIds.size === 0);
   };
   if (!removedRows.length) {
     commit();
@@ -354,6 +360,8 @@ function updateJobs(jobs, projects = [], { animate = false } = {}) {
   if (key === lastJobsKey) return;
   lastJobsKey = key;
   target.innerHTML = renderDashboardJobsForTest(jobs, { filter, search, projects });
+  // Status filters only help once there is at least one job to filter.
+  document.querySelector(".dashboard-filters")?.toggleAttribute("hidden", jobs.length === 0);
   if (animate) animateContentRefresh(target);
 }
 
@@ -409,15 +417,16 @@ export function renderDashboardJobsForTest(jobs, state = {}) {
     }
     return emptyState({
       title: t("dashboard.empty_title"),
-      body: t("dashboard.no_jobs"),
+      body: t("dashboard.value_line"),
       className: "onboarding-empty",
       contentHtml: `
         <div class="onboarding-steps" aria-label="${t("dashboard.empty_title")}">
-          <a href="#/health"><span>1</span>${t("dashboard.empty_step_health")}</a>
-          <a href="#/new"><span>2</span>${t("dashboard.empty_step_new")}</a>
+          <a href="#/new"><span>1</span>${t("dashboard.empty_step_new")}</a>
+          <a href="#/new"><span>2</span>${t("dashboard.empty_step_profile")}</a>
           <span><span>3</span>${t("dashboard.empty_step_review")}</span>
         </div>`,
-      actionHtml: `<a class="button primary" href="#/new">+ ${t("dashboard.new_job")}</a>`
+      actionHtml: `<a class="button primary" href="#/new">+ ${t("dashboard.new_job")}</a>
+        <a class="onboarding-health-link" href="#/health">${t("dashboard.empty_step_health")}</a>`
     });
   }
   const projectNames = new Map((state.projects || []).map((project) => [project.id, project.name]));
@@ -438,6 +447,21 @@ export function renderDashboardJobsForTest(jobs, state = {}) {
   const completed = visible
     .filter((job) => statusGroup(job.status) === "done" && !activeBatchIds.has(job.batch_id))
     .sort(compareJobs);
+  // Most recent finished jobs whose final video exists; the full history stays collapsed below.
+  const ready = completed.filter((job) => fileMap(job).has("final.mp4")).slice(0, READY_TO_POST_LIMIT);
+  const readySection = ready.length
+    ? `
+      <section class="dashboard-ready">
+        <div class="section-heading">
+          <div>
+            <h2>${t("dashboard.ready_title")}</h2>
+            <p>${t("dashboard.ready_note")}</p>
+          </div>
+          <span class="badge optional">${ready.length}</span>
+        </div>
+        ${renderJobCollection(ready, projectNames)}
+      </section>`
+    : "";
   const actionableCount = visible.filter((job) => statusGroup(job.status) !== "done").length;
   const actionableContent = actionableCount
     ? renderJobCollection(actionable, projectNames)
@@ -487,6 +511,7 @@ export function renderDashboardJobsForTest(jobs, state = {}) {
       ${actionableContent}
     </section>
     ${processingSection}
+    ${readySection}
     ${history}`;
 }
 
