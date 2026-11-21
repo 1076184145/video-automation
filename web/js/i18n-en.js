@@ -297,6 +297,8 @@ export const en = {
   "job.transcript_save_locked": "This job is still processing (for example, re-rendering the review preview). You can save the transcript once it finishes.",
   "job.transcript_unsaved_draft": "Unsaved edits are kept as a local draft.",
   "job.add_clip": "Add Clip",
+  "job.clip_tools_edit": "Edit clips",
+  "job.clip_tools_selection": "Selected clips",
   "job.delete_job": "Delete Job",
   "job.delete_job_confirm": "Delete this job and all generated files?",
   "job.cancel_job": "Stop job",

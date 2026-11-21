@@ -273,6 +273,8 @@ export const zh = {
   "job.transcript_save_locked": "任务正在处理（例如重新生成审核预览），处理完成后才能保存转写文本。",
   "job.transcript_unsaved_draft": "未保存的修改已作为草稿保留在本机。",
   "job.add_clip": "添加片段",
+  "job.clip_tools_edit": "编辑片段",
+  "job.clip_tools_selection": "选中的片段",
   "job.delete_job": "删除任务",
   "job.delete_job_confirm": "确认删除这个任务及其所有产物？",
   "job.cancel_job": "结束任务",

@@ -1007,6 +1007,9 @@ canvas.timeline.is-panning { cursor: grabbing; }
 .clip-toolbar { margin-bottom: 16px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .clip-toolbar .button { flex: 0 0 auto; white-space: nowrap; }
 .clip-toolbar #clip-editor-message { flex: 1 0 100%; }
+/* Grouped clip actions: edit/history, then actions on selected clips, then Save on its own. */
+.clip-toolbar-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-right: var(--space-3); border-right: 1px solid var(--border); }
+.clip-toolbar .clip-toolbar-save { margin-left: auto; }
 
 @container clip-editor (min-width: 760px) {
   .clip-editor th:last-child, .clip-editor td:last-child {
@@ -2639,7 +2642,7 @@ select { color-scheme: light; }
 .publish-error { color: var(--status-failed) !important; }
 .publish-attempt-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 
-/* Review workspace: video and decisions share the first row; timeline stays full width. */
+/* Review workspace: preview and decisions share the first row; see the wide layout below. */
 #job-workspace-review {
   display: grid;
   grid-template-columns: minmax(0, 7fr) minmax(360px, 5fr);
@@ -2652,6 +2655,22 @@ select { color-scheme: light; }
 #job-workspace-review .detail-grid.resizable { display: grid; grid-template-columns: 1fr; gap: var(--space-4); }
 #job-workspace-review .detail-resizer { display: none; }
 #job-workspace-review .detail-grid > .panel { max-height: 520px; }
+
+/* Wide review layout: the timeline sits directly under the preview, the transcript fills the right
+   column beside both (scrolling inside its panel), and the clip editor spans the full width below. */
+@media (min-width: 1101px) {
+  #job-workspace-review > .timeline-wrap { grid-column: 1; grid-row: 2; }
+  #job-workspace-review > .detail-grid.resizable { display: contents; }
+  #job-workspace-review > .detail-grid > .panel:first-child {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: stretch;
+    max-height: none;
+    contain: size;
+    overflow: auto;
+  }
+  #job-workspace-review > .detail-grid > #clip-workspace { grid-column: 1 / -1; max-height: none; }
+}
 
 .revision-list { border-block: 1px solid var(--border); }
 .revision-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-4); align-items: center; padding: var(--space-4) 0; border-bottom: 1px solid var(--border); }

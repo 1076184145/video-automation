@@ -65,7 +65,7 @@ export function renderJobDetailShell() {
             <div id="section-transcript"></div>
           </div>
           <button class="detail-resizer" id="detail-resizer" type="button" aria-label="${t("layout.resize_panels")}" title="${t("layout.resize_panels")}"></button>
-          <div class="panel">
+          <div class="panel" id="clip-workspace">
             <h2>${t("job.clips")}</h2>
             <div id="section-clips"></div>
           </div>
