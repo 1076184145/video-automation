@@ -15,7 +15,7 @@ import {
   renderReviewBar,
   renderSourceWarning,
 } from "./job-actions.js";
-import { renderLiveProgress, renderStage, updateLiveStatus } from "./job-status.js";
+import { renderJobPhases, renderLiveProgress, renderStage, updateLiveStatus } from "./job-status.js";
 import { renderTranscript, syncKeptTranscript } from "./transcript-editor.js";
 import { renderRevisionHistory } from "./revision-history.js";
 import {
@@ -187,6 +187,7 @@ export function updateJobDetailView(
       </div>
       <span class="badge ${statusGroup(job.status)}">${t(statusLabelKey(job.status))}</span>
     </section>
+    ${renderJobPhases(job, files)}
   `);
 
   safeHtml("section-review", job.status === "needs_review" ? renderReviewActions(payload.quality) : "");

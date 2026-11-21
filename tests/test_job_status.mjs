@@ -18,7 +18,7 @@ globalThis.window = {
   addEventListener() {},
 };
 
-const { renderLiveProgress, renderStage } = await import("../web/js/job-status.js");
+const { jobPhaseStates, renderJobPhases, renderLiveProgress, renderStage } = await import("../web/js/job-status.js");
 
 test("renderStage marks an existing output as completed", () => {
   const html = renderStage("transcribe", { status: "processing" }, new Map([["transcript.json", {}]]));
@@ -105,4 +105,44 @@ test("empty live progress mount does not leave a blank panel", () => {
   const css = readFileSync(new URL("../web/css/style.css", import.meta.url), "utf8");
 
   assert.match(css, /\.live-progress:empty\s*\{\s*display:\s*none;\s*\}/);
+});
+
+const phaseFiles = (...names) => new Map(names.map((name) => [name, { name }]));
+const phases = (job, files) => Object.fromEntries(jobPhaseStates(job, files));
+
+test("job phases show what is done and that review is next before the final render", () => {
+  const files = phaseFiles("manifest.json", "transcript.json", "cuts.json", "review.mp4");
+
+  assert.deepEqual(phases({ status: "needs_review" }, files),
+    { import: "done", transcript: "done", suggestions: "done", review: "current", final: "pending" });
+});
+
+test("job phases move to the final video while it renders and back to review for approval", () => {
+  const prepared = phaseFiles("manifest.json", "transcript.json", "cuts.json", "review.mp4");
+
+  assert.deepEqual(phases({ status: "rendering_final", current_stage: "render_final" }, prepared),
+    { import: "done", transcript: "done", suggestions: "done", review: "done", final: "current" });
+  assert.deepEqual(phases({ status: "needs_review" }, phaseFiles("manifest.json", "transcript.json", "cuts.json", "final.mp4")),
+    { import: "done", transcript: "done", suggestions: "done", review: "current", final: "done" });
+});
+
+test("job phases mark everything done for a finished job and flag the first open phase on failure", () => {
+  assert.ok(Object.values(phases({ status: "done" }, phaseFiles())).every((state) => state === "done"));
+  assert.deepEqual(phases({ status: "failed", current_stage: "transcribe" }, phaseFiles("manifest.json")),
+    { import: "done", transcript: "failed", suggestions: "pending", review: "pending", final: "pending" });
+});
+
+test("job phases follow the current processing stage", () => {
+  assert.equal(phases({ status: "transcribing" }, phaseFiles("manifest.json")).transcript, "current");
+  assert.equal(phases({ status: "detecting_scenes" }, phaseFiles("manifest.json", "transcript.json")).suggestions, "current");
+});
+
+test("job phase markup is an ordered list with spoken states", () => {
+  const html = renderJobPhases({ status: "needs_review" }, phaseFiles("manifest.json", "transcript.json", "cuts.json"));
+
+  assert.match(html, /<ol class="job-phases" aria-label="Progress">/);
+  assert.equal((html.match(/<li class="job-phase /g) || []).length, 5);
+  assert.match(html, /class="job-phase phase-review current"/);
+  assert.match(html, /<span class="sr-only">in progress<\/span>/);
+  assert.match(html, /<span class="sr-only">not started<\/span>/);
 });

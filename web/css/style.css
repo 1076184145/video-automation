@@ -759,6 +759,19 @@ kbd {
 .stage.current { color: var(--status-processing); font-weight: 600; }
 .stage.failed .stage-dot { background: var(--status-failed); color: #fff; border-color: var(--status-failed); }
 .stage.failed { color: var(--status-failed); }
+
+/* Job header: five creator-level phases derived from the pipeline stages above. */
+.job-phases { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin: calc(-1 * var(--space-3)) 0 var(--space-6); padding: 0; list-style: none; }
+.job-phase { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-muted); font-size: 13px; font-weight: 600; }
+.job-phase + .job-phase::before { content: ""; width: var(--space-6); height: 1px; background: var(--border-hover); }
+.job-phase-dot { display: inline-grid; place-items: center; width: 20px; height: 20px; border: 2px solid var(--border-hover); border-radius: var(--radius-full); font-size: 11px; line-height: 1; }
+.job-phase.done { color: var(--text-secondary); }
+.job-phase.done .job-phase-dot { background: var(--status-done); border-color: var(--status-done); color: var(--on-accent); }
+.job-phase.current { color: var(--text-primary); }
+.job-phase.current .job-phase-dot { border-color: var(--status-processing); box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-processing) 22%, transparent); }
+.job-phase.current.phase-review .job-phase-dot { border-color: var(--status-review); box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-review) 26%, transparent); }
+.job-phase.failed { color: var(--status-failed); }
+.job-phase.failed .job-phase-dot { background: var(--status-failed); border-color: var(--status-failed); color: var(--on-accent); }
 .stage-label { font-size: 13px; white-space: nowrap; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 hsla(217, 91%, 60%, 0.4); } 70% { box-shadow: 0 0 0 10px hsla(217, 91%, 60%, 0); } 100% { box-shadow: 0 0 0 0 hsla(217, 91%, 60%, 0); } }
 
