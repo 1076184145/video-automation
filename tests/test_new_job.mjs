@@ -216,3 +216,12 @@ test("the start button sits in a sticky run bar after the wizard steps", () => {
   assert.equal((html.match(/type="submit"/g) || []).length, 1, "there is still exactly one start button");
   assert.match(css, /\.new-job-run-bar\s*\{[^}]*position:\s*sticky;[^}]*bottom:/s);
 });
+
+test("the floating run bar has a bounded height and keyboard focus stops above it", () => {
+  const css = readFileSync(new URL("../web/css/style.css", import.meta.url), "utf8");
+  const wide = css.slice(css.indexOf("@media (min-width: 861px) {", css.indexOf(".new-job-run-bar .button.primary")));
+
+  assert.match(wide, /^@media \(min-width: 861px\) \{\s*\.new-job-run-bar #form-error\s*\{[^}]*max-height:[^}]*overflow-y:\s*auto/);
+  assert.match(wide, /html:has\(\.new-job-run-bar\)\s*\{\s*scroll-padding-bottom:\s*calc\(var\(--space-/);
+  assert.match(css, /@media \(max-width: 860px\)\s*\{\s*\.new-job-run-bar\s*\{\s*position:\s*static;/);
+});

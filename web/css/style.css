@@ -1368,6 +1368,18 @@ canvas.timeline.is-panning { cursor: grabbing; }
 .new-job-run-bar #form-error { flex: 1; min-width: 0; }
 .new-job-run-bar #form-error:empty { display: none; }
 .new-job-run-bar .button.primary { min-width: 240px; }
+.new-job-run-bar #form-error > .error { padding: var(--space-3) var(--space-4); font-size: 14px; text-align: start; }
+/* The floating bar has a bounded height (message slot scrolls past ~3 lines), and keyboard focus and
+   scroll-into-view stop above it, so the bar never covers the focused field whatever the message. */
+@media (min-width: 861px) {
+  .new-job-run-bar #form-error { max-height: calc(var(--space-16) + var(--space-8)); overflow-y: auto; }
+  html:has(.new-job-run-bar) { scroll-padding-bottom: calc(var(--space-16) * 2 + var(--space-6)); }
+}
+/* Narrow layout: Start stays in flow as before, with the message on its own row above it. */
+@media (max-width: 860px) {
+  .new-job-run-bar { position: static; flex-wrap: wrap; }
+  .new-job-run-bar #form-error { flex-basis: 100%; }
+}
 
 /* One-click platform profiles mirror the full profile select below them. */
 .profile-choices { min-width: 0; margin: 0 0 var(--space-4); padding: 0; border: 0; }
