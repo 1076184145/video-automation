@@ -175,5 +175,88 @@ class ApiSecurityTests(unittest.TestCase):
         ))
 
 
+class StaticFileCacheTests(unittest.TestCase):
+    """Static files may be kept by the browser but are revalidated by content on every load."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        self.web_root = root / "web"
+        (self.web_root / "js").mkdir(parents=True)
+        (self.web_root / "index.html").write_text("<!doctype html><title>ok</title>", encoding="utf-8")
+        (self.web_root / "js" / "app.js").write_bytes(b"export const version = 1;\n")
+        job_dir = root / "jobs" / "job-a"
+        job_dir.mkdir(parents=True)
+        (job_dir / "notes.txt").write_text("job file", encoding="utf-8")
+        settings = replace(
+            Settings.load(), root=root, jobs_dir=root / "jobs", logs_dir=root / "logs", api_host="127.0.0.1",
+            api_port=0, api_allow_remote=False, api_allowed_origins=(),
+        )
+        self.server = create_server(settings, start_queue_worker=False)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        self._tmp.cleanup()
+
+    def _get(self, path: str, **headers: str):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            connection.request("GET", path, headers={"Host": f"127.0.0.1:{self.server.server_port}", **headers})
+            response = connection.getresponse()
+            return response.status, dict(response.getheaders()), response.read(), response.version
+        finally:
+            connection.close()
+
+    def test_static_files_revalidate_and_unchanged_files_answer_304(self) -> None:
+        for path in ("/", "/static/js/app.js"):
+            with self.subTest(path=path):
+                status, headers, body, version = self._get(path)
+                self.assertEqual((status, version), (200, 11))
+                self.assertTrue(body)
+                self.assertEqual(headers["Cache-Control"], "no-cache")
+                self.assertEqual(headers["Connection"], "close")
+                self.assertRegex(headers["ETag"], r'^"[0-9a-f]{16}"$')
+
+                status, revalidated, body, version = self._get(path, **{"If-None-Match": headers["ETag"]})
+                self.assertEqual((status, version), (304, 11))
+                self.assertEqual(body, b"")
+                self.assertEqual(revalidated["ETag"], headers["ETag"])
+                self.assertEqual(revalidated["Cache-Control"], "no-cache")
+                self.assertEqual(revalidated["Connection"], "close")
+
+    def test_changed_static_file_is_sent_again_even_with_the_same_size_and_mtime(self) -> None:
+        script = self.web_root / "js" / "app.js"
+        _, headers, old_body, _ = self._get("/static/js/app.js")
+        stat = script.stat()
+        script.write_bytes(b"export const version = 2;\n")
+        os.utime(script, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual(script.stat().st_size, stat.st_size)
+
+        status, changed, body, _ = self._get("/static/js/app.js", **{"If-None-Match": headers["ETag"]})
+
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"export const version = 2;\n")
+        self.assertNotEqual(body, old_body)
+        self.assertNotEqual(changed["ETag"], headers["ETag"])
+
+    def test_if_none_match_accepts_lists_weak_tags_and_wildcard(self) -> None:
+        etag = self._get("/static/js/app.js")[1]["ETag"]
+        for value, expected in ((f'"other", W/{etag}', 304), ("*", 304), ('"other"', 200), ("", 200)):
+            with self.subTest(if_none_match=value):
+                self.assertEqual(self._get("/static/js/app.js", **{"If-None-Match": value})[0], expected)
+
+    def test_job_files_keep_their_uncached_http_1_0_response(self) -> None:
+        status, headers, body, version = self._get("/jobs/job-a/files/notes.txt")
+
+        self.assertEqual((status, version, body), (200, 10, b"job file"))
+        self.assertNotIn("ETag", headers)
+        self.assertNotIn("Cache-Control", headers)
+        self.assertNotIn("Connection", headers)
+
+
 if __name__ == "__main__":
     unittest.main()

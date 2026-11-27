@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import mimetypes
 from datetime import datetime
@@ -23,6 +24,21 @@ mimetypes.add_type("font/woff2", ".woff2")
 
 CHUNK_SIZE = 1024 * 1024
 MAX_JSON_BODY_SIZE = 2 * 1024 * 1024
+# The browser may keep static files but must revalidate them on every load: an unchanged file is answered with
+# 304, and a changed file is sent again because its ETag is derived from its content.
+STATIC_CACHE_CONTROL = "no-cache"
+
+
+def _static_etag(path: Path) -> str:
+    return '"' + hashlib.sha256(path.read_bytes()).hexdigest()[:16] + '"'
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    for candidate in (if_none_match or "").split(","):
+        candidate = candidate.strip()
+        if candidate == "*" or candidate.removeprefix("W/") == etag:
+            return True
+    return False
 
 
 class CoreHTTPRoutes:
@@ -247,12 +263,30 @@ class CoreHTTPRoutes:
             self._json({"error": "not found"}, status=404)
             return
         content_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+        etag = _static_etag(path)
+        # Chromium's HTTP cache revalidates with an ETag only on HTTP/1.1 responses (on HTTP/1.0 it would need
+        # Last-Modified, which cannot tell apart two edits within one second). The server still closes the
+        # connection after each request, and _send_status says so.
+        self.protocol_version = "HTTP/1.1"
+        if _etag_matches(self.headers.get("If-None-Match"), etag):
+            self._send_status(304)
+            self._cors_headers()
+            self.send_header("Cache-Control", STATIC_CACHE_CONTROL)
+            self.send_header("ETag", etag)
+            self.end_headers()
+            return
         self._send_file(
             path,
             content_type,
             attachment=False,
-            cache_control="no-store, max-age=0",
+            cache_control=STATIC_CACHE_CONTROL,
+            etag=etag,
         )
+
+    def _send_status(self, code: int) -> None:
+        self.send_response(code)
+        if self.protocol_version != "HTTP/1.0":
+            self.send_header("Connection", "close")
 
     def _send_file(
         self,
@@ -261,12 +295,13 @@ class CoreHTTPRoutes:
         *,
         attachment: bool,
         cache_control: str | None = None,
+        etag: str | None = None,
     ) -> None:
         size = path.stat().st_size
         range_header = self.headers.get("Range")
         byte_range = parse_range(range_header, size) if range_header else None
         if range_header and byte_range is None:
-            self.send_response(416)
+            self._send_status(416)
             self._cors_headers()
             self.send_header("Content-Range", f"bytes */{size}")
             self.send_header("Accept-Ranges", "bytes")
@@ -274,13 +309,15 @@ class CoreHTTPRoutes:
             return
         start, end = byte_range if byte_range else (0, max(0, size - 1))
         content_length = max(0, end - start + 1)
-        self.send_response(206 if byte_range else 200)
+        self._send_status(206 if byte_range else 200)
         self._cors_headers()
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(content_length))
         self.send_header("Accept-Ranges", "bytes")
         if cache_control:
             self.send_header("Cache-Control", cache_control)
+        if etag:
+            self.send_header("ETag", etag)
         if byte_range:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         if attachment:
