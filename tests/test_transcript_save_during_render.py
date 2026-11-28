@@ -1045,6 +1045,48 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self.assertEqual(load_job(self.job_dir / "job.json").status, "needs_review")
         self.assertEqual(self.queue.get(queue_id), running)
 
+    def _queue_row(self) -> dict | None:
+        return self.queue.get_by_job("job-one")
+
+    def test_rerun_whose_queue_write_fails_changes_nothing_and_a_retry_queues_it_once(self) -> None:
+        # A real SQLite failure in the queue transaction: inserting the job's first row, or updating its finished row.
+        for path in ("insert", "update"):
+            with self.subTest(path=path):
+                if path == "update":
+                    queue_id = self._start_managed_render()
+                    self.queue.complete(queue_id)
+                else:
+                    with sqlite3.connect(library_database_path(self.settings)) as connection:
+                        connection.execute("DELETE FROM task_queue WHERE job_name = 'job-one'")
+                    connection.close()
+                self._write_job("failed")
+                job = load_job(self.job_dir / "job.json")
+                job.error, job.error_advice = "previous run failed", {"title": "previous advice"}
+                job.save()
+                prior = (job.status, job.error, job.error_advice)
+                row_before = self._queue_row()
+                event = "INSERT" if path == "insert" else "UPDATE"
+                self._sql_trigger(f"CREATE TRIGGER fail_queue_write BEFORE {event} ON task_queue "
+                                  "BEGIN SELECT RAISE(ABORT, 'injected queue write failure'); END")
+                status, body = self._post("/jobs/job-one/rerun", {"stage": "render_review"})
+                self.assertEqual(status, 500, body)
+                self.assertEqual(body["error"]["code"], "rerun_not_queued")
+                self.assertTrue(body["error"]["retryable"])
+                restored = load_job(self.job_dir / "job.json")
+                self.assertEqual((restored.status, restored.error, restored.error_advice), prior)
+                self.assertEqual(self._queue_row(), row_before)  # absent for insert, unchanged for update
+                self.assertIsNone(self.queue.claim_next(worker_pid=os.getpid()))
+                self._sql_trigger("DROP TRIGGER fail_queue_write")
+                status, body = self._post("/jobs/job-one/rerun", {"stage": "render_review"})
+                self.assertEqual(status, 202, body)
+                self.assertEqual(load_job(self.job_dir / "job.json").status, "queued")
+                claimed = self.queue.claim_next(worker_pid=os.getpid())
+                self.assertEqual((claimed["job_name"], claimed["retry_stage"]), ("job-one", "render_review"))
+                self.assertIsNone(self.queue.claim_next(worker_pid=os.getpid()))  # exactly one claimable item
+                self._finish_render(str(claimed["id"]))
+                self.assertEqual(load_job(self.job_dir / "job.json").status, "needs_review")
+                self.assertEqual(self._queue_row()["status"], "completed")
+
 
 if __name__ == "__main__":
     unittest.main()

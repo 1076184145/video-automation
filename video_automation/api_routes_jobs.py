@@ -344,17 +344,26 @@ class JobRoutes:
             # item becomes pending together with its stage, so a worker never starts on a finished-looking
             # job or on a plain item without the stage.
             previous = (job.status, job.error, job.error_advice)
-            job.set_status("queued")
+            try:
+                job.set_status("queued")
+            except Exception:
+                logging.getLogger(__name__).exception("Could not mark %s queued for a rerun", job.job_dir.name)
+                self._json(_rerun_not_queued(restored=True), status=500)
+                return
             try:
                 queue_item = queue_repository.queue_stage_rerun(job.job_dir.name, stage, queued_payload)
-            except ValueError:
-                # Another path made the item active in the meantime: leave the job as it was.
-                job.status, job.error, job.error_advice = previous
-                job.save()
-                self._json(
-                    {"error": "another managed task is already active for this job"},
-                    status=409,
-                )
+            except Exception as exc:
+                # Nothing was queued (the queue transaction rolled back, or another path made the item active
+                # meanwhile): put the job back as it was.
+                restored = _restore_job_fields(job, previous)
+                if isinstance(exc, ValueError):
+                    self._json(
+                        {"error": "another managed task is already active for this job"},
+                        status=409,
+                    )
+                else:
+                    logging.getLogger(__name__).exception("Could not queue the rerun of %s", job.job_dir.name)
+                    self._json(_rerun_not_queued(restored=restored), status=500)
                 return
         response = self._job_payload(job, include_runtime=True)
         response["queue"] = queue_item
@@ -552,6 +561,24 @@ class JobRoutes:
             },
             status=202,
         )
+
+
+def _restore_job_fields(job: Job, previous: tuple[Any, Any, Any]) -> bool:
+    job.status, job.error, job.error_advice = previous
+    try:
+        job.save()
+    except Exception:
+        logging.getLogger(__name__).exception("Could not restore the status of %s", job.job_dir.name)
+        return False
+    return True
+
+
+def _rerun_not_queued(*, restored: bool) -> dict[str, Any]:
+    message = "The rerun could not be queued; nothing was changed. Try again."
+    if not restored:
+        message = ("The rerun could not be queued, and the job could not be put back: it shows as queued until "
+                   "it is canceled. Try again after canceling it.")
+    return structured_error("rerun_not_queued", message, retryable=True)
 
 
 def _job_runtime_for(api_context: Any, job: Job) -> dict[str, Any]:
