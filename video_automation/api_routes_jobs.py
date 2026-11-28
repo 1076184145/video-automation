@@ -626,22 +626,43 @@ def _record_revision_and_status(
 ) -> dict[str, Any]:
     """The last step of a review save: its revision, then the needs_review status. The revision comes first,
     so job.json is never rewritten when it fails, and it is removed again if the status write fails."""
+    key = _held_transcript_key(job)
+    _remove_leftover_revision(settings, key)
     revision = record_job_revision(settings, job.job_dir.name, kind, payload, summary=summary)
     try:
         job.set_status("needs_review")
-    except BaseException:
-        _remove_revision(settings, revision)
-        raise
+    except BaseException as exc:
+        if _remove_revision(settings, revision) or not isinstance(exc, Exception):
+            raise
+        # Both writes failed: the history lists a revision for an edit that was not saved. Say so, and
+        # remove it before this job's next save records its own.
+        with _held_transcripts_lock:
+            _leftover_revisions[key] = revision
+        raise RuntimeError(
+            f"{exc} (revision {revision.get('revision')} of this failed save could not be removed "
+            "and is still listed in the revision history)"
+        ) from exc
     return revision
 
 
-def _remove_revision(settings: Any, revision: dict[str, Any]) -> None:
+def _remove_revision(settings: Any, revision: dict[str, Any]) -> bool:
     try:
         repository_for(settings).delete_revision(str(revision.get("id") or ""))
     except Exception:
         logging.getLogger(__name__).exception(
             "Could not remove revision %s of a failed %s save", revision.get("id"), revision.get("kind")
         )
+        return False
+    return True
+
+
+def _remove_leftover_revision(settings: Any, key: str) -> None:
+    with _held_transcripts_lock:
+        leftover = _leftover_revisions.get(key)
+    if leftover is not None and _remove_revision(settings, leftover):
+        with _held_transcripts_lock:
+            if _leftover_revisions.get(key) is leftover:
+                del _leftover_revisions[key]
 
 
 # Every file a transcript or cuts save rewrites or removes. Small files are kept in memory; render videos
@@ -718,6 +739,8 @@ _transcript_save_outcomes: dict[str, dict[str, Any]] = {}
 _transcript_save_generations: dict[str, int] = {}
 _cuts_save_generations: dict[str, int] = {}
 _cuts_saves_applying: set[str] = set()
+# A revision a failed save could not remove (its status write and the revision delete both failed).
+_leftover_revisions: dict[str, dict[str, Any]] = {}
 _held_transcripts_lock = threading.Lock()
 _transcript_apply_locks: dict[str, threading.Lock] = {}
 

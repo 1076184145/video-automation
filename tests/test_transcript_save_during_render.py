@@ -643,6 +643,50 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self.assertEqual(self._revision_texts(), [["edited line", "second line"]])
         self.assertEqual(load_job(self.job_dir / "job.json").status, "needs_review")
 
+    # --- double fault: the status write and the revision delete both fail (409 follow-up item 7) ----------------
+
+    LEFTOVER_NOTE = "of this failed save could not be removed and is still listed in the revision history"
+
+    def _double_fault(self):
+        denied = PermissionError(13, "Access is denied", "job.json")
+        return (patch("video_automation.jobs.write_json_atomic", side_effect=denied),
+                patch.object(LibraryRepository, "delete_revision",
+                             side_effect=sqlite3.OperationalError("injected revision delete failure")))
+
+    def test_double_fault_on_a_direct_save_says_so_and_the_retry_leaves_one_revision(self) -> None:
+        self._make_approvable()
+        self._write_job("done")
+        before, state_before = self._job_files(), self._job_state()
+        status_fault, delete_fault = self._double_fault()
+        with status_fault, delete_fault:
+            status, body = self._save(self._edited("edited line", "second line"))
+        self.assertEqual(status, 400, body)
+        self.assertIn("Access is denied", body["error"])
+        self.assertIn(f"revision 1 {self.LEFTOVER_NOTE}", body["error"])
+        self.assertEqual(self._save_state(), {"state": "failed", "error": body["error"]})
+        self.assertEqual(self._job_files(), before)  # the files and job.json are restored as on a single fault
+        self.assertEqual(self._job_state(), state_before)
+        self._no_backup_left()
+        self.assertEqual(self._revision_texts(), [["edited line", "second line"]])  # what the history shows now
+        status, body = self._save(self._edited("edited line", "second line"))  # both faults gone
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["revision"]["revision"], 1)
+        self.assertEqual(self._revision_texts(), [["edited line", "second line"]])  # one revision for the edit
+
+    def test_double_fault_on_a_held_apply_is_reported_and_the_retry_leaves_one_revision(self) -> None:
+        release = self._held_edit_on_a_released_job()  # held edit pending on an idle job, applier at the barrier
+        status_fault, delete_fault = self._double_fault()
+        with status_fault, delete_fault:
+            release.set()
+            self.assertTrue(self._wait_for(lambda: (self._save_state() or {}).get("state") == "failed"))
+        state = self._save_state()
+        self.assertIn("Access is denied", state["error"])
+        self.assertIn(self.LEFTOVER_NOTE, state["error"])
+        self.assertEqual(self._texts(), ["original line", "second line"])
+        status, body = self._save(self._edited("held edit", "second line"))
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self._revision_texts(), [["held edit", "second line"]])
+
     def _fail_the_second_correction(self) -> None:
         # The first subtitle correction is stored, the second fails: a partial preference write.
         self._sql_trigger(
