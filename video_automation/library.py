@@ -7,7 +7,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from .io_utils import _decode
 
@@ -421,7 +421,10 @@ class LibraryRepository:
         payload: dict[str, Any],
         *,
         summary: str = "",
+        before_commit: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
+        """Insert a revision. ``before_commit`` (given the new revision) runs inside the same transaction, after
+        the row is read back: if it raises, the revision is rolled back, so the two succeed or fail together."""
         normalized_job = str(job_name or "").strip()
         normalized_kind = str(kind or "").strip()
         if not normalized_job:
@@ -456,6 +459,8 @@ class LibraryRepository:
             # INSERT is rolled back with it, so a caller never gets an error for a revision that was kept.
             stored = connection.execute("SELECT * FROM revisions WHERE id = ?", (revision_id,)).fetchone()
             created = self._revision_payload(stored, include_payload=True) if stored else {}
+            if before_commit is not None:
+                before_commit(created)
         return created
 
     def delete_revision(self, revision_id: str) -> bool:

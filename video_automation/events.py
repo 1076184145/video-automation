@@ -25,6 +25,7 @@ _CONDITION = threading.Condition()
 _NEXT_ID = itertools.count(1)
 _EVENT_DATABASE: Path | None = None
 _DATABASE_LOCK = threading.Lock()
+_DEFERRED = threading.local()
 
 
 def configure_event_store(database_path: Path | str | None) -> None:
@@ -36,7 +37,28 @@ def configure_event_store(database_path: Path | str | None) -> None:
             _ensure_database(path)
 
 
+@contextmanager
+def deferred_events() -> Iterator[None]:
+    """Hold this thread's events until the block ends, then publish them; drop them if the block fails.
+
+    For writes made while this thread holds a write transaction on the event database's file: publishing
+    there would wait for that transaction (up to the busy timeout) and then lose the stored event."""
+    held: list[tuple[str, dict[str, Any]]] = []
+    outer = getattr(_DEFERRED, "events", None)
+    _DEFERRED.events = held
+    try:
+        yield
+    finally:
+        _DEFERRED.events = outer
+    for event_type, payload in held:
+        publish_event(event_type, payload)
+
+
 def publish_event(event_type: str, payload: dict[str, Any]) -> None:
+    held = getattr(_DEFERRED, "events", None)
+    if held is not None:
+        held.append((event_type, payload))
+        return
     event = _publish_database_event(event_type, payload)
     if event is None:
         event = ServerEvent(next(_NEXT_ID), event_type, payload)
