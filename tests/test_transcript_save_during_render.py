@@ -761,6 +761,100 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self.assertEqual(self._texts(), ["edited line", "second line"])
         self.assertEqual(self._transcript_revisions(), 1)
 
+    # --- "Save cuts" against Approve, and a failed cuts save (409 follow-up item 3) ---------------------------
+
+    CLIPS = [{"start": 0.0, "end": 10.0, "keep": True}, {"start": 10.0, "end": 20.0, "keep": True}]
+
+    def _write_cuts(self) -> None:
+        (self.job_dir / "cuts.json").write_text(json.dumps({
+            "duration_seconds": 30, "clips": self.CLIPS, "transcript_segments": [], "invalid_segments": [],
+            "highlight_signals": {"scene_count": 0, "scenes": []},
+        }), encoding="utf-8")
+
+    def _save_cuts(self, clips: list[dict]) -> tuple[int, dict]:
+        return self._post("/jobs/job-one/cuts", {"clips": clips})
+
+    def _dropped_clip(self) -> list[dict]:
+        return [self.CLIPS[0], dict(self.CLIPS[1], keep=False)]
+
+    def _cuts_revisions(self) -> int:
+        return sum(1 for item in repository_for(self.settings).list_revisions("job-one") if item.get("kind") == "cuts")
+
+    def _cuts_ready_for_approval(self, status: str = "needs_review") -> None:
+        self._make_approvable()
+        self._write_cuts()
+        self._write_job(status)
+
+    def test_cuts_save_while_approval_is_paused_after_its_gate_makes_approval_fail(self) -> None:
+        # Approve passed the real gate on the old cuts and review video; a cuts save then replaced both.
+        self._cuts_ready_for_approval()
+        entered, release = threading.Event(), threading.Event()
+        approval = self._approve_in_thread(entered, release)
+        self.assertTrue(entered.wait(10), "approval did not reach the barrier")
+        try:
+            status, body = self._save_cuts(self._dropped_clip())  # not blocked by the paused approval
+            self.assertEqual(status, 200, body)
+        finally:
+            release.set()
+        approval["thread"].join(10)
+        approval["patcher"].stop()
+        self.assertEqual(approval["response"],
+                         (409, {"error": "the clips were saved during approval; review the job and approve again"}))
+        self.assertEqual(load_job(self.job_dir / "job.json").status, "needs_review")
+        self.assertFalse((self.job_dir / "review.mp4").exists())
+        self.assertEqual(self._cuts_revisions(), 1)
+
+    def test_approval_while_a_cuts_save_is_being_applied_is_refused(self) -> None:
+        self._cuts_ready_for_approval()
+        entered, release = threading.Event(), threading.Event()
+        self.hooks["generate_clipped_ass_subtitles"] = lambda: (entered.set(), release.wait(10))
+        result: dict = {}
+        saver = threading.Thread(target=lambda: result.setdefault("cuts", self._save_cuts(self._dropped_clip())))
+        saver.start()
+        try:
+            self.assertTrue(entered.wait(10), "the cuts save did not reach the barrier")
+            status, body = self._post("/jobs/job-one/approve", {})  # cuts.json is already rewritten here
+        finally:
+            release.set()
+            saver.join(10)
+        self.assertEqual((status, body), (409, {"error": "a clips save is still being applied; try again in a moment"}))
+        self.assertEqual(result["cuts"][0], 200, result["cuts"])
+        self.assertEqual(load_job(self.job_dir / "job.json").status, "needs_review")
+        self.assertEqual(self._cuts_revisions(), 1)
+
+    def test_failed_cuts_save_restores_every_file_and_a_retry_saves_once(self) -> None:
+        self._cuts_ready_for_approval()
+        before, state_before = self._job_files(), self._job_state()
+
+        def fail() -> None:
+            raise RuntimeError("forced preview failure")
+        self.hooks["generate_render_preview"] = fail  # after cuts.json, the clipped subtitles and the outputs changed
+        status, body = self._save_cuts(self._dropped_clip())
+        self.assertEqual((status, body), (400, {"error": "forced preview failure"}))
+        self.assertEqual(self._job_files(), before)  # cuts.json, cuts.md and review.mp4 included
+        self.assertEqual(self._job_state(), state_before)
+        self._no_backup_left()
+        self.assertEqual(self._cuts_revisions(), 0)
+        del self.hooks["generate_render_preview"]
+        status, body = self._save_cuts(self._dropped_clip())
+        self.assertEqual(status, 200, body)
+        self.assertEqual(set(body), {"job", "cuts", "revision"})
+        self.assertEqual(body["revision"]["revision"], 1)
+        self.assertEqual(self._cuts_revisions(), 1)
+        self.assertFalse(json.loads((self.job_dir / "cuts.json").read_text(encoding="utf-8"))["clips"][1]["keep"])
+
+    def test_cuts_revision_failure_leaves_an_approved_job_and_its_files_unchanged(self) -> None:
+        self._cuts_ready_for_approval("done")
+        before, state_before = self._job_files(), self._job_state()
+        self._sql_trigger("CREATE TRIGGER fail_cuts_revision BEFORE INSERT ON revisions WHEN NEW.kind = 'cuts' "
+                          "BEGIN SELECT RAISE(ABORT, 'injected cuts revision failure'); END")
+        status, body = self._save_cuts(self._dropped_clip())
+        self.assertEqual((status, body), (400, {"error": "injected cuts revision failure"}))
+        self.assertEqual(self._job_state(), state_before)  # still "done": job.json is not rewritten
+        self.assertEqual(self._job_files(), before)
+        self._no_backup_left()
+        self.assertEqual(self._cuts_revisions(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

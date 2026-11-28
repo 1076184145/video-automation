@@ -111,8 +111,9 @@ class JobRoutes:
         key = _held_transcript_key(job)
         lock = _transcript_apply_lock(key)
         generation = _transcript_save_generation(key)
+        cuts_generation = _cuts_save_generation(key)
         if transcript_save_is_held(job) or lock.locked():
-            self._json({"error": TRANSCRIPT_SAVE_BUSY}, status=409)
+            self._json({"error": _save_busy_error(key)}, status=409)
             return
         quality = evaluate_job_quality(settings, job_name)
         if quality["blocking"]:
@@ -127,10 +128,10 @@ class JobRoutes:
                 status=409,
             )
             return
-        # Commit only if no transcript save was accepted or applied while the gate ran: such a save
-        # replaces the files the gate just checked. Saves take this lock while they decide and apply.
+        # Commit only if no transcript or cuts save was accepted or applied while the gate ran: such a
+        # save replaces the files the gate just checked. Saves take this lock while they decide and apply.
         if not lock.acquire(blocking=False):
-            self._json({"error": TRANSCRIPT_SAVE_BUSY}, status=409)
+            self._json({"error": _save_busy_error(key)}, status=409)
             return
         try:
             if transcript_save_is_held(job):
@@ -139,6 +140,12 @@ class JobRoutes:
             if _transcript_save_generation(key) != generation:
                 self._json(
                     {"error": "the transcript was saved during approval; review the job and approve again"},
+                    status=409,
+                )
+                return
+            if _cuts_save_generation(key) != cuts_generation:
+                self._json(
+                    {"error": "the clips were saved during approval; review the job and approve again"},
                     status=409,
                 )
                 return
@@ -170,22 +177,26 @@ class JobRoutes:
         payload = self._read_json()
         if payload is None:
             return
-        try:
-            cuts = update_cuts_from_editor(job.job_dir, payload.get("clips", []))
-            generate_clipped_ass_subtitles(settings, job.job_dir, force=True)
-            remove_render_outputs(job.job_dir)
-            generate_render_preview(settings, job.job_dir, job.source_path, force=True)
-            job.set_status("needs_review")
-            revision = record_job_revision(
-                settings,
-                job.job_dir.name,
-                "cuts",
-                cuts,
-                summary="Saved clip decisions",
-            )
-        except Exception as exc:
-            self._json({"error": str(exc)}, status=400)
-            return
+        key = _held_transcript_key(job)
+        with _transcript_apply_lock(key):
+            # Decide again under the job's save lock, which transcript saves and Approve's commit share:
+            # a transcript save being applied finishes first, and Approve refuses to commit while this save
+            # runs or after it changed the files its gate checked (the cuts save generation).
+            job = load_job(job.job_dir / "job.json") or job
+            if not job_is_terminal(job):
+                self._json(
+                    {"error": f"job is already {job.status}; wait for it to finish before editing cuts"},
+                    status=409,
+                )
+                return
+            _begin_cuts_save(key)
+            try:
+                cuts, revision = apply_cuts_save(settings, job, payload.get("clips", []))
+            except Exception as exc:
+                self._json({"error": str(exc)}, status=400)
+                return
+            finally:
+                _end_cuts_save(key)
         self._json({"job": self._job_payload(job), "cuts": cuts, "revision": revision})
 
     def _route_update_job_transcript(self, matched: RouteMatch, _query: str) -> None:
@@ -546,18 +557,7 @@ def apply_transcript_save(settings: Any, job: Job, segments: Any) -> tuple[dict[
         generate_clipped_ass_subtitles(settings, job.job_dir, force=True)
         remove_render_outputs(job.job_dir)
         generate_render_preview(settings, job.job_dir, job.source_path, force=True)
-        revision = record_job_revision(
-            settings,
-            job.job_dir.name,
-            "transcript",
-            transcript,
-            summary="Saved transcript edits",
-        )
-        try:
-            job.set_status("needs_review")
-        except BaseException:
-            _remove_revision(settings, revision)
-            raise
+        revision = _record_revision_and_status(settings, job, "transcript", transcript, "Saved transcript edits")
     except BaseException:
         backup.restore()
         raise
@@ -577,17 +577,50 @@ def apply_transcript_save(settings: Any, job: Job, segments: Any) -> tuple[dict[
     return transcript, revision
 
 
+def apply_cuts_save(settings: Any, job: Job, clips: Any) -> tuple[dict[str, Any], Any]:
+    """Write a clip edit and everything derived from it (the 200 path of the cuts route).
+
+    All or nothing like apply_transcript_save: until the revision and the job status are written, every
+    file the save touched can be put back as it was, and job.json is never rewritten for a failed save."""
+    backup = _TranscriptFilesBackup(job.job_dir)
+    try:
+        cuts = update_cuts_from_editor(job.job_dir, clips)
+        generate_clipped_ass_subtitles(settings, job.job_dir, force=True)
+        remove_render_outputs(job.job_dir)
+        generate_render_preview(settings, job.job_dir, job.source_path, force=True)
+        revision = _record_revision_and_status(settings, job, "cuts", cuts, "Saved clip decisions")
+    except BaseException:
+        backup.restore()
+        raise
+    backup.discard()
+    return cuts, revision
+
+
+def _record_revision_and_status(
+    settings: Any, job: Job, kind: str, payload: dict[str, Any], summary: str
+) -> dict[str, Any]:
+    """The last step of a review save: its revision, then the needs_review status. The revision comes first,
+    so job.json is never rewritten when it fails, and it is removed again if the status write fails."""
+    revision = record_job_revision(settings, job.job_dir.name, kind, payload, summary=summary)
+    try:
+        job.set_status("needs_review")
+    except BaseException:
+        _remove_revision(settings, revision)
+        raise
+    return revision
+
+
 def _remove_revision(settings: Any, revision: dict[str, Any]) -> None:
     try:
         repository_for(settings).delete_revision(str(revision.get("id") or ""))
     except Exception:
         logging.getLogger(__name__).exception(
-            "Could not remove revision %s of a failed transcript save", revision.get("id")
+            "Could not remove revision %s of a failed %s save", revision.get("id"), revision.get("kind")
         )
 
 
-# Every file a transcript save rewrites or removes. Small files are kept in memory; render videos are
-# moved to a hidden sibling folder (same volume, so a rename) and deleted only once the save succeeded.
+# Every file a transcript or cuts save rewrites or removes. Small files are kept in memory; render videos
+# are moved to a hidden sibling folder (same volume, so a rename) and deleted only once the save succeeded.
 _TRANSCRIPT_SAVE_FILES = (
     "transcript.json", "transcript.txt", "transcript.srt", "cuts.json", "cuts.md",
     "clip_refinement.json", "subtitles.ass", "subtitles_clipped.ass",
@@ -651,11 +684,15 @@ class _TranscriptFilesBackup:
 # is refused for that whole time; the result ("applied" or "failed") is kept until the next save so
 # the page can tell a confirmed apply from a failed one. Saves and applies for a job share its lock.
 # Each accepted or applied save bumps the job's generation; Approve commits only if it did not change.
+# A cuts save takes the same lock and bumps its own generation, so Approve can name the save it lost to.
 HELD_TRANSCRIPT_POLL_SECONDS = 0.25
 TRANSCRIPT_SAVE_BUSY = "a transcript save is still being applied; try again in a moment"
+CUTS_SAVE_BUSY = "a clips save is still being applied; try again in a moment"
 _held_transcripts: dict[str, dict[str, Any]] = {}
 _transcript_save_outcomes: dict[str, dict[str, Any]] = {}
 _transcript_save_generations: dict[str, int] = {}
+_cuts_save_generations: dict[str, int] = {}
+_cuts_saves_applying: set[str] = set()
 _held_transcripts_lock = threading.Lock()
 _transcript_apply_locks: dict[str, threading.Lock] = {}
 
@@ -689,6 +726,28 @@ def _transcript_save_generation(key: str) -> int:
 def _bump_transcript_save_generation(key: str) -> None:
     with _held_transcripts_lock:
         _transcript_save_generations[key] = _transcript_save_generations.get(key, 0) + 1
+
+
+def _cuts_save_generation(key: str) -> int:
+    with _held_transcripts_lock:
+        return _cuts_save_generations.get(key, 0)
+
+
+def _begin_cuts_save(key: str) -> None:
+    with _held_transcripts_lock:
+        _cuts_save_generations[key] = _cuts_save_generations.get(key, 0) + 1
+        _cuts_saves_applying.add(key)
+
+
+def _end_cuts_save(key: str) -> None:
+    with _held_transcripts_lock:
+        _cuts_saves_applying.discard(key)
+
+
+def _save_busy_error(key: str) -> str:
+    with _held_transcripts_lock:
+        cuts_only = key in _cuts_saves_applying and key not in _held_transcripts
+    return CUTS_SAVE_BUSY if cuts_only else TRANSCRIPT_SAVE_BUSY
 
 
 def transcript_save_is_held(job: Job) -> bool:
