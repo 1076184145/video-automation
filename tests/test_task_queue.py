@@ -48,6 +48,42 @@ class QueueRepositoryTests(unittest.TestCase):
         canceled = self.repository.cancel(running["id"])
         self.assertEqual(canceled["status"], "canceled")
 
+    def test_stage_rerun_creates_or_resets_the_item_with_its_stage_in_one_step(self) -> None:
+        # A job that was never queued: the first claimable state of its item already carries the stage, with
+        # the values enqueue() followed by retry_stage() leave behind (attempt 1, at the end of the queue).
+        self.repository.enqueue("job-other", {"path": "other.mp4"})
+        created = self.repository.queue_stage_rerun("job-new", "render_review", {"path": "new.mp4"})
+        self.assertEqual((created["status"], created["retry_stage"], created["attempt"]), ("pending", "render_review", 1))
+        self.assertEqual((created["position"], created["priority"]), (1, 0))
+        self.assertEqual(created["payload"], {"path": "new.mp4"})
+        claimed = self.repository.claim_next(worker_pid=77)
+        self.assertEqual(claimed["job_name"], "job-other")
+        self.repository.complete(claimed["id"])
+        self.assertEqual(self.repository.claim_next(worker_pid=77)["retry_stage"], "render_review")
+
+        # A finished item is reset exactly as retry_stage() resets it.
+        self.repository.complete(created["id"])
+        reset = self.repository.queue_stage_rerun("job-new", "transcribe", {"path": "new.mp4", "force": True})
+        self.assertEqual((reset["id"], reset["status"], reset["retry_stage"], reset["attempt"]),
+                         (created["id"], "pending", "transcribe", 2))
+        self.assertEqual(reset["payload"], {"path": "new.mp4", "force": True})
+        self.assertIsNone(reset["completed_at"])
+
+    def test_stage_rerun_refuses_an_active_item_and_leaves_it_as_it_is(self) -> None:
+        item = self.repository.enqueue("job-busy", {"path": "busy.mp4"})
+        for status in ("pending", "running", "paused"):
+            with self.subTest(status=status):
+                if status == "running":
+                    self.repository.claim_next(worker_pid=55)
+                elif status == "paused":
+                    self.repository.pause(item["id"])
+                    self.repository.acknowledge_control(item["id"], "paused")
+                before = self.repository.get(item["id"])
+                self.assertEqual(before["status"], status)
+                with self.assertRaisesRegex(ValueError, "cannot retry a stage while the queue item is active"):
+                    self.repository.queue_stage_rerun("job-busy", "render_review", {"path": "busy.mp4"})
+                self.assertEqual(self.repository.get(item["id"]), before)
+
     def test_interrupted_running_items_return_to_pending_after_restart(self) -> None:
         item = self.repository.enqueue("job-recover", {"path": "recover.mp4"})
         self.repository.claim_next(worker_pid=88)

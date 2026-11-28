@@ -315,19 +315,44 @@ class JobRoutes:
         if stage not in RERUN_STATUS:
             self._json({"error": f"unsupported stage: {stage}"}, status=400)
             return
-        existing = queue_repository.get_by_job(job.job_dir.name)
-        queued_payload = dict((existing or {}).get("payload") or {})
-        queued_payload.update(payload)
-        queued_payload["path"] = str(job.source_path)
-        queued_payload["_runtime_settings_snapshot"] = snapshot_runtime_settings(settings)
-        if existing is None:
-            existing = queue_repository.enqueue(job.job_dir.name, queued_payload)
-        queue_item = queue_repository.retry_stage(
-            str(existing["id"]),
-            stage,
-            payload=queued_payload,
-        )
-        job.set_status("queued")
+        key = _held_transcript_key(job)
+        with _transcript_apply_lock(key):
+            # Decide again under the job's save lock: a transcript or cuts save being applied finishes
+            # before the stage is queued, so the worker never renders files a save is still rewriting.
+            job = load_job(job.job_dir / "job.json") or job
+            if not job_is_terminal(job):
+                self._json(
+                    {"error": f"job is already {job.status}; wait for it to finish"},
+                    status=409,
+                )
+                return
+            if self._job_runtime(job).get("active"):
+                self._json(
+                    {"error": "another managed task is already active for this job"},
+                    status=409,
+                )
+                return
+            existing = queue_repository.get_by_job(job.job_dir.name)
+            queued_payload = dict((existing or {}).get("payload") or {})
+            queued_payload.update(payload)
+            queued_payload["path"] = str(job.source_path)
+            queued_payload["_runtime_settings_snapshot"] = snapshot_runtime_settings(settings)
+            # job.json says "queued" before the worker can claim the item (as job creation does), and the
+            # item becomes pending together with its stage, so a worker never starts on a finished-looking
+            # job or on a plain item without the stage.
+            previous = (job.status, job.error, job.error_advice)
+            job.set_status("queued")
+            try:
+                queue_item = queue_repository.queue_stage_rerun(job.job_dir.name, stage, queued_payload)
+            except ValueError:
+                # Another path made the item active in the meantime: leave the job as it was.
+                job.status, job.error, job.error_advice = previous
+                job.save()
+                self._json(
+                    {"error": "another managed task is already active for this job"},
+                    status=409,
+                )
+                return
         response = self._job_payload(job, include_runtime=True)
         response["queue"] = queue_item
         self._json(response, status=202)

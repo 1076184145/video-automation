@@ -18,6 +18,7 @@ from video_automation.api import create_server
 from video_automation.jobs import load_job
 from video_automation.library import LibraryRepository
 from video_automation.library_api import library_database_path, preference_repository_for, repository_for
+from video_automation.task_queue import QueueRepository
 
 ORIGINAL = [{"start": 0.0, "end": 1.0, "text": "original line"}, {"start": 1.0, "end": 2.0, "text": "second line"}]
 BUSY_ERROR = "job is already rendering_review; wait for it to finish before editing transcript"
@@ -854,6 +855,92 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self.assertEqual(self._job_files(), before)
         self._no_backup_left()
         self.assertEqual(self._cuts_revisions(), 0)
+
+    # --- the rerun route (409 follow-up item 1) ---------------------------------------------------------------
+
+    def _eager_worker(self) -> list[dict]:
+        """A queue worker that claims the moment any queue write commits: the tightest interleaving a real
+        worker can hit. Records, for its one claim, the item's retry stage and the status job.json had then."""
+        claims: list[dict] = []
+        original = QueueRepository._connect
+        local = threading.local()
+
+        @contextmanager
+        def connect(repository):
+            with original(repository) as connection:
+                yield connection
+            if claims or getattr(local, "claiming", False):
+                return
+            local.claiming = True
+            try:
+                item = repository.claim_next(worker_pid=os.getpid())
+                if item is not None:
+                    claims.append({"retry_stage": item.get("retry_stage"),
+                                   "job_status": load_job(self.job_dir / "job.json").status})
+            finally:
+                local.claiming = False
+        patcher = patch.object(QueueRepository, "_connect", connect)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return claims
+
+    def test_a_worker_claiming_the_rerun_at_once_gets_its_stage_on_a_queued_job(self) -> None:
+        # A job that was never queued (no queue row) and one that was, each claimed as early as possible.
+        for has_row in (False, True):
+            with self.subTest(has_row=has_row):
+                self._write_job("needs_review")
+                if has_row:
+                    queue_id = self._start_managed_render()
+                    self.queue.complete(queue_id)
+                claims = self._eager_worker()
+                status, body = self._post("/jobs/job-one/rerun", {"stage": "render_review"})
+                self.assertEqual(status, 202, body)
+                self.assertEqual(claims, [{"retry_stage": "render_review", "job_status": "queued"}])
+                self.assertEqual(body["status"], "queued")
+                self.assertEqual(body["queue"]["retry_stage"], "render_review")
+                patch.stopall()
+                self.queue.complete(self.queue.get_by_job("job-one")["id"])
+
+    def test_rerun_posted_during_a_direct_transcript_save_waits_until_the_save_is_applied(self) -> None:
+        self._write_job("needs_review")
+        entered, release = threading.Event(), threading.Event()
+        self.hooks["generate_ass_subtitles"] = lambda: (entered.set(), release.wait(10))
+        results: dict = {}
+        saver = threading.Thread(target=lambda: results.setdefault("save", self._save(self._edited("edited line", "second line"))))
+        saver.start()
+        rerun = None
+        try:
+            self.assertTrue(entered.wait(10), "the save did not reach the barrier")
+            rerun = threading.Thread(target=lambda: results.setdefault(
+                "rerun", self._post("/jobs/job-one/rerun", {"stage": "render_review"})))
+            rerun.start()
+            time.sleep(0.5)
+            answered_during_save = "rerun" in results
+            item_during_save = self.queue.get_by_job("job-one")
+        finally:
+            release.set()
+            saver.join(10)
+            if rerun is not None:
+                rerun.join(10)
+        self.assertFalse(answered_during_save, results.get("rerun"))
+        self.assertIsNone(item_during_save)  # no worker could have started on the half-saved files
+        self.assertEqual(results["save"][0], 200, results["save"])
+        self.assertEqual(results["rerun"][0], 202, results["rerun"])
+        item = self.queue.get_by_job("job-one")
+        self.assertEqual((item["status"], item["retry_stage"]), ("pending", "render_review"))
+        self.assertEqual(load_job(self.job_dir / "job.json").status, "queued")
+        self.assertEqual(self._texts(), ["edited line", "second line"])
+
+    def test_rerun_that_loses_the_queue_item_to_another_task_changes_nothing(self) -> None:
+        # The route's activity check passed, but the item is already running when the rerun is queued.
+        self._write_job("needs_review")
+        queue_id = self._start_managed_render()
+        running = self.queue.get(queue_id)
+        with patch.object(api_routes_jobs.JobRoutes, "_job_runtime", return_value={"active": False}):
+            status, body = self._post("/jobs/job-one/rerun", {"stage": "render_review"})
+        self.assertEqual((status, body), (409, {"error": "another managed task is already active for this job"}))
+        self.assertEqual(load_job(self.job_dir / "job.json").status, "needs_review")
+        self.assertEqual(self.queue.get(queue_id), running)
 
 
 if __name__ == "__main__":
