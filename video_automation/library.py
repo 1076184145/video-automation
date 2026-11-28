@@ -133,7 +133,9 @@ class LibraryRepository:
                         job_name TEXT PRIMARY KEY,
                         segments_json TEXT NOT NULL,
                         base_revision_id TEXT,
-                        created_at TEXT NOT NULL
+                        created_at TEXT NOT NULL,
+                        state TEXT NOT NULL DEFAULT 'pending',
+                        error TEXT
                     );
 
                     CREATE INDEX IF NOT EXISTS idx_job_index_project ON job_index(project_id, updated_at DESC);
@@ -141,6 +143,12 @@ class LibraryRepository:
                     CREATE INDEX IF NOT EXISTS idx_revisions_job ON revisions(job_name, revision DESC);
                     """
                 )
+                # held_transcript_saves gained state/error after it first shipped in this branch's builds.
+                held_columns = {row["name"] for row in connection.execute("PRAGMA table_info(held_transcript_saves)")}
+                if "state" not in held_columns:
+                    connection.execute("ALTER TABLE held_transcript_saves ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'")
+                if "error" not in held_columns:
+                    connection.execute("ALTER TABLE held_transcript_saves ADD COLUMN error TEXT")
                 connection.execute(
                     "INSERT INTO library_meta(key, value) VALUES('schema_version', ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -479,6 +487,7 @@ class LibraryRepository:
     # A transcript save accepted with 202 while a managed task owns the job is held until that task ends.
     # The API keeps it in memory; this copy lets a restarted API resume it. base_revision_id is the job's
     # latest transcript revision when the edit was held: a newer one means a later save replaced it.
+    # state: "pending" (accepted, not tried yet), "applying" (an apply started), "failed" (an apply failed).
     def hold_transcript_save(self, job_name: str, segments: list[Any]) -> None:
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -488,12 +497,22 @@ class LibraryRepository:
             ).fetchone()
             connection.execute(
                 """
-                INSERT INTO held_transcript_saves(job_name, segments_json, base_revision_id, created_at)
-                VALUES(?, ?, ?, ?)
+                INSERT INTO held_transcript_saves(job_name, segments_json, base_revision_id, created_at, state, error)
+                VALUES(?, ?, ?, ?, 'pending', NULL)
                 ON CONFLICT(job_name) DO UPDATE SET segments_json = excluded.segments_json,
-                    base_revision_id = excluded.base_revision_id, created_at = excluded.created_at
+                    base_revision_id = excluded.base_revision_id, created_at = excluded.created_at,
+                    state = 'pending', error = NULL
                 """,
                 (job_name, _json(segments, []), base["id"] if base else None, _now()),
+            )
+
+    def mark_held_transcript_save(self, job_name: str, state: str, error: str | None = None) -> None:
+        if state not in {"applying", "failed"}:
+            raise ValueError("held transcript save state must be applying or failed")
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE held_transcript_saves SET state = ?, error = ? WHERE job_name = ?",
+                (state, None if error is None else str(error)[:2000], job_name),
             )
 
     def held_transcript_saves(self) -> list[dict[str, Any]]:
@@ -501,7 +520,7 @@ class LibraryRepository:
         with self._connect() as connection:
             rows = connection.execute(
                 """
-                SELECT held.job_name, held.segments_json, held.base_revision_id,
+                SELECT held.job_name, held.segments_json, held.base_revision_id, held.state, held.error,
                        (SELECT id FROM revisions WHERE revisions.job_name = held.job_name AND kind = 'transcript'
                         ORDER BY revision DESC LIMIT 1) AS latest_revision_id
                 FROM held_transcript_saves AS held ORDER BY held.created_at
@@ -512,6 +531,8 @@ class LibraryRepository:
                 "job_name": row["job_name"],
                 "segments": _decode(row["segments_json"], []),
                 "superseded": row["latest_revision_id"] != row["base_revision_id"],
+                "state": row["state"],
+                "error": row["error"],
             }
             for row in rows
         ]

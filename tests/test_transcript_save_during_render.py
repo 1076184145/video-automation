@@ -974,6 +974,76 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self._no_backup_left()
         self.assertEqual(self._job_files(), dict(before, **{"review.mp4": b"old review video"}))
 
+    # --- a held edit whose apply failed or was cut short is not applied again on its own (review blocker 5) ------
+
+    def _stored_hold_states(self) -> list[str]:
+        with sqlite3.connect(library_database_path(self.settings)) as connection:
+            rows = connection.execute("SELECT state FROM held_transcript_saves").fetchall()
+        connection.close()
+        return [row[0] for row in rows]
+
+    def _assert_unapplied(self, before: dict, state_before: bytes, history: list[tuple]) -> None:
+        self.assertEqual(self._texts(), ["original line", "second line"])
+        self.assertEqual(self._job_files(), before)
+        self.assertEqual(self._job_state(), state_before)
+        self.assertEqual(self._revision_history(), history)
+
+    def test_held_edit_whose_apply_failed_is_not_applied_after_a_restart(self) -> None:
+        release = self._held_edit_on_a_released_job("held edit")
+        before, state_before, history = self._job_files(), self._job_state(), self._revision_history()
+        self._sql_trigger("CREATE TRIGGER fail_revision_insert BEFORE INSERT ON revisions WHEN NEW.kind = 'transcript' "
+                          "BEGIN SELECT RAISE(ABORT, 'injected revision insert failure'); END")
+        self._sql_trigger("CREATE TRIGGER fail_held_delete BEFORE DELETE ON held_transcript_saves "
+                          "BEGIN SELECT RAISE(ABORT, 'injected held-save delete failure'); END")
+        release.set()
+        self.assertTrue(self._wait_for(lambda: (self._save_state() or {}).get("state") == "failed"))
+        self.assertEqual(self._save_state(), {"state": "failed", "error": "injected revision insert failure"})
+        self._assert_unapplied(before, state_before, history)
+        self._sql_trigger("DROP TRIGGER fail_revision_insert")
+        self._sql_trigger("DROP TRIGGER fail_held_delete")  # database writes work again
+        self._restart_api()
+        time.sleep(1.0)  # the new API settles and polls; no save request is sent
+        self.assertEqual(self._save_state(), {"state": "failed", "error": "injected revision insert failure"})
+        self._assert_unapplied(before, state_before, history)
+        self.assertEqual(self._stored_hold_states(), ["failed"])
+        status, body = self._save(self._edited("held edit", "second line"))  # the user retries
+        self.assertEqual(status, 200, body)
+        self.assertIsNone(self._save_state())
+        self.assertEqual(self._stored_hold_states(), [])
+        self._assert_saved_once("held edit", history)
+
+    def test_held_edit_cut_short_while_applying_is_reported_failed_after_a_restart(self) -> None:
+        class ProcessEnded(BaseException):  # not caught by the applier: its thread ends as with the process
+            pass
+        release = self._held_edit_on_a_released_job("held edit")
+        before, state_before, history = self._job_files(), self._job_state(), self._revision_history()
+        with patch.object(api_routes_jobs, "apply_transcript_save", side_effect=ProcessEnded()), \
+                patch("threading.excepthook", lambda _args: None):  # the applier thread ending is intended here
+            release.set()
+            self.assertTrue(self._wait_for(lambda: self._stored_hold_states() == ["applying"]))
+            time.sleep(0.3)
+        self._restart_api()
+        time.sleep(1.0)
+        self.assertEqual(self._save_state(), {"state": "failed", "error": api_routes_jobs.HELD_APPLY_INTERRUPTED})
+        self._assert_unapplied(before, state_before, history)
+        status, body = self._save(self._edited("held edit", "second line"))
+        self.assertEqual(status, 200, body)
+        self._assert_saved_once("held edit", history)
+
+    def test_held_edit_is_applied_only_once_the_start_of_its_apply_can_be_recorded(self) -> None:
+        release = self._held_edit_on_a_released_job("held edit")
+        self._sql_trigger("CREATE TRIGGER fail_held_update BEFORE UPDATE ON held_transcript_saves "
+                          "BEGIN SELECT RAISE(ABORT, 'injected held-save update failure'); END")
+        release.set()
+        time.sleep(1.0)
+        self.assertEqual(self._save_state(), {"state": "pending", "error": None})  # not tried, not failed
+        self.assertEqual(self._texts(), ["original line", "second line"])
+        self.assertEqual(self._transcript_revisions(), 0)
+        self._sql_trigger("DROP TRIGGER fail_held_update")
+        self.assertTrue(self._wait_for(lambda: self._save_state() == {"state": "applied", "error": None}))
+        self.assertEqual(self._revision_texts(), [["held edit", "second line"]])
+        self.assertEqual(self._stored_hold_states(), [])
+
     def test_interrupted_save_is_settled_only_once_the_database_can_be_read(self) -> None:
         earlier = self._earlier_valid_save()
         before, state_before = self._job_files(), self._job_state()

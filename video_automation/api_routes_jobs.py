@@ -261,9 +261,10 @@ class JobRoutes:
                     _record_transcript_save_outcome(key, {"state": "failed", "error": str(exc)})
                 self._json({"error": str(exc)}, status=400)
                 return
-            superseded_hold = transcript_save_is_held(job)
+            # A held edit this save supersedes, or one reported failed, is no longer stored either.
+            had_held_edit = transcript_save_state(job) is not None
             _clear_transcript_save_state(key)
-            if superseded_hold:
+            if had_held_edit:
                 _forget_held_transcript(settings, job.job_dir.name)
         self._json(
             {"job": self._job_payload(job), "transcript": transcript, "revision": revision}
@@ -825,6 +826,7 @@ def recover_interrupted_saves(settings: Any) -> None:
 # A cuts save takes the same lock and bumps its own generation, so Approve can name the save it lost to.
 HELD_TRANSCRIPT_POLL_SECONDS = 0.25
 TRANSCRIPT_SAVE_BUSY = "a transcript save is still being applied; try again in a moment"
+HELD_APPLY_INTERRUPTED = "the API stopped while this transcript edit was being applied; it was not saved, save it again"
 CUTS_SAVE_BUSY = "a clips save is still being applied; try again in a moment"
 _held_transcripts: dict[str, dict[str, Any]] = {}
 _transcript_save_outcomes: dict[str, dict[str, Any]] = {}
@@ -921,10 +923,13 @@ def _forget_held_transcript(settings: Any, job_name: str) -> None:
 
 
 def resume_held_transcript_saves(api_context: Any) -> None:
-    """At API start, hold again every transcript save that was held (202) when the API last stopped.
+    """At API start, hold again every transcript save that was held (202) and not yet tried when the API
+    last stopped.
 
     A stored edit is dropped if its job is gone or a transcript revision was recorded for the job since it
-    was held (it was applied, or a later save replaced it, before the API stopped)."""
+    was held (it was applied, or a later save replaced it, before the API stopped). An edit whose apply had
+    started (it failed, or the process ended while applying) is reported failed and not applied: the client
+    keeps its draft until a save of its own succeeds."""
     settings = api_context.settings
     try:
         stored = repository_for(settings).held_transcript_saves()
@@ -937,7 +942,12 @@ def resume_held_transcript_saves(api_context: Any) -> None:
         if job is None or item["superseded"] or not isinstance(item["segments"], list):
             _forget_held_transcript(settings, item["job_name"])
             continue
-        _hold_transcript_in_memory(api_context, job, item["segments"])
+        if item.get("state", "pending") == "pending":
+            _hold_transcript_in_memory(api_context, job, item["segments"])
+        else:
+            _record_transcript_save_outcome(
+                _held_transcript_key(job), {"state": "failed", "error": item.get("error") or HELD_APPLY_INTERRUPTED}
+            )
 
 
 def _hold_transcript_in_memory(api_context: Any, job: Job, segments: list[Any]) -> None:
@@ -985,17 +995,39 @@ def _apply_held_transcript_when_idle(api_context: Any, job_dir: Any, key: str) -
                 held = _held_transcripts.get(key)
                 if held is None:
                     return
+            # Record durably that this apply starts: after a restart, an edit whose apply was started and did
+            # not commit (it failed, or the process ended) is reported failed, not applied again on its own.
+            # Without that record the edit is not applied yet; it stays pending and this is tried again.
+            try:
+                repository_for(api_context.settings).mark_held_transcript_save(job_dir.name, "applying")
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "Could not record the start of the held transcript save for %s; it stays pending",
+                    job_dir.name, exc_info=True,
+                )
+                continue
+            with _held_transcripts_lock:
                 held["state"] = "applying"
                 _transcript_save_generations[key] = _transcript_save_generations.get(key, 0) + 1
             try:
                 apply_transcript_save(api_context.settings, job, held["segments"])
                 outcome = {"state": "applied", "error": None}
+                # The stored copy goes first: once "applied" is reported, a restart cannot resume this edit
+                # (if this delete fails, the edit's new revision makes the copy superseded at the next start).
+                _forget_held_transcript(api_context.settings, job_dir.name)
             except Exception as exc:
                 logging.getLogger(__name__).exception(
                     "Could not apply the held transcript save for %s", job_dir.name
                 )
                 outcome = {"state": "failed", "error": str(exc)}
-            # The stored copy goes first: once the outcome is reported, a restart cannot resume this edit.
-            _forget_held_transcript(api_context.settings, job_dir.name)
+                # Kept, marked failed (still "applying" if this write fails too): a restart reports it, the
+                # client keeps its draft and saves it again.
+                try:
+                    repository_for(api_context.settings).mark_held_transcript_save(job_dir.name, "failed", str(exc))
+                except Exception:
+                    logging.getLogger(__name__).warning(
+                        "Could not record the failure of the held transcript save for %s", job_dir.name,
+                        exc_info=True,
+                    )
             _record_transcript_save_outcome(key, outcome)
             return
