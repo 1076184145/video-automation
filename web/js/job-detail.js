@@ -11,7 +11,7 @@ import { bindTranscriptEditor, setTranscriptSaveLock, showTranscriptSaveState } 
 import { errorHintHtml } from "./error-hints.js";
 import { t } from "./i18n.js";
 import { bindDownloadActions, bindJobActions, bindReviewActions } from "./job-actions.js";
-import { isJobEventForName, isTypingTarget, loadHealthSafe, loadJobFile, shouldApplyLiveJobEvent } from "./job-detail-data.js";
+import { isIdleFinishedJobEvent, isJobEventForName, isTypingTarget, loadHealthSafe, loadJobFile, shouldApplyLiveJobEvent } from "./job-detail-data.js";
 import { renderJobDetailShell, updateJobDetailView } from "./job-detail-view.js";
 import { deriveLiveProgress, updateLiveStatus } from "./job-status.js";
 import { restoreNativeVideoControls } from "./preview-player.js";
@@ -70,8 +70,10 @@ export async function renderJobDetail(match, { signal } = {}) {
   app.addEventListener("input", markEditing, true);
   app.addEventListener("change", markEditing, true);
 
+  // The page listens while it is visible, also when the job is finished and idle: a render started
+  // outside this page must lock Save transcript and update the badge (see isIdleFinishedJobEvent).
   function startEvents() {
-    if (document.visibilityState !== "visible" || (isTerminal(lastStatus) && !lastRuntimeActive) || eventUnsubscribers.length) return;
+    if (document.visibilityState !== "visible" || eventUnsubscribers.length) return;
     eventUnsubscribers = [
       eventHub.subscribe("hello", (payload) => {
       const current = (payload.jobs || []).find((job) => isJobEventForName(job, name));
@@ -95,6 +97,7 @@ export async function renderJobDetail(match, { signal } = {}) {
     const eventVersion = Number(job?.state_version || 0);
     if (eventVersion > 0 && lastStateVersion > eventVersion) return;
     lastStateVersion = Math.max(lastStateVersion, eventVersion);
+    if (isIdleFinishedJobEvent(lastStatus, lastRuntimeActive, job?.status)) return;
     if (!shouldApplyLiveJobEvent(lastRuntimeStale)) {
       load();
       return;
@@ -498,8 +501,7 @@ export async function renderJobDetail(match, { signal } = {}) {
         drawTimeline(canvas);
       }
 
-      if (isTerminal(job.status) && !lastRuntimeActive) stopEvents();
-      else startEvents();
+      startEvents();
       return { job, payload };
     } catch (error) {
       if (!isCurrent() || isAbortError(error, signal)) return null;
@@ -528,9 +530,7 @@ export async function renderJobDetail(match, { signal } = {}) {
   }
 
   await load();
-  if (!eventUnsubscribers.length && (!isTerminal(lastStatus) || lastRuntimeActive)) {
-    startEvents();
-  }
+  startEvents();
   reconciliationTimer = setInterval(() => {
     if (document.visibilityState === "visible" && (!isTerminal(lastStatus) || lastRuntimeStale || lastRuntimeActive)) load();
   }, 10000);

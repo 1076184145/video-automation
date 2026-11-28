@@ -1,5 +1,5 @@
 import { API, isAbortError } from "./api.js";
-import { jobName } from "./utils.js";
+import { isTerminal, jobName } from "./utils.js";
 
 export async function loadJobFile(jobName, files, filename, options = {}) {
   if (!files.has(filename)) return null;
@@ -34,6 +34,13 @@ export function isJobEventForName(job, name) {
 
 export function shouldApplyLiveJobEvent(runtimeStale) {
   return !runtimeStale;
+}
+
+// A job page keeps listening while its job is finished and idle, so work started elsewhere (another
+// tab, an API client, an automation) shows at once. Events that still show the job finished are left
+// alone, as when the page did not listen: its own Save and Approve re-render it themselves.
+export function isIdleFinishedJobEvent(pageStatus, pageRuntimeActive, eventStatus) {
+  return isTerminal(pageStatus) && !pageRuntimeActive && isTerminal(eventStatus);
 }
 
 export function isTypingTarget(target) {
