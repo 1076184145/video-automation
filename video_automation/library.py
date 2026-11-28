@@ -27,6 +27,11 @@ def _identifier(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex}"
 
 
+def new_revision_id() -> str:
+    """An id for a revision that will be created later (create_revision(revision_id=...))."""
+    return _identifier("revision")
+
+
 class LibraryRepository:
     """SQLite metadata index; video artifacts remain in job directories."""
 
@@ -422,16 +427,18 @@ class LibraryRepository:
         *,
         summary: str = "",
         before_commit: Callable[[dict[str, Any]], None] | None = None,
+        revision_id: str | None = None,
     ) -> dict[str, Any]:
         """Insert a revision. ``before_commit`` (given the new revision) runs inside the same transaction, after
-        the row is read back: if it raises, the revision is rolled back, so the two succeed or fail together."""
+        the row is read back: if it raises, the revision is rolled back, so the two succeed or fail together.
+        ``revision_id`` (from new_revision_id) lets a caller name the revision before it exists."""
         normalized_job = str(job_name or "").strip()
         normalized_kind = str(kind or "").strip()
         if not normalized_job:
             raise ValueError("job name is required")
         if normalized_kind not in {"cuts", "transcript"}:
             raise ValueError("revision kind must be cuts or transcript")
-        revision_id = _identifier("revision")
+        revision_id = revision_id or new_revision_id()
         created_at = _now()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")

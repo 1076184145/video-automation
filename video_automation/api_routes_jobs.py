@@ -26,6 +26,7 @@ from .cuts import update_cuts_from_editor
 from .events import deferred_events
 from .io_utils import read_json_file, write_json_atomic
 from .jobs import Job, list_jobs, load_job, safe_job_dir
+from .library import new_revision_id
 from .library_api import (
     delete_job_records,
     evaluate_job_quality,
@@ -613,9 +614,11 @@ def apply_transcript_save(settings: Any, job: Job, segments: Any) -> tuple[dict[
     touched can be put back as it was, so a failure never leaves an edited transcript next to subtitles,
     a preview, a revision or a job status from before it. The revision is written before the status
     (job.json is then never rewritten for a failed save) and removed again if the status write fails.
-    Preference hints are recorded last and best-effort: by then the edit itself is saved."""
+    Preference hints are recorded last and best-effort: by then the edit itself is saved. If the process
+    ends mid-save, the next API start settles it from the backup (recover_interrupted_saves)."""
     previous_transcript = read_json_file(job.job_dir / "transcript.json") or {}
-    backup = _TranscriptFilesBackup(job.job_dir)
+    revision_id = new_revision_id()
+    backup = _TranscriptFilesBackup(job.job_dir, revision_id)
     try:
         transcript = update_transcript_from_editor(job.job_dir, segments)
         cuts_path = job.job_dir / "cuts.json"
@@ -628,7 +631,9 @@ def apply_transcript_save(settings: Any, job: Job, segments: Any) -> tuple[dict[
         generate_clipped_ass_subtitles(settings, job.job_dir, force=True)
         remove_render_outputs(job.job_dir)
         generate_render_preview(settings, job.job_dir, job.source_path, force=True)
-        revision = _record_revision_and_status(settings, job, "transcript", transcript, "Saved transcript edits")
+        revision = _record_revision_and_status(
+            settings, job, "transcript", transcript, "Saved transcript edits", revision_id
+        )
     except BaseException:
         backup.restore()
         raise
@@ -653,13 +658,14 @@ def apply_cuts_save(settings: Any, job: Job, clips: Any) -> tuple[dict[str, Any]
 
     All or nothing like apply_transcript_save: until the revision and the job status are written, every
     file the save touched can be put back as it was, and job.json is never rewritten for a failed save."""
-    backup = _TranscriptFilesBackup(job.job_dir)
+    revision_id = new_revision_id()
+    backup = _TranscriptFilesBackup(job.job_dir, revision_id)
     try:
         cuts = update_cuts_from_editor(job.job_dir, clips)
         generate_clipped_ass_subtitles(settings, job.job_dir, force=True)
         remove_render_outputs(job.job_dir)
         generate_render_preview(settings, job.job_dir, job.source_path, force=True)
-        revision = _record_revision_and_status(settings, job, "cuts", cuts, "Saved clip decisions")
+        revision = _record_revision_and_status(settings, job, "cuts", cuts, "Saved clip decisions", revision_id)
     except BaseException:
         backup.restore()
         raise
@@ -668,98 +674,146 @@ def apply_cuts_save(settings: Any, job: Job, clips: Any) -> tuple[dict[str, Any]
 
 
 def _record_revision_and_status(
-    settings: Any, job: Job, kind: str, payload: dict[str, Any], summary: str
+    settings: Any, job: Job, kind: str, payload: dict[str, Any], summary: str, revision_id: str
 ) -> dict[str, Any]:
-    """The last step of a review save: its revision and the needs_review status, committed together.
+    """The last step of a review save: its revision (named revision_id, as in the save's backup manifest) and
+    the needs_review status, committed together.
 
     The revision is inserted and read back first (so job.json is never rewritten when that fails), then the
     status is written inside the same database transaction: a failed status write rolls the revision back, so
     no revision is ever left in the history for a save that failed, and nothing has to be cleaned up later. If
-    the commit itself fails after the status was written, job.json is put back. The job event is published
-    after the commit (the transaction holds the database the event store writes to)."""
-    state_before = job.state_path.read_bytes() if job.state_path.is_file() else None
-    status_written = False
+    the commit itself fails after the status was written, the caller's backup puts job.json back. The job
+    event is published after the commit (the transaction holds the database the event store writes to)."""
 
     def mark_for_review(_revision: dict[str, Any]) -> None:
-        nonlocal status_written
         job.set_status("needs_review")
-        status_written = True
 
-    try:
-        with deferred_events():
-            return record_job_revision(
-                settings, job.job_dir.name, kind, payload, summary=summary, before_commit=mark_for_review
-            )
-    except BaseException:
-        if status_written and state_before is not None:
-            try:
-                temporary = job.state_path.with_name(f".{job.state_path.name}.restore-{uuid.uuid4().hex}.tmp")
-                temporary.write_bytes(state_before)
-                os.replace(temporary, job.state_path)
-            except Exception:
-                logging.getLogger(__name__).exception(
-                    "Could not put back job.json of %s after a failed %s save", job.job_dir.name, kind
-                )
-        raise
+    with deferred_events():
+        return record_job_revision(
+            settings, job.job_dir.name, kind, payload, summary=summary, before_commit=mark_for_review,
+            revision_id=revision_id,
+        )
 
 
-# Every file a transcript or cuts save rewrites or removes. Small files are kept in memory; render videos
-# are moved to a hidden sibling folder (same volume, so a rename) and deleted only once the save succeeded.
+# Every file a transcript or cuts save rewrites or removes, plus job.json (the save writes its status).
 _TRANSCRIPT_SAVE_FILES = (
     "transcript.json", "transcript.txt", "transcript.srt", "cuts.json", "cuts.md",
     "clip_refinement.json", "subtitles.ass", "subtitles_clipped.ass",
     "render_preview.json", "render_review.ps1", "final_render_preview.json",
 )
+_SAVE_BACKUP_FILES = _TRANSCRIPT_SAVE_FILES + ("job.json",)
 _TRANSCRIPT_SAVE_VIDEOS = ("review.mp4", "final.mp4")
+_SAVE_BACKUP_MARK = ".transcript-save-"
+_SAVE_BACKUP_MANIFEST = "save-manifest.json"
 
 
 class _TranscriptFilesBackup:
-    def __init__(self, job_dir: Path) -> None:
+    """What a review save may change, kept in a hidden folder beside the job (same volume) until the save ends:
+    copies of the small files and of job.json, the render videos moved there, and a manifest naming the job and
+    the revision the save will commit. Everything is in the folder, and the manifest written, before the save
+    touches the job. If the API process ends mid-save, the folder stays behind and the next API start settles it
+    (recover_interrupted_saves): it keeps the save if that revision was committed, and otherwise puts the job back
+    from the folder, so an interrupted save is either complete or never happened."""
+
+    def __init__(self, job_dir: Path, revision_id: str) -> None:
         self.job_dir = job_dir
-        self.files = {
-            name: (job_dir / name).read_bytes() if (job_dir / name).is_file() else None
-            for name in _TRANSCRIPT_SAVE_FILES
-        }
-        self.video_dir = job_dir.parent / f".{job_dir.name}.transcript-save-{uuid.uuid4().hex}"
+        self.folder = job_dir.parent / f".{job_dir.name}{_SAVE_BACKUP_MARK}{uuid.uuid4().hex}"
+        self.files: list[str] = []
         self.videos: list[str] = []
+        self.folder.mkdir()
         try:
-            for name in _TRANSCRIPT_SAVE_VIDEOS:
-                if (job_dir / name).is_file():
-                    self.video_dir.mkdir(exist_ok=True)
-                    (job_dir / name).replace(self.video_dir / name)
-                    self.videos.append(name)
+            self.files = [name for name in _SAVE_BACKUP_FILES if (job_dir / name).is_file()]
+            for name in self.files:
+                (self.folder / name).write_bytes((job_dir / name).read_bytes())
+            self.videos = [name for name in _TRANSCRIPT_SAVE_VIDEOS if (job_dir / name).is_file()]
+            write_json_atomic(self.folder / _SAVE_BACKUP_MANIFEST, {
+                "job": job_dir.name, "revision_id": revision_id, "files": self.files, "videos": self.videos,
+            })
+            for name in self.videos:
+                (job_dir / name).replace(self.folder / name)
         except BaseException:
             self.restore()
             raise
 
+    @classmethod
+    def reopen(cls, job_dir: Path, folder: Path, manifest: dict[str, Any]) -> "_TranscriptFilesBackup":
+        """The backup an API process left behind (see recover_interrupted_saves)."""
+        backup = cls.__new__(cls)
+        backup.job_dir, backup.folder = job_dir, folder
+        backup.files = [name for name in manifest.get("files") or [] if name in _SAVE_BACKUP_FILES]
+        backup.videos = [name for name in manifest.get("videos") or [] if name in _TRANSCRIPT_SAVE_VIDEOS]
+        return backup
+
     def restore(self) -> None:
-        for name, data in self.files.items():
+        """Put the job's files back as they were before the save (only files that differ are rewritten)."""
+        for name in _SAVE_BACKUP_FILES:
             path = self.job_dir / name
-            if data is None:
-                path.unlink(missing_ok=True)
-            elif not path.is_file() or path.read_bytes() != data:
+            if name not in self.files:
+                if name != "job.json":
+                    path.unlink(missing_ok=True)  # the save created it
+                continue
+            data = (self.folder / name).read_bytes()
+            if not path.is_file() or path.read_bytes() != data:
                 temporary = path.with_name(f".{name}.restore-{uuid.uuid4().hex}.tmp")
                 temporary.write_bytes(data)
                 os.replace(temporary, path)
         for name in self.videos:
-            (self.video_dir / name).replace(self.job_dir / name)
-        self.videos = []
-        self._remove_video_dir()
+            moved = self.folder / name
+            if moved.is_file():
+                moved.replace(self.job_dir / name)
+        self._remove_folder()
 
     def discard(self) -> None:
-        try:
-            for name in self.videos:
-                (self.video_dir / name).unlink(missing_ok=True)
-        except OSError:
-            logging.getLogger(__name__).warning("Could not remove %s", self.video_dir, exc_info=True)
-        self.videos = []
-        self._remove_video_dir()
+        self._remove_folder()
 
-    def _remove_video_dir(self) -> None:
+    def _remove_folder(self) -> None:
+        # Moved videos first, then the manifest: a folder left without its manifest holds no videos, so the
+        # next start drops it (recover_interrupted_saves) without putting an old video back.
         try:
-            self.video_dir.rmdir()
+            for name in _TRANSCRIPT_SAVE_VIDEOS:
+                (self.folder / name).unlink(missing_ok=True)
+            (self.folder / _SAVE_BACKUP_MANIFEST).unlink(missing_ok=True)
+            shutil.rmtree(self.folder)
         except OSError:
-            pass
+            logging.getLogger(__name__).warning(
+                "Could not remove %s; the next start removes it", self.folder, exc_info=True
+            )
+
+
+def recover_interrupted_saves(settings: Any) -> None:
+    """At API start, settle every review save an earlier API process did not finish (see _TranscriptFilesBackup).
+
+    Committed revision -> the save completed: keep it and drop the backup. Otherwise -> put the job's files and
+    job.json back from the backup: the save adds no revision, and the client can send it again. A folder without
+    a manifest means the save had not touched the job yet (or an older build left only moved videos): videos the
+    job lacks are put back and the folder is dropped. If the database cannot be read, the folder is kept and
+    settled at the next start."""
+    jobs_dir = Path(settings.jobs_dir)
+    if not jobs_dir.is_dir():
+        return
+    for folder in sorted(jobs_dir.iterdir()):
+        if not (folder.name.startswith(".") and _SAVE_BACKUP_MARK in folder.name and folder.is_dir()):
+            continue
+        try:
+            manifest = read_json_file(folder / _SAVE_BACKUP_MANIFEST)
+            job_dir = jobs_dir / str((manifest or {}).get("job") or folder.name[1:].split(_SAVE_BACKUP_MARK, 1)[0])
+            if manifest is None:
+                for name in _TRANSCRIPT_SAVE_VIDEOS:
+                    if (folder / name).is_file() and job_dir.is_dir() and not (job_dir / name).exists():
+                        (folder / name).replace(job_dir / name)
+                shutil.rmtree(folder)
+                continue
+            backup = _TranscriptFilesBackup.reopen(job_dir, folder, manifest)
+            revision_id = str(manifest.get("revision_id") or "")
+            if not job_dir.is_dir() or (revision_id and repository_for(settings).get_revision(revision_id) is not None):
+                backup.discard()
+            else:
+                backup.restore()
+                logging.getLogger(__name__).warning(
+                    "Put %s back as it was before a save the API did not finish", job_dir.name
+                )
+        except Exception:
+            logging.getLogger(__name__).exception("Could not settle the interrupted save in %s", folder)
 
 
 # Transcript edits sent while a managed task owns the job are held here (in memory, so nothing new

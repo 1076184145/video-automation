@@ -651,7 +651,7 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=5)
         for name in ("_held_transcripts", "_transcript_save_outcomes", "_transcript_save_generations",
-                     "_cuts_save_generations", "_leftover_revisions"):
+                     "_cuts_save_generations", "_cuts_saves_applying", "_transcript_apply_locks", "_leftover_revisions"):
             getattr(api_routes_jobs, name, {}).clear()
         time.sleep(0.6)  # the old process's applier thread sees its edit gone and ends, as if the process died
         self.server = create_server(self.settings, start_queue_worker=False)
@@ -887,6 +887,104 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         status, body = self._save(self._edited("edited line", "second line"))
         self.assertEqual(status, 200, body)
         self._assert_saved_once("edited line", earlier)
+
+    # --- a save whose API process ends mid-way (review blocker 4) -----------------------------------------------
+    # A process that ends runs neither the backup's restore nor its discard, and its open SQLite transaction is
+    # never committed. These tests stop the save at the point with both disabled, then start a new API.
+
+    def _interrupted_save(self, point: str, text: str = "edited line") -> None:
+        class ProcessEnded(RuntimeError):
+            pass
+
+        def end(*_args, **_kwargs):
+            raise ProcessEnded(f"the API process ended at {point}")
+        real_set_status = api_routes_jobs.Job.set_status
+
+        def set_status_then_end(job, status):
+            real_set_status(job, status)
+            if status == "needs_review":
+                end()  # job.json is written; the revision transaction is still open
+        patches = [patch.object(api_routes_jobs._TranscriptFilesBackup, "restore", lambda backup: None)]
+        if point == "before_commit":
+            patches.append(patch.object(api_routes_jobs.Job, "set_status", set_status_then_end))
+        elif point == "after_commit":
+            patches.append(patch.object(api_routes_jobs._TranscriptFilesBackup, "discard", end))
+        else:
+            self.hooks["generate_render_preview"] = end  # transcript and subtitles rewritten, outputs moved away
+        for item in patches:
+            item.start()
+        try:
+            status, body = self._save(self._edited(text, "second line"))
+            self.assertEqual(status, 400, body)  # the client sees the request fail
+        finally:
+            for item in patches:
+                item.stop()
+            self.hooks.pop("generate_render_preview", None)
+        self.assertEqual(len([p for p in self.settings.jobs_dir.iterdir() if p.name.startswith(".")]), 1)
+
+    def test_save_interrupted_before_its_revision_commits_is_rolled_back_at_the_next_start(self) -> None:
+        for point in ("before_commit", "in_files"):
+            with self.subTest(point=point):
+                earlier = self._earlier_valid_save()
+                (self.job_dir / "review.mp4").write_bytes(b"rendered review video")
+                before, state_before = self._job_files(), self._job_state()
+                self._interrupted_save(point)
+                self.assertFalse((self.job_dir / "review.mp4").exists())  # what the old process left
+                self._restart_api()
+                self.assertEqual(self._job_files(), before)  # transcript, subtitles, cuts, preview, review.mp4
+                self.assertEqual(self._job_state(), state_before)
+                self.assertEqual(self._revision_history(), earlier)  # the attempt added no revision
+                self._no_backup_left()
+                status, body = self._save(self._edited("edited line", "second line"))  # explicit retry
+                self.assertEqual(status, 200, body)
+                self._assert_saved_once("edited line", earlier)
+                self._restart_api()
+                self.assertEqual(len(self._revision_history()), len(earlier) + 2)  # the retry and the restore check
+                (self.job_dir / "transcript.json").write_text(json.dumps({"segments": ORIGINAL}), encoding="utf-8")
+
+    def test_save_interrupted_after_its_revision_committed_is_kept_at_the_next_start(self) -> None:
+        earlier = self._earlier_valid_save()
+        (self.job_dir / "review.mp4").write_bytes(b"rendered review video")
+        self._interrupted_save("after_commit")
+        self._restart_api()
+        after = self._revision_history()
+        self.assertEqual(after[1:], earlier)
+        stored = repository_for(self.settings).get_revision(after[0][0])
+        self.assertEqual([segment["text"] for segment in stored["payload"]["segments"]], ["edited line", "second line"])
+        self.assertEqual(self._texts(), ["edited line", "second line"])
+        self._subtitles_contain("edited line", "earlier edit")
+        self.assertEqual(load_job(self.job_dir / "job.json").status, "needs_review")
+        self.assertFalse((self.job_dir / "review.mp4").exists())  # removed by the save, as by any completed save
+        self._no_backup_left()
+        files, state = self._job_files(), self._job_state()
+        self._restart_api()  # a second restart changes nothing
+        self.assertEqual(self._revision_history(), after)
+        self.assertEqual((self._job_files(), self._job_state()), (files, state))
+
+    def test_backup_left_without_its_manifest_is_dropped_and_a_moved_video_is_put_back(self) -> None:
+        self._write_job("needs_review")
+        before = self._job_files()
+        incomplete = self.settings.jobs_dir / ".job-one.transcript-save-0123"  # ended while copying files
+        incomplete.mkdir()
+        (incomplete / "transcript.json").write_text("{}", encoding="utf-8")
+        legacy = self.settings.jobs_dir / ".job-one.transcript-save-4567"  # an older build moved review.mp4 here
+        legacy.mkdir()
+        (legacy / "review.mp4").write_bytes(b"old review video")
+        self._restart_api()
+        self._no_backup_left()
+        self.assertEqual(self._job_files(), dict(before, **{"review.mp4": b"old review video"}))
+
+    def test_interrupted_save_is_settled_only_once_the_database_can_be_read(self) -> None:
+        earlier = self._earlier_valid_save()
+        before, state_before = self._job_files(), self._job_state()
+        self._interrupted_save("before_commit")
+        with patch.object(LibraryRepository, "get_revision", side_effect=sqlite3.OperationalError("database is locked")):
+            self._restart_api()
+        self.assertEqual(len([p for p in self.settings.jobs_dir.iterdir() if p.name.startswith(".")]), 1)  # kept
+        self._restart_api()
+        self.assertEqual((self._job_files(), self._job_state()), (before, state_before))
+        self.assertEqual(self._revision_history(), earlier)
+        self._no_backup_left()
 
     def _fail_the_second_correction(self) -> None:
         # The first subtitle correction is stored, the second fails: a partial preference write.

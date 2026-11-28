@@ -644,6 +644,7 @@ def record_job_revision(
     *,
     summary: str = "",
     before_commit: Callable[[dict[str, Any]], None] | None = None,
+    revision_id: str | None = None,
 ) -> dict[str, Any]:
     return repository_for(settings).create_revision(
         job_name,
@@ -651,6 +652,7 @@ def record_job_revision(
         payload,
         summary=summary,
         before_commit=before_commit,
+        revision_id=revision_id,
     )
 
 
