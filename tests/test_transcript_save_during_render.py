@@ -691,16 +691,60 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self.assertEqual(self._stored_holds(), [])
         self.assertEqual(self._transcript_revisions(), 1)
 
-    def test_held_save_is_still_accepted_and_applied_when_its_copy_cannot_be_stored(self) -> None:
+    def _stored_hold_texts(self) -> list[list[str]]:
+        with sqlite3.connect(library_database_path(self.settings)) as connection:
+            rows = connection.execute("SELECT segments_json FROM held_transcript_saves").fetchall()
+        connection.close()
+        return [[segment["text"] for segment in json.loads(row[0])] for row in rows]
+
+    def test_held_edit_whose_copy_cannot_be_stored_is_refused_and_nothing_is_held(self) -> None:
         queue_id = self._start_managed_render()
         with patch.object(LibraryRepository, "hold_transcript_save", side_effect=sqlite3.OperationalError("disk I/O error")):
             status, body = self._save(self._edited("edited line", "second line"))
-        self.assertEqual(status, 202, body)
-        self.assertEqual(set(body), {"job", "pending"})
+        self.assertEqual(status, 500, body)
+        self.assertEqual(body["error"]["code"], "transcript_not_held")
+        self.assertTrue(body["error"]["retryable"])
+        self.assertIsNone(self._save_state())
+        self._finish_render(queue_id)
+        time.sleep(0.6)
+        self.assertEqual(self._texts(), ["original line", "second line"])
+        self.assertEqual(self._transcript_revisions(), 0)
+        status, body = self._save(self._edited("edited line", "second line"))  # the client retries
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self._revision_texts(), [["edited line", "second line"]])
+
+    def test_failed_replacement_of_a_held_edit_keeps_the_first_edit_also_after_a_restart(self) -> None:
+        queue_id = self._start_managed_render()
+        self.assertEqual(self._save(self._edited("edit A", "second line"))[0], 202)
+        self._sql_trigger("CREATE TRIGGER fail_held_replace BEFORE UPDATE ON held_transcript_saves "
+                          "BEGIN SELECT RAISE(ABORT, 'injected held-save write failure'); END")
+        status, body = self._save(self._edited("edit B", "second line"))
+        self._sql_trigger("DROP TRIGGER fail_held_replace")
+        self.assertEqual(status, 500, body)
+        self.assertEqual(body["error"]["code"], "transcript_not_held")
+        self.assertEqual(self._stored_hold_texts(), [["edit A", "second line"]])  # A is intact in the database...
+        self.assertEqual(self._save_state(), {"state": "pending", "error": None})  # ...and still held here
+        self._restart_api()
+        self.assertEqual(self._save_state(), {"state": "pending", "error": None})
         self._finish_render(queue_id)
         self.assertTrue(self._wait_for(lambda: self._save_state() == {"state": "applied", "error": None}))
-        self.assertEqual(self._texts(), ["edited line", "second line"])
-        self.assertEqual(self._transcript_revisions(), 1)
+        self.assertEqual(self._texts(), ["edit A", "second line"])
+        self.assertEqual(self._revision_texts(), [["edit A", "second line"]])
+        status, body = self._save(self._edited("edit B", "second line"))  # B can still be sent again
+        self.assertEqual(status, 200, body)
+        self.assertEqual(self._texts(), ["edit B", "second line"])
+
+    def test_stored_replacement_of_a_held_edit_is_the_one_applied_after_a_restart(self) -> None:
+        queue_id = self._start_managed_render()
+        self.assertEqual(self._save(self._edited("edit A", "second line"))[0], 202)
+        self.assertEqual(self._save(self._edited("edit B", "second line"))[0], 202)
+        self.assertEqual(self._stored_hold_texts(), [["edit B", "second line"]])
+        self._restart_api()
+        self._finish_render(queue_id)
+        self.assertTrue(self._wait_for(lambda: self._save_state() == {"state": "applied", "error": None}))
+        self.assertEqual(self._texts(), ["edit B", "second line"])
+        self.assertEqual(self._revision_texts(), [["edit B", "second line"]])
+        self.assertEqual(self._stored_hold_texts(), [])
 
     # --- double fault: the status write and the revision delete both fail (409 follow-up item 7) ----------------
 

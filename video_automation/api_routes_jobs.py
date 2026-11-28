@@ -231,7 +231,22 @@ class JobRoutes:
             if mode == "hold":
                 # A managed task (e.g. the review re-render after "Save cuts") owns the job files.
                 # Hold the edit and apply it once when that task ends.
-                hold_transcript_save(self.api_context, job, segments)
+                try:
+                    hold_transcript_save(self.api_context, job, segments)
+                except Exception:
+                    logging.getLogger(__name__).exception(
+                        "Could not store the held transcript save for %s", job.job_dir.name
+                    )
+                    self._json(
+                        structured_error(
+                            "transcript_not_held",
+                            "The transcript could not be stored to apply after the current task, so it was not "
+                            "accepted; an edit accepted earlier is unchanged. Save it again.",
+                            retryable=True,
+                        ),
+                        status=500,
+                    )
+                    return
                 self._json({"job": self._job_payload(job), "pending": True}, status=202)
                 return
             # This newer full transcript supersedes a held edit only once it is saved. If it fails, its
@@ -844,16 +859,11 @@ def transcript_save_state(job: Job) -> dict[str, Any] | None:
 
 
 def hold_transcript_save(api_context: Any, job: Job, segments: list[Any]) -> None:
+    """Hold an edit until the managed task ends. Its copy in the library database (which a restarted API
+    resumes) is written first, in one transaction: if that write fails, it raises and nothing changes, so an
+    edit held earlier stays held in memory and in the database, and the caller must not acknowledge this one."""
+    repository_for(api_context.settings).hold_transcript_save(job.job_dir.name, segments)
     _hold_transcript_in_memory(api_context, job, segments)
-    # A copy in the library database lets a restarted API resume the edit (resume_held_transcript_saves).
-    # Without it the edit is still held and applied by this process, as before.
-    try:
-        repository_for(api_context.settings).hold_transcript_save(job.job_dir.name, segments)
-    except Exception:
-        logging.getLogger(__name__).warning(
-            "Could not store the held transcript save for %s; it is kept in memory only", job.job_dir.name,
-            exc_info=True,
-        )
 
 
 def _forget_held_transcript(settings: Any, job_name: str) -> None:
@@ -940,6 +950,7 @@ def _apply_held_transcript_when_idle(api_context: Any, job_dir: Any, key: str) -
                     "Could not apply the held transcript save for %s", job_dir.name
                 )
                 outcome = {"state": "failed", "error": str(exc)}
-            _record_transcript_save_outcome(key, outcome)
+            # The stored copy goes first: once the outcome is reported, a restart cannot resume this edit.
             _forget_held_transcript(api_context.settings, job_dir.name)
+            _record_transcript_save_outcome(key, outcome)
             return
