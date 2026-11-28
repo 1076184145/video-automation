@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -151,10 +152,17 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
     if not job_dir.exists():
         return []
     files: list[dict[str, Any]] = []
-    for path in sorted(job_dir.rglob("*")):
-        if not path.is_file():
+    # Jobs change while they are listed: atomic writes rename their temp files into place and renders
+    # remove their work folders. os.walk skips a folder that is gone by the time it is read, and an
+    # entry that vanished after it was listed is skipped, instead of failing the whole listing.
+    listed = [Path(folder) / name for folder, _subfolders, names in os.walk(job_dir) for name in names]
+    for path in sorted(listed):
+        try:
+            if not path.is_file():
+                continue
+            stat = path.stat()
+        except FileNotFoundError:
             continue
-        stat = path.stat()
         relative_name = str(path.relative_to(job_dir)).replace("\\", "/")
         files.append({
             "name": relative_name,
