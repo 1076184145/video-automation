@@ -42,7 +42,7 @@ from .api_job_utils import (
 )
 from .api_routes_base import CoreHTTPRoutes
 from .api_routes_enhancements import EnhancementRoutes
-from .api_routes_jobs import JobRoutes
+from .api_routes_jobs import JobRoutes, resume_held_transcript_saves
 from .api_routes_system import SystemRoutes
 from .api_security import require_safe_api_binding
 from .api_settings import (
@@ -151,6 +151,7 @@ def create_server(settings: Settings, *, start_queue_worker: bool = True) -> Thr
     if database_path.is_file():
         backup_database(database_path, keep=5)
     _resume_tombstone_cleanup(settings.jobs_dir)
+    resume_held_transcript_saves(handler.api_context)
     queue_worker = QueueWorkerProcess(settings) if start_queue_worker else None
     server = AutomationHTTPServer((settings.api_host, settings.api_port), handler, queue_worker)
     if queue_worker is not None:

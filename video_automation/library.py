@@ -124,6 +124,13 @@ class LibraryRepository:
                         UNIQUE(job_name, revision)
                     );
 
+                    CREATE TABLE IF NOT EXISTS held_transcript_saves (
+                        job_name TEXT PRIMARY KEY,
+                        segments_json TEXT NOT NULL,
+                        base_revision_id TEXT,
+                        created_at TEXT NOT NULL
+                    );
+
                     CREATE INDEX IF NOT EXISTS idx_job_index_project ON job_index(project_id, updated_at DESC);
                     CREATE INDEX IF NOT EXISTS idx_job_index_status ON job_index(status, updated_at DESC);
                     CREATE INDEX IF NOT EXISTS idx_revisions_job ON revisions(job_name, revision DESC);
@@ -456,6 +463,50 @@ class LibraryRepository:
         with self._connect() as connection:
             deleted = connection.execute("DELETE FROM revisions WHERE id = ?", (revision_id,)).rowcount
         return deleted > 0
+
+    # A transcript save accepted with 202 while a managed task owns the job is held until that task ends.
+    # The API keeps it in memory; this copy lets a restarted API resume it. base_revision_id is the job's
+    # latest transcript revision when the edit was held: a newer one means a later save replaced it.
+    def hold_transcript_save(self, job_name: str, segments: list[Any]) -> None:
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            base = connection.execute(
+                "SELECT id FROM revisions WHERE job_name = ? AND kind = 'transcript' ORDER BY revision DESC LIMIT 1",
+                (job_name,),
+            ).fetchone()
+            connection.execute(
+                """
+                INSERT INTO held_transcript_saves(job_name, segments_json, base_revision_id, created_at)
+                VALUES(?, ?, ?, ?)
+                ON CONFLICT(job_name) DO UPDATE SET segments_json = excluded.segments_json,
+                    base_revision_id = excluded.base_revision_id, created_at = excluded.created_at
+                """,
+                (job_name, _json(segments, []), base["id"] if base else None, _now()),
+            )
+
+    def held_transcript_saves(self) -> list[dict[str, Any]]:
+        """Every held save, with whether a transcript revision was recorded for its job since it was held."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT held.job_name, held.segments_json, held.base_revision_id,
+                       (SELECT id FROM revisions WHERE revisions.job_name = held.job_name AND kind = 'transcript'
+                        ORDER BY revision DESC LIMIT 1) AS latest_revision_id
+                FROM held_transcript_saves AS held ORDER BY held.created_at
+                """
+            ).fetchall()
+        return [
+            {
+                "job_name": row["job_name"],
+                "segments": _decode(row["segments_json"], []),
+                "superseded": row["latest_revision_id"] != row["base_revision_id"],
+            }
+            for row in rows
+        ]
+
+    def drop_held_transcript_save(self, job_name: str) -> None:
+        with self._connect() as connection:
+            connection.execute("DELETE FROM held_transcript_saves WHERE job_name = ?", (job_name,))
 
     def get_revision(self, revision_id: str) -> dict[str, Any] | None:
         with self._connect() as connection:

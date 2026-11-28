@@ -24,7 +24,7 @@ from .api_job_utils import (
 from .api_system import schedule_tombstone_cleanup
 from .cuts import update_cuts_from_editor
 from .io_utils import read_json_file, write_json_atomic
-from .jobs import Job, list_jobs, load_job
+from .jobs import Job, list_jobs, load_job, safe_job_dir
 from .library_api import (
     delete_job_records,
     evaluate_job_quality,
@@ -244,7 +244,10 @@ class JobRoutes:
                     _record_transcript_save_outcome(key, {"state": "failed", "error": str(exc)})
                 self._json({"error": str(exc)}, status=400)
                 return
+            superseded_hold = transcript_save_is_held(job)
             _clear_transcript_save_state(key)
+            if superseded_hold:
+                _forget_held_transcript(settings, job.job_dir.name)
         self._json(
             {"job": self._job_payload(job), "transcript": transcript, "revision": revision}
         )
@@ -814,6 +817,48 @@ def transcript_save_state(job: Job) -> dict[str, Any] | None:
 
 
 def hold_transcript_save(api_context: Any, job: Job, segments: list[Any]) -> None:
+    _hold_transcript_in_memory(api_context, job, segments)
+    # A copy in the library database lets a restarted API resume the edit (resume_held_transcript_saves).
+    # Without it the edit is still held and applied by this process, as before.
+    try:
+        repository_for(api_context.settings).hold_transcript_save(job.job_dir.name, segments)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Could not store the held transcript save for %s; it is kept in memory only", job.job_dir.name,
+            exc_info=True,
+        )
+
+
+def _forget_held_transcript(settings: Any, job_name: str) -> None:
+    try:
+        repository_for(settings).drop_held_transcript_save(job_name)
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "Could not remove the stored held transcript save for %s", job_name, exc_info=True
+        )
+
+
+def resume_held_transcript_saves(api_context: Any) -> None:
+    """At API start, hold again every transcript save that was held (202) when the API last stopped.
+
+    A stored edit is dropped if its job is gone or a transcript revision was recorded for the job since it
+    was held (it was applied, or a later save replaced it, before the API stopped)."""
+    settings = api_context.settings
+    try:
+        stored = repository_for(settings).held_transcript_saves()
+    except Exception:
+        logging.getLogger(__name__).warning("Could not read the stored held transcript saves", exc_info=True)
+        return
+    for item in stored:
+        job_dir = safe_job_dir(Path(settings.jobs_dir), item["job_name"])
+        job = load_job(job_dir / "job.json") if job_dir is not None else None
+        if job is None or item["superseded"] or not isinstance(item["segments"], list):
+            _forget_held_transcript(settings, item["job_name"])
+            continue
+        _hold_transcript_in_memory(api_context, job, item["segments"])
+
+
+def _hold_transcript_in_memory(api_context: Any, job: Job, segments: list[Any]) -> None:
     key = _held_transcript_key(job)
     with _held_transcripts_lock:
         start_applier = key not in _held_transcripts
@@ -846,6 +891,7 @@ def _apply_held_transcript_when_idle(api_context: Any, job_dir: Any, key: str) -
         job = load_job(job_dir / "job.json")
         if job is None:
             _clear_transcript_save_state(key)
+            _forget_held_transcript(api_context.settings, job_dir.name)
             return
         if not _job_is_idle(api_context, job):
             continue
@@ -868,4 +914,5 @@ def _apply_held_transcript_when_idle(api_context: Any, job_dir: Any, key: str) -
                 )
                 outcome = {"state": "failed", "error": str(exc)}
             _record_transcript_save_outcome(key, outcome)
+            _forget_held_transcript(api_context.settings, job_dir.name)
             return

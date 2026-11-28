@@ -643,6 +643,65 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self.assertEqual(self._revision_texts(), [["edited line", "second line"]])
         self.assertEqual(load_job(self.job_dir / "job.json").status, "needs_review")
 
+    # --- a held save across an API restart (409 follow-up item 6) -----------------------------------------------
+
+    def _restart_api(self) -> None:
+        """What an API restart leaves: the database and the job files, nothing of the old process's memory."""
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+        for name in ("_held_transcripts", "_transcript_save_outcomes", "_transcript_save_generations",
+                     "_cuts_save_generations", "_leftover_revisions"):
+            getattr(api_routes_jobs, name, {}).clear()
+        time.sleep(0.6)  # the old process's applier thread sees its edit gone and ends, as if the process died
+        self.server = create_server(self.settings, start_queue_worker=False)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.queue = self.server.RequestHandlerClass.api_context.queue_repository
+
+    def _stored_holds(self) -> list[str]:
+        return [item["job_name"] for item in repository_for(self.settings).held_transcript_saves()]
+
+    def test_held_save_survives_an_api_restart_and_is_applied_once(self) -> None:
+        queue_id = self._start_managed_render()
+        self.assertEqual(self._save(self._edited("edited line", "second line"))[0], 202)
+        self._restart_api()
+        self.assertEqual(self._save_state(), {"state": "pending", "error": None})
+        self.assertEqual(self._texts(), ["original line", "second line"])
+        self._finish_render(queue_id)
+        self.assertTrue(self._wait_for(lambda: self._save_state() == {"state": "applied", "error": None}))
+        self.assertEqual(self._texts(), ["edited line", "second line"])
+        self.assertEqual(self._revision_texts(), [["edited line", "second line"]])
+        self.assertEqual(self._stored_holds(), [])
+        self._restart_api()  # nothing is resumed a second time
+        time.sleep(0.6)
+        self.assertIsNone(self._save_state())
+        self.assertEqual(self._transcript_revisions(), 1)
+
+    def test_stored_held_save_replaced_by_a_later_save_is_not_resumed(self) -> None:
+        # The old process stopped after a later save had replaced the held edit but before it removed its copy.
+        repository_for(self.settings).hold_transcript_save("job-one", self._edited("stale held edit", "second line"))
+        self._write_job("needs_review")
+        status, body = self._save(self._edited("later edit", "second line"))
+        self.assertEqual(status, 200, body)
+        self._restart_api()
+        time.sleep(0.6)
+        self.assertIsNone(self._save_state())
+        self.assertEqual(self._texts(), ["later edit", "second line"])
+        self.assertEqual(self._stored_holds(), [])
+        self.assertEqual(self._transcript_revisions(), 1)
+
+    def test_held_save_is_still_accepted_and_applied_when_its_copy_cannot_be_stored(self) -> None:
+        queue_id = self._start_managed_render()
+        with patch.object(LibraryRepository, "hold_transcript_save", side_effect=sqlite3.OperationalError("disk I/O error")):
+            status, body = self._save(self._edited("edited line", "second line"))
+        self.assertEqual(status, 202, body)
+        self.assertEqual(set(body), {"job", "pending"})
+        self._finish_render(queue_id)
+        self.assertTrue(self._wait_for(lambda: self._save_state() == {"state": "applied", "error": None}))
+        self.assertEqual(self._texts(), ["edited line", "second line"])
+        self.assertEqual(self._transcript_revisions(), 1)
+
     # --- double fault: the status write and the revision delete both fail (409 follow-up item 7) ----------------
 
     LEFTOVER_NOTE = "of this failed save could not be removed and is still listed in the revision history"
