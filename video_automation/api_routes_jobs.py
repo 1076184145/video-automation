@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
 import os
 import shutil
@@ -711,8 +713,12 @@ _SAVE_BACKUP_MANIFEST = "save-manifest.json"
 class _TranscriptFilesBackup:
     """What a review save may change, kept in a hidden folder beside the job (same volume) until the save ends:
     copies of the small files and of job.json, the render videos moved there, and a manifest naming the job and
-    the revision the save will commit. Everything is in the folder, and the manifest written, before the save
-    touches the job. If the API process ends mid-save, the folder stays behind and the next API start settles it
+    the revision the save will commit.
+
+    Every copy is written, then the manifest (atomically), then the videos are moved, all before the save touches
+    the job: a folder without a manifest holds nothing the job needs, and every copy a manifest names is complete.
+    If making the backup fails (a full disk part-way through a copy, say), the job was not changed and nothing is
+    written back to it. If the API process ends mid-save, the folder stays behind and the next API start settles it
     (recover_interrupted_saves): it keeps the save if that revision was committed, and otherwise puts the job back
     from the folder, so an interrupted save is either complete or never happened."""
 
@@ -733,7 +739,7 @@ class _TranscriptFilesBackup:
             for name in self.videos:
                 (job_dir / name).replace(self.folder / name)
         except BaseException:
-            self.restore()
+            self._abandon()
             raise
 
     @classmethod
@@ -745,8 +751,26 @@ class _TranscriptFilesBackup:
         backup.videos = [name for name in manifest.get("videos") or [] if name in _TRANSCRIPT_SAVE_VIDEOS]
         return backup
 
+    def _abandon(self) -> None:
+        """Making the backup failed, so the save has not changed the job: put back a video already moved and drop
+        the folder. The copies are not used (one may be cut short). If a video cannot be put back, the folder stays,
+        manifest and all, and is settled at the next start."""
+        try:
+            for name in self.videos:
+                moved = self.folder / name
+                if moved.is_file() and not (self.job_dir / name).exists():
+                    moved.replace(self.job_dir / name)
+        except OSError:
+            logging.getLogger(__name__).warning(
+                "Could not put a video back from %s; the next start puts it back", self.folder, exc_info=True
+            )
+            return
+        self._remove_folder()
+
     def restore(self) -> None:
-        """Put the job's files back as they were before the save (only files that differ are rewritten)."""
+        """Put the job's files back as they were before the save (only files that differ are rewritten, each with an
+        atomic replace, so a failure part-way never leaves a file cut short), then drop the folder. If this fails,
+        the folder stays and is settled at the next start."""
         for name in _SAVE_BACKUP_FILES:
             path = self.job_dir / name
             if name not in self.files:
@@ -756,8 +780,13 @@ class _TranscriptFilesBackup:
             data = (self.folder / name).read_bytes()
             if not path.is_file() or path.read_bytes() != data:
                 temporary = path.with_name(f".{name}.restore-{uuid.uuid4().hex}.tmp")
-                temporary.write_bytes(data)
-                os.replace(temporary, path)
+                try:
+                    temporary.write_bytes(data)
+                    os.replace(temporary, path)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        temporary.unlink(missing_ok=True)
+                    raise
         for name in self.videos:
             moved = self.folder / name
             if moved.is_file():
@@ -781,6 +810,18 @@ class _TranscriptFilesBackup:
             )
 
 
+def _read_backup_manifest(folder: Path) -> dict[str, Any] | None:
+    """The folder's manifest, or None if it has none. A manifest that exists but cannot be read raises: the folder
+    is then kept, not dropped as if the save had not started."""
+    path = folder / _SAVE_BACKUP_MANIFEST
+    if not path.is_file():
+        return None
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError(f"{path} is not a save manifest")
+    return manifest
+
+
 def recover_interrupted_saves(settings: Any) -> None:
     """At API start, settle every review save an earlier API process did not finish (see _TranscriptFilesBackup).
 
@@ -796,7 +837,7 @@ def recover_interrupted_saves(settings: Any) -> None:
         if not (folder.name.startswith(".") and _SAVE_BACKUP_MARK in folder.name and folder.is_dir()):
             continue
         try:
-            manifest = read_json_file(folder / _SAVE_BACKUP_MANIFEST)
+            manifest = _read_backup_manifest(folder)
             job_dir = jobs_dir / str((manifest or {}).get("job") or folder.name[1:].split(_SAVE_BACKUP_MARK, 1)[0])
             if manifest is None:
                 for name in _TRANSCRIPT_SAVE_VIDEOS:

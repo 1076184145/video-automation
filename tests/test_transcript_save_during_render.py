@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import errno
 import http.client
 import json
 import os
@@ -1055,6 +1057,46 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self.assertEqual((self._job_files(), self._job_state()), (before, state_before))
         self.assertEqual(self._revision_history(), earlier)
         self._no_backup_left()
+
+    # --- review round 4: a backup cut short by a full disk ---------------------------------------------------
+
+    def _full_disk_while_copying(self, name: str):
+        """The save backup's copy of `name` gets one byte onto the disk, then the write fails as on a full disk."""
+        real_write_bytes = Path.write_bytes
+
+        def write_bytes(path: Path, data: bytes) -> int:
+            if api_routes_jobs._SAVE_BACKUP_MARK in path.parent.name and path.name == name:
+                with open(path, "wb") as handle:
+                    handle.write(data[:1])
+                raise OSError(errno.ENOSPC, "No space left on device", str(path))
+            return real_write_bytes(path, data)
+        return patch.object(Path, "write_bytes", write_bytes)
+
+    def test_backup_cut_short_by_a_full_disk_changes_nothing_and_a_retry_saves_once(self) -> None:
+        for name, folder_stays in (("transcript.json", False), ("job.json", False), ("job.json", True)):
+            with self.subTest(copy=name, folder_stays=folder_stays):
+                earlier = self._earlier_valid_save()
+                (self.job_dir / "review.mp4").write_bytes(b"rendered review video")
+                before, state_before = self._job_files(), self._job_state()
+                folder_fault = (patch.object(api_routes_jobs.shutil, "rmtree", side_effect=PermissionError(13, "denied"))
+                                if folder_stays else contextlib.nullcontext())
+                with self._full_disk_while_copying(name), folder_fault:
+                    status, body = self._save(self._edited("edited line", "second line"))
+                self.assertEqual(status, 400, body)
+                self.assertIn("No space left on device", body["error"])
+                self.assertEqual(self._job_files(), before)  # transcript, subtitles, preview, review.mp4
+                self.assertEqual(self._job_state(), state_before)
+                self.assertEqual(self._revision_history(), earlier)
+                hidden = [p for p in self.settings.jobs_dir.iterdir() if p.name.startswith(".")]
+                self.assertEqual(len(hidden), 1 if folder_stays else 0)
+                self._restart_api()
+                self.assertEqual((self._job_files(), self._job_state()), (before, state_before))
+                self.assertEqual(self._revision_history(), earlier)
+                self._no_backup_left()
+                status, body = self._save(self._edited("edited line", "second line"))  # no fault now: the retry
+                self.assertEqual(status, 200, body)
+                self._assert_saved_once("edited line", earlier)
+                (self.job_dir / "transcript.json").write_text(json.dumps({"segments": ORIGINAL}), encoding="utf-8")
 
     def _fail_the_second_correction(self) -> None:
         # The first subtitle correction is stored, the second fails: a partial preference write.
