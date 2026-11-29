@@ -151,16 +151,18 @@ def create_server(settings: Settings, *, start_queue_worker: bool = True) -> Thr
     if database_path.is_file():
         backup_database(database_path, keep=5)
     _resume_tombstone_cleanup(settings.jobs_dir)
-    recover_interrupted_saves(settings)  # before held edits resume, so they start from settled job files
-    resume_held_transcript_saves(handler.api_context)
     queue_worker = QueueWorkerProcess(settings) if start_queue_worker else None
     server = AutomationHTTPServer((settings.api_host, settings.api_port), handler, queue_worker)
-    if queue_worker is not None:
-        try:
+    try:
+        # Only once this process holds the API port: a process that fails to bind (another API serves these
+        # jobs) leaves their saves alone. Both run before the first request is served and the worker starts.
+        recover_interrupted_saves(settings)  # before held edits resume, so they start from settled job files
+        resume_held_transcript_saves(handler.api_context)
+        if queue_worker is not None:
             queue_worker.start()
-        except Exception:
-            server.server_close()
-            raise
+    except Exception:
+        server.server_close()
+        raise
     return server
 
 

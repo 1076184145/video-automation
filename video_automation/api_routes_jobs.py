@@ -42,6 +42,7 @@ from .library_api import (
 )
 from .pipeline_spec import PIPELINE_STAGE_SPECS
 from .render import generate_render_preview
+from .resources import CrossProcessFileLock, ResourceWaitTimeout
 from .routing import RouteMatch
 from .runtime_config import snapshot_runtime_settings
 from .stage_runs import StageRunRepository
@@ -616,9 +617,10 @@ def apply_transcript_save(settings: Any, job: Job, segments: Any) -> tuple[dict[
     All or nothing up to the revision and the job status: until both are written, every file the save
     touched can be put back as it was, so a failure never leaves an edited transcript next to subtitles,
     a preview, a revision or a job status from before it. The revision is written before the status
-    (job.json is then never rewritten for a failed save) and removed again if the status write fails.
+    (job.json is then never rewritten for a failed save), in one transaction with it.
     Preference hints are recorded last and best-effort: by then the edit itself is saved. If the process
-    ends mid-save, the next API start settles it from the backup (recover_interrupted_saves)."""
+    ends mid-save (or the backup cannot be put back), the backup is settled at the next API start
+    (_settle_backup_folder)."""
     previous_transcript = read_json_file(job.job_dir / "transcript.json") or {}
     revision_id = new_revision_id()
     backup = _TranscriptFilesBackup(job.job_dir, revision_id)
@@ -640,7 +642,10 @@ def apply_transcript_save(settings: Any, job: Job, segments: Any) -> tuple[dict[
     except BaseException:
         backup.restore()
         raise
-    backup.discard()
+    else:
+        backup.discard()
+    finally:
+        backup.release()  # if the backup could not be put back, the folder stays for a later settle
     try:
         record_transcript_preferences(
             preference_repository_for(settings),
@@ -672,7 +677,10 @@ def apply_cuts_save(settings: Any, job: Job, clips: Any) -> tuple[dict[str, Any]
     except BaseException:
         backup.restore()
         raise
-    backup.discard()
+    else:
+        backup.discard()
+    finally:
+        backup.release()
     return cuts, revision
 
 
@@ -708,6 +716,7 @@ _SAVE_BACKUP_FILES = _TRANSCRIPT_SAVE_FILES + ("job.json",)
 _TRANSCRIPT_SAVE_VIDEOS = ("review.mp4", "final.mp4")
 _SAVE_BACKUP_MARK = ".transcript-save-"
 _SAVE_BACKUP_MANIFEST = "save-manifest.json"
+_SAVE_BACKUP_OWNER = "owner.lock"
 
 
 class _TranscriptFilesBackup:
@@ -715,20 +724,26 @@ class _TranscriptFilesBackup:
     copies of the small files and of job.json, the render videos moved there, and a manifest naming the job and
     the revision the save will commit.
 
-    Every copy is written, then the manifest (atomically), then the videos are moved, all before the save touches
-    the job: a folder without a manifest holds nothing the job needs, and every copy a manifest names is complete.
-    If making the backup fails (a full disk part-way through a copy, say), the job was not changed and nothing is
-    written back to it. If the API process ends mid-save, the folder stays behind and the next API start settles it
-    (recover_interrupted_saves): it keeps the save if that revision was committed, and otherwise puts the job back
-    from the folder, so an interrupted save is either complete or never happened."""
+    The saving process holds the folder's owner lock (an OS file lock, which the kernel drops if the process ends)
+    while the save runs, and nothing else touches a folder whose lock is held. Every copy is written, then the
+    manifest (atomically), then the videos are moved, all before the save touches the job: a folder without a
+    manifest holds nothing the job needs, and every copy a manifest names is complete. If making the backup fails
+    (a full disk part-way through a copy, say), the job was not changed and nothing is written back to it.
+    If the API process ends mid-save, the folder stays behind and is settled (_settle_backup_folder) at the next
+    API start: the save is kept if its revision was committed, and otherwise the job is put back from the folder,
+    so an interrupted save is either complete or never happened."""
 
     def __init__(self, job_dir: Path, revision_id: str) -> None:
         self.job_dir = job_dir
         self.folder = job_dir.parent / f".{job_dir.name}{_SAVE_BACKUP_MARK}{uuid.uuid4().hex}"
         self.files: list[str] = []
         self.videos: list[str] = []
+        self._owner: CrossProcessFileLock | None = None
         self.folder.mkdir()
         try:
+            self._owner = _take_backup_folder(self.folder)
+            if self._owner is None:  # another API process is settling the new folder (it finds it empty)
+                raise RuntimeError("the save could not start; try again")
             self.files = [name for name in _SAVE_BACKUP_FILES if (job_dir / name).is_file()]
             for name in self.files:
                 (self.folder / name).write_bytes((job_dir / name).read_bytes())
@@ -739,14 +754,17 @@ class _TranscriptFilesBackup:
             for name in self.videos:
                 (job_dir / name).replace(self.folder / name)
         except BaseException:
-            self._abandon()
+            if self._owner is not None:
+                self._abandon()
             raise
 
     @classmethod
-    def reopen(cls, job_dir: Path, folder: Path, manifest: dict[str, Any]) -> "_TranscriptFilesBackup":
-        """The backup an API process left behind (see recover_interrupted_saves)."""
+    def _reopen(
+        cls, job_dir: Path, folder: Path, manifest: dict[str, Any], owner: CrossProcessFileLock
+    ) -> "_TranscriptFilesBackup":
+        """A backup a save left behind, taken over with its owner lock (see _settle_backup_folder)."""
         backup = cls.__new__(cls)
-        backup.job_dir, backup.folder = job_dir, folder
+        backup.job_dir, backup.folder, backup._owner = job_dir, folder, owner
         backup.files = [name for name in manifest.get("files") or [] if name in _SAVE_BACKUP_FILES]
         backup.videos = [name for name in manifest.get("videos") or [] if name in _TRANSCRIPT_SAVE_VIDEOS]
         return backup
@@ -754,7 +772,7 @@ class _TranscriptFilesBackup:
     def _abandon(self) -> None:
         """Making the backup failed, so the save has not changed the job: put back a video already moved and drop
         the folder. The copies are not used (one may be cut short). If a video cannot be put back, the folder stays,
-        manifest and all, and is settled at the next start."""
+        manifest and all, and is settled later."""
         try:
             for name in self.videos:
                 moved = self.folder / name
@@ -762,15 +780,16 @@ class _TranscriptFilesBackup:
                     moved.replace(self.job_dir / name)
         except OSError:
             logging.getLogger(__name__).warning(
-                "Could not put a video back from %s; the next start puts it back", self.folder, exc_info=True
+                "Could not put a video back from %s; it is put back later", self.folder, exc_info=True
             )
+            self.release()
             return
         self._remove_folder()
 
     def restore(self) -> None:
         """Put the job's files back as they were before the save (only files that differ are rewritten, each with an
         atomic replace, so a failure part-way never leaves a file cut short), then drop the folder. If this fails,
-        the folder stays and is settled at the next start."""
+        the folder stays and is settled again later."""
         for name in _SAVE_BACKUP_FILES:
             path = self.job_dir / name
             if name not in self.files:
@@ -796,18 +815,53 @@ class _TranscriptFilesBackup:
     def discard(self) -> None:
         self._remove_folder()
 
+    def release(self) -> None:
+        """Give up the owner lock (a no-op once given up); a folder left behind is then settled later."""
+        owner, self._owner = self._owner, None
+        if owner is not None:
+            owner.release()
+
     def _remove_folder(self) -> None:
-        # Moved videos first, then the manifest: a folder left without its manifest holds no videos, so the
-        # next start drops it (recover_interrupted_saves) without putting an old video back.
+        # Moved videos first, then the manifest: a folder left without its manifest holds no videos, so it is
+        # dropped later (_settle_backup_folder) without putting an old video back. The owner lock is given up
+        # before the folder is removed (the lock file cannot be deleted while it is held).
         try:
             for name in _TRANSCRIPT_SAVE_VIDEOS:
                 (self.folder / name).unlink(missing_ok=True)
             (self.folder / _SAVE_BACKUP_MANIFEST).unlink(missing_ok=True)
+        except OSError:
+            logging.getLogger(__name__).warning(
+                "Could not empty %s; it is settled later", self.folder, exc_info=True
+            )
+            self.release()
+            return
+        self.release()
+        try:
             shutil.rmtree(self.folder)
         except OSError:
             logging.getLogger(__name__).warning(
-                "Could not remove %s; the next start removes it", self.folder, exc_info=True
+                "Could not remove %s; it is removed later", self.folder, exc_info=True
             )
+
+
+def _take_backup_folder(folder: Path) -> CrossProcessFileLock | None:
+    """The folder's owner lock, or None while a save in this or another process holds it."""
+    lock = CrossProcessFileLock(folder / _SAVE_BACKUP_OWNER)
+    try:
+        lock.acquire(max_wait_seconds=0)
+    except ResourceWaitTimeout:
+        return None
+    return lock
+
+
+def _backup_folders(jobs_dir: Path) -> list[Path]:
+    """The save backup folders in jobs_dir."""
+    try:
+        entries = sorted(jobs_dir.iterdir())
+    except FileNotFoundError:
+        return []
+    return [folder for folder in entries
+            if folder.name.startswith(".") and _SAVE_BACKUP_MARK in folder.name and folder.is_dir()]
 
 
 def _read_backup_manifest(folder: Path) -> dict[str, Any] | None:
@@ -822,40 +876,56 @@ def _read_backup_manifest(folder: Path) -> dict[str, Any] | None:
     return manifest
 
 
-def recover_interrupted_saves(settings: Any) -> None:
-    """At API start, settle every review save an earlier API process did not finish (see _TranscriptFilesBackup).
+def _settle_backup_folder(settings: Any, jobs_dir: Path, folder: Path) -> bool:
+    """Settle one backup folder a save left behind (see _TranscriptFilesBackup).
 
     Committed revision -> the save completed: keep it and drop the backup. Otherwise -> put the job's files and
-    job.json back from the backup: the save adds no revision, and the client can send it again. A folder without
-    a manifest means the save had not touched the job yet (or an older build left only moved videos): videos the
-    job lacks are put back and the folder is dropped. If the database cannot be read, the folder is kept and
-    settled at the next start."""
-    jobs_dir = Path(settings.jobs_dir)
-    if not jobs_dir.is_dir():
-        return
-    for folder in sorted(jobs_dir.iterdir()):
-        if not (folder.name.startswith(".") and _SAVE_BACKUP_MARK in folder.name and folder.is_dir()):
-            continue
-        try:
-            manifest = _read_backup_manifest(folder)
-            job_dir = jobs_dir / str((manifest or {}).get("job") or folder.name[1:].split(_SAVE_BACKUP_MARK, 1)[0])
-            if manifest is None:
-                for name in _TRANSCRIPT_SAVE_VIDEOS:
-                    if (folder / name).is_file() and job_dir.is_dir() and not (job_dir / name).exists():
-                        (folder / name).replace(job_dir / name)
-                shutil.rmtree(folder)
-                continue
-            backup = _TranscriptFilesBackup.reopen(job_dir, folder, manifest)
+    job.json back from the backup: the save adds no revision, and the client can send it again. A folder without a
+    manifest means the save had not touched the job (or an older build left only moved videos): videos the job lacks
+    are put back and the folder is dropped. A folder whose owner lock is held belongs to a save still running in
+    this or another API process and is not touched. True when the folder no longer holds anything for the job; False
+    when it has to stay for now (its save is still running, or the database or the files could not be read or
+    written)."""
+    log = logging.getLogger(__name__)
+    try:
+        owner = _take_backup_folder(folder)
+    except OSError:
+        log.warning("Could not open %s; it is settled later", folder, exc_info=True)
+        return False
+    if owner is None:
+        log.info("Left %s alone: the save that made it is still running", folder)
+        return False
+    try:
+        manifest = _read_backup_manifest(folder)
+        job_dir = jobs_dir / str((manifest or {}).get("job") or folder.name[1:].split(_SAVE_BACKUP_MARK, 1)[0])
+        backup = _TranscriptFilesBackup._reopen(job_dir, folder, manifest or {}, owner)
+        if manifest is None:
+            for name in _TRANSCRIPT_SAVE_VIDEOS:
+                if (folder / name).is_file() and job_dir.is_dir() and not (job_dir / name).exists():
+                    (folder / name).replace(job_dir / name)
+            backup.discard()
+        else:
             revision_id = str(manifest.get("revision_id") or "")
             if not job_dir.is_dir() or (revision_id and repository_for(settings).get_revision(revision_id) is not None):
                 backup.discard()
             else:
                 backup.restore()
-                logging.getLogger(__name__).warning(
-                    "Put %s back as it was before a save the API did not finish", job_dir.name
-                )
-        except Exception:
-            logging.getLogger(__name__).exception("Could not settle the interrupted save in %s", folder)
+                log.warning("Put %s back as it was before a save that did not finish", job_dir.name)
+    except Exception:
+        log.exception("Could not settle the unfinished save in %s; it is settled later", folder)
+        owner.release()
+        return False
+    left = (_SAVE_BACKUP_MANIFEST, *_TRANSCRIPT_SAVE_VIDEOS)
+    return not (folder.is_dir() and any((folder / name).exists() for name in left))
+
+
+def recover_interrupted_saves(settings: Any) -> None:
+    """At API start (once this process holds the API port), settle every review save an earlier API process did
+    not finish (_settle_backup_folder). A folder that cannot be settled yet stays and is settled at the next start."""
+    jobs_dir = Path(settings.jobs_dir)
+    for folder in _backup_folders(jobs_dir):
+        if not _settle_backup_folder(settings, jobs_dir, folder):
+            logging.getLogger(__name__).warning("The unfinished save in %s is not settled yet", folder)
 
 
 # Transcript edits sent while a managed task owns the job are held here (in memory, so nothing new

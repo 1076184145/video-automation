@@ -1058,7 +1058,7 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self.assertEqual(self._revision_history(), earlier)
         self._no_backup_left()
 
-    # --- review round 4: a backup cut short by a full disk ---------------------------------------------------
+    # --- review round 4: a backup cut short by a full disk, an API process that cannot bind --------------------
 
     def _full_disk_while_copying(self, name: str):
         """The save backup's copy of `name` gets one byte onto the disk, then the write fails as on a full disk."""
@@ -1097,6 +1097,54 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
                 self.assertEqual(status, 200, body)
                 self._assert_saved_once("edited line", earlier)
                 (self.job_dir / "transcript.json").write_text(json.dumps({"segments": ORIGINAL}), encoding="utf-8")
+
+    def test_api_that_cannot_bind_its_port_leaves_another_processs_running_save_alone(self) -> None:
+        earlier = self._earlier_valid_save()
+        (self.job_dir / "review.mp4").write_bytes(b"rendered review video")
+        entered, release = threading.Event(), threading.Event()
+        real_record = api_routes_jobs._record_revision_and_status
+
+        def paused_record(*args, **kwargs):
+            entered.set()  # backup written, job files rewritten, revision not committed yet
+            release.wait(15)
+            return real_record(*args, **kwargs)
+        result: dict = {}
+        with patch.object(api_routes_jobs, "_record_revision_and_status", side_effect=paused_record):
+            saver = threading.Thread(
+                target=lambda: result.setdefault("response", self._save(self._edited("edited line", "second line"))),
+                daemon=True,
+            )
+            saver.start()
+            try:
+                self.assertTrue(entered.wait(10), "the save did not reach its revision")
+                folders = [p for p in self.settings.jobs_dir.iterdir() if p.name.startswith(".")]
+                self.assertEqual(len(folders), 1)
+                snapshot = lambda: ({p.name: p.read_bytes() for p in folders[0].iterdir()  # noqa: E731
+                                     if p.name != api_routes_jobs._SAVE_BACKUP_OWNER},
+                                    self._job_files(), self._job_state())
+                in_flight = snapshot()
+                self.assertEqual(self._texts(), ["edited line", "second line"])
+                self.assertNotIn("review.mp4", in_flight[1])  # moved into the backup
+                occupied = SimpleNamespace(**dict(vars(self.settings), api_port=self.server.server_address[1]))
+                with self.assertRaises(OSError):  # a second API on the same jobs and the same, occupied port
+                    create_server(occupied, start_queue_worker=False)
+                self.assertEqual(snapshot(), in_flight)
+                api_routes_jobs.recover_interrupted_saves(self.settings)  # one that did bind (another port)
+                self.assertEqual(snapshot(), in_flight)
+            finally:
+                release.set()
+                saver.join(10)
+        status, body = result["response"]
+        self.assertEqual(status, 200, body)
+        after = self._revision_history()
+        self.assertEqual(after[1:], earlier)  # exactly one new revision
+        stored = repository_for(self.settings).get_revision(after[0][0])
+        self.assertEqual(stored["payload"]["segments"],
+                         json.loads((self.job_dir / "transcript.json").read_text(encoding="utf-8"))["segments"])
+        self.assertEqual(self._texts(), ["edited line", "second line"])
+        self._subtitles_contain("edited line", "earlier edit")
+        self.assertEqual(load_job(self.job_dir / "job.json").status, "needs_review")
+        self._no_backup_left()
 
     def _fail_the_second_correction(self) -> None:
         # The first subtitle correction is stored, the second fails: a partial preference write.
