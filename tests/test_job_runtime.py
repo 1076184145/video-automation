@@ -96,13 +96,16 @@ class JobFilesListingTests(unittest.TestCase):
         removed: list[bool] = []
 
         def scandir_after_removal(path):
-            if Path(path).name == ".render_segments" and not removed:
+            # On Linux, shutil.rmtree scans by directory file descriptor (an int): those go straight through.
+            if not isinstance(path, int) and Path(path).name == ".render_segments" and not removed:
                 removed.append(True)
                 shutil.rmtree(path)  # rmtree scans the folder too, through this same function
             return real_scandir(path)
 
         with patch("os.scandir", scandir_after_removal):
             files = job_files(self.job_dir)
+        self.assertEqual(removed, [True])  # the folder was removed while the job was being listed
+        self.assertFalse(segments.exists())
         self.assertEqual(self._names(files), ["job.json"])
 
 
