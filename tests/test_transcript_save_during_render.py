@@ -1058,7 +1058,7 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self.assertEqual(self._revision_history(), earlier)
         self._no_backup_left()
 
-    # --- review round 4: a backup cut short by a full disk, an API process that cannot bind --------------------
+    # --- review round 4: a backup cut short, an old backup and a later save, an API process that cannot bind ----
 
     def _full_disk_while_copying(self, name: str):
         """The save backup's copy of `name` gets one byte onto the disk, then the write fails as on a full disk."""
@@ -1097,6 +1097,65 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
                 self.assertEqual(status, 200, body)
                 self._assert_saved_once("edited line", earlier)
                 (self.job_dir / "transcript.json").write_text(json.dumps({"segments": ORIGINAL}), encoding="utf-8")
+
+    def test_save_left_unsettled_at_start_is_settled_before_a_later_change_and_never_put_back_over_it(self) -> None:
+        earlier = self._earlier_valid_save()
+        (self.job_dir / "review.mp4").write_bytes(b"rendered review video")
+        before, state_before = self._job_files(), self._job_state()
+        self._interrupted_save("before_commit", "interrupted edit")
+        refused = (503, {"error": {"code": "save_not_settled", "message": api_routes_jobs.SAVE_NOT_SETTLED,
+                                   "retryable": True}})
+        with patch.object(LibraryRepository, "get_revision", side_effect=sqlite3.OperationalError("database is locked")):
+            self._restart_api()  # the revision lookup fails: the backup stays
+            left = (self._job_files(), self._job_state())
+            self.assertEqual(self._texts(), ["interrupted edit", "second line"])
+            not_blocking = {"blocking": False, "status": "pass", "checks": []}
+            with patch.object(api_routes_jobs, "evaluate_job_quality", return_value=not_blocking):
+                for label, path, payload in (
+                    ("transcript", "/jobs/job-one/transcript", {"segments": self._edited("later edit", "second line")}),
+                    ("cuts", "/jobs/job-one/cuts", {"clips": self.CLIPS}),
+                    ("rerun", "/jobs/job-one/rerun", {"stage": "render_review"}),
+                    ("approve", "/jobs/job-one/approve", {}),
+                ):
+                    self.assertEqual(self._post(path, payload), refused, label)
+                    self.assertEqual((self._job_files(), self._job_state()), left, label)
+            self.assertEqual(self._revision_history(), earlier)
+            self.assertIsNone(self.queue.get_by_job("job-one"))
+        status, body = self._save(self._edited("later edit", "second line"))  # the database can be read again
+        self.assertEqual(status, 200, body)
+        self._no_backup_left()
+        after = self._revision_history()
+        self.assertEqual(after[1:], earlier)  # the interrupted save added nothing
+        saved = (self._job_files(), self._job_state())
+        self.assertNotIn("review.mp4", saved[0])  # put back by the settle, then removed by the later save
+        for restart in ("first restart", "second restart"):
+            self._restart_api()
+            self.assertEqual((self._job_files(), self._job_state()), saved, restart)
+            self.assertEqual(self._revision_history(), after, restart)
+            stored = repository_for(self.settings).get_revision(after[0][0])
+            self.assertEqual(stored["payload"]["segments"],
+                             json.loads((self.job_dir / "transcript.json").read_text(encoding="utf-8"))["segments"])
+            self.assertEqual(self._texts(), ["later edit", "second line"])
+            self._subtitles_contain("later edit", "interrupted edit")
+            self.assertIn("later edit", (self.job_dir / "render_preview.json").read_text(encoding="utf-8"))
+            self.assertEqual(load_job(self.job_dir / "job.json").status, "needs_review")
+        self.assertNotEqual(saved, (before, state_before))
+
+    def test_held_edit_waits_for_an_unsettled_save_and_is_applied_once_it_is_settled(self) -> None:
+        earlier = self._earlier_valid_save()
+        self._interrupted_save("before_commit", "interrupted edit")
+        with patch.object(LibraryRepository, "get_revision", side_effect=sqlite3.OperationalError("database is locked")):
+            self._restart_api()
+            queue_id = self._start_managed_render()  # a managed task owns the job (it changes no files here)
+            self.assertEqual(self._save(self._edited("held edit", "second line"))[0], 202)
+            self.queue.complete(queue_id)  # released: the applier finds the job idle, but the old save is unsettled
+            time.sleep(1.0)
+            self.assertEqual(self._save_state(), {"state": "pending", "error": None})  # not tried, not failed
+            self.assertEqual(self._texts(), ["interrupted edit", "second line"])
+            self.assertEqual(self._stored_hold_states(), ["pending"])
+        self.assertTrue(self._wait_for(lambda: self._save_state() == {"state": "applied", "error": None}))
+        self._no_backup_left()
+        self._assert_saved_once("held edit", earlier)
 
     def test_api_that_cannot_bind_its_port_leaves_another_processs_running_save_alone(self) -> None:
         earlier = self._earlier_valid_save()

@@ -154,6 +154,19 @@ class JobRoutes:
                     status=409,
                 )
                 return
+            # An earlier save of this job that did not finish is settled before the status is written (its backup
+            # holds a job.json); settling it may put files back that the gate checked, so then approve again.
+            settled = _settle_earlier_saves(settings, job)
+            if settled == "pending":
+                self._json(_save_not_settled_error(), status=503)
+                return
+            if settled == "settled":
+                self._json(
+                    {"error": "an earlier save of this job that did not finish was settled; review the job and "
+                              "approve again"},
+                    status=409,
+                )
+                return
             job = load_job(job_dir / "job.json") or job
             if job.status != "needs_review":
                 self._json(
@@ -194,6 +207,12 @@ class JobRoutes:
                     status=409,
                 )
                 return
+            settled = _settle_earlier_saves(settings, job)
+            if settled == "pending":
+                self._json(_save_not_settled_error(), status=503)
+                return
+            if settled == "settled":
+                job = load_job(job.job_dir / "job.json") or job
             _begin_cuts_save(key)
             try:
                 cuts, revision = apply_cuts_save(settings, job, payload.get("clips", []))
@@ -254,6 +273,14 @@ class JobRoutes:
                     return
                 self._json({"job": self._job_payload(job), "pending": True}, status=202)
                 return
+            # What an earlier save of this job left behind is settled before this one changes the job; if it
+            # cannot be yet, this save is refused and changes nothing (a held edit stays held).
+            settled = _settle_earlier_saves(settings, job)
+            if settled == "pending":
+                self._json(_save_not_settled_error(), status=503)
+                return
+            if settled == "settled":
+                job = load_job(job.job_dir / "job.json") or job
             # This newer full transcript supersedes a held edit only once it is saved. If it fails, its
             # files are restored, its caller gets the error, and a held edit stays queued for the applier.
             _bump_transcript_save_generation(key)
@@ -356,6 +383,12 @@ class JobRoutes:
                     status=409,
                 )
                 return
+            settled = _settle_earlier_saves(settings, job)  # the stage must not render over an unsettled save
+            if settled == "pending":
+                self._json(_save_not_settled_error(), status=503)
+                return
+            if settled == "settled":
+                job = load_job(job.job_dir / "job.json") or job
             existing = queue_repository.get_by_job(job.job_dir.name)
             queued_payload = dict((existing or {}).get("payload") or {})
             queued_payload.update(payload)
@@ -619,8 +652,9 @@ def apply_transcript_save(settings: Any, job: Job, segments: Any) -> tuple[dict[
     a preview, a revision or a job status from before it. The revision is written before the status
     (job.json is then never rewritten for a failed save), in one transaction with it.
     Preference hints are recorded last and best-effort: by then the edit itself is saved. If the process
-    ends mid-save (or the backup cannot be put back), the backup is settled at the next API start
-    (_settle_backup_folder)."""
+    ends mid-save (or the backup cannot be put back), the backup is settled at the next API start or before
+    the job's next change (_settle_backup_folder). The caller holds the job's save lock and has settled
+    earlier saves first (_settle_earlier_saves)."""
     previous_transcript = read_json_file(job.job_dir / "transcript.json") or {}
     revision_id = new_revision_id()
     backup = _TranscriptFilesBackup(job.job_dir, revision_id)
@@ -730,8 +764,8 @@ class _TranscriptFilesBackup:
     manifest holds nothing the job needs, and every copy a manifest names is complete. If making the backup fails
     (a full disk part-way through a copy, say), the job was not changed and nothing is written back to it.
     If the API process ends mid-save, the folder stays behind and is settled (_settle_backup_folder) at the next
-    API start: the save is kept if its revision was committed, and otherwise the job is put back from the folder,
-    so an interrupted save is either complete or never happened."""
+    API start, or before the job's next change: the save is kept if its revision was committed, and otherwise the
+    job is put back from the folder, so an interrupted save is either complete or never happened."""
 
     def __init__(self, job_dir: Path, revision_id: str) -> None:
         self.job_dir = job_dir
@@ -854,14 +888,15 @@ def _take_backup_folder(folder: Path) -> CrossProcessFileLock | None:
     return lock
 
 
-def _backup_folders(jobs_dir: Path) -> list[Path]:
-    """The save backup folders in jobs_dir."""
+def _backup_folders(jobs_dir: Path, job_name: str = "") -> list[Path]:
+    """The save backup folders in jobs_dir (only job_name's, if given)."""
+    prefix = f".{job_name}{_SAVE_BACKUP_MARK}" if job_name else "."
     try:
         entries = sorted(jobs_dir.iterdir())
     except FileNotFoundError:
         return []
     return [folder for folder in entries
-            if folder.name.startswith(".") and _SAVE_BACKUP_MARK in folder.name and folder.is_dir()]
+            if folder.name.startswith(prefix) and _SAVE_BACKUP_MARK in folder.name and folder.is_dir()]
 
 
 def _read_backup_manifest(folder: Path) -> dict[str, Any] | None:
@@ -921,11 +956,36 @@ def _settle_backup_folder(settings: Any, jobs_dir: Path, folder: Path) -> bool:
 
 def recover_interrupted_saves(settings: Any) -> None:
     """At API start (once this process holds the API port), settle every review save an earlier API process did
-    not finish (_settle_backup_folder). A folder that cannot be settled yet stays and is settled at the next start."""
+    not finish (_settle_backup_folder). A folder that cannot be settled yet stays, and the job's next change
+    settles it first or is refused with a retryable error (_settle_earlier_saves)."""
     jobs_dir = Path(settings.jobs_dir)
     for folder in _backup_folders(jobs_dir):
         if not _settle_backup_folder(settings, jobs_dir, folder):
             logging.getLogger(__name__).warning("The unfinished save in %s is not settled yet", folder)
+
+
+SAVE_NOT_SETTLED = (
+    "An earlier save of this job did not finish and could not be settled yet, so nothing was changed. Try again "
+    "in a moment."
+)
+
+
+def _settle_earlier_saves(settings: Any, job: Job) -> str:
+    """Before a save, a cuts save, a rerun or an approval changes the job (under its save lock): settle what an
+    earlier save of the job left behind, so an old backup is never put back over a later change.
+    "clean": nothing was left. "settled": something was, and is settled now (reload the job). "pending": it could
+    not be settled (its save is still running in another API process, or the database cannot be read): refuse the
+    change with _save_not_settled_error(); nothing was changed."""
+    jobs_dir = job.job_dir.parent
+    folders = _backup_folders(jobs_dir, job.job_dir.name)
+    if not folders:
+        return "clean"
+    settled = [_settle_backup_folder(settings, jobs_dir, folder) for folder in folders]
+    return "settled" if all(settled) else "pending"
+
+
+def _save_not_settled_error() -> dict[str, Any]:
+    return structured_error("save_not_settled", SAVE_NOT_SETTLED, retryable=True)
 
 
 # Transcript edits sent while a managed task owns the job are held here (in memory, so nothing new
@@ -1086,6 +1146,7 @@ def _job_is_idle(api_context: Any, job: Job) -> bool:
 
 
 def _apply_held_transcript_when_idle(api_context: Any, job_dir: Any, key: str) -> None:
+    waiting_logged = False
     while True:
         time.sleep(HELD_TRANSCRIPT_POLL_SECONDS)
         with _held_transcripts_lock:
@@ -1106,6 +1167,18 @@ def _apply_held_transcript_when_idle(api_context: Any, job_dir: Any, key: str) -
                 held = _held_transcripts.get(key)
                 if held is None:
                     return
+            # An earlier save of this job that did not finish is settled first; until it can be, the edit stays
+            # pending (not tried, not failed) and this is tried again.
+            settled = _settle_earlier_saves(api_context.settings, job)
+            if settled == "pending":
+                if not waiting_logged:
+                    logging.getLogger(__name__).warning(
+                        "The held transcript save for %s waits for an earlier save to be settled", job_dir.name
+                    )
+                    waiting_logged = True
+                continue
+            if settled == "settled":
+                job = load_job(job_dir / "job.json") or job
             # Record durably that this apply starts: after a restart, an edit whose apply was started and did
             # not commit (it failed, or the process ended) is reported failed, not applied again on its own.
             # Without that record the edit is not applied yet; it stays pending and this is tried again.
