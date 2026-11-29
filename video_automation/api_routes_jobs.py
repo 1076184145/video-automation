@@ -4,10 +4,12 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -225,7 +227,9 @@ class JobRoutes:
 
     def _route_update_job_transcript(self, matched: RouteMatch, _query: str) -> None:
         settings = self.api_context.settings
-        job = self._load_job_for_mutation(matched.params.get("job_name", ""))
+        # Settled below, under the job's lock, before a direct save; holding an edit changes no job file, and the
+        # held edit's apply settles first too.
+        job = self._load_job_for_mutation(matched.params.get("job_name", ""), settle_earlier_saves=False)
         if job is None:
             return
         if self._transcript_save_mode(job) == "busy":
@@ -518,7 +522,7 @@ class JobRoutes:
             return
         self._json({"deleted": job_name, "cleanup_pending": False})
 
-    def _load_job_for_mutation(self, job_name: str) -> Job | None:
+    def _load_job_for_mutation(self, job_name: str, *, settle_earlier_saves: bool = True) -> Job | None:
         job_dir = self._safe_job_dir(job_name)
         if job_dir is None:
             return None
@@ -526,7 +530,33 @@ class JobRoutes:
         if job is None:
             self._json({"error": "job not found"}, status=404)
             return None
-        return job
+        # No change to a job while an earlier save of it is unsettled: settling it later would put its backup
+        # back over the change. Routes that save under the job's lock settle there again (_settle_earlier_saves).
+        if not settle_earlier_saves:
+            return job
+        settled = _settle_earlier_saves_now(self.api_context.settings, job)
+        if settled == "pending":
+            self._json(_save_not_settled_error(), status=503)
+            return None
+        return (load_job(job_dir / "job.json") or job) if settled == "settled" else job
+
+    # Queue actions that let a job's work start again (they run under the job's save lock, like /rerun).
+    _QUEUE_START_ACTION = re.compile(r"/api/v1/queue/([^/]+)/(?:resume|retry-stage)")
+
+    def _library_request_guard(self, method: str, path: str) -> Any:
+        """A queue resume or stage retry starts work on a job, so it runs under the job's save lock once what an
+        earlier save of the job left behind is settled; if that cannot be done yet, it is refused (503,
+        save_not_settled, retryable) and the queue item is not touched."""
+        match = self._QUEUE_START_ACTION.fullmatch("/" + path.strip("/"))
+        if method != "POST" or match is None:
+            return contextlib.nullcontext(None)
+        settings = self.api_context.settings
+        item = self.api_context.queue_repository.get(match.group(1))
+        job_dir = safe_job_dir(Path(settings.jobs_dir), str((item or {}).get("job_name") or ""))
+        job = load_job(job_dir / "job.json") if job_dir is not None else None
+        if job is None:
+            return contextlib.nullcontext(None)
+        return _job_change_guard(settings, job)
 
     def _job_payload(
         self,
@@ -986,6 +1016,26 @@ def _settle_earlier_saves(settings: Any, job: Job) -> str:
 
 def _save_not_settled_error() -> dict[str, Any]:
     return structured_error("save_not_settled", SAVE_NOT_SETTLED, retryable=True)
+
+
+def _settle_earlier_saves_now(settings: Any, job: Job) -> str:
+    """_settle_earlier_saves for a caller that does not hold the job's save lock: it takes the lock only when an
+    earlier save left something behind."""
+    if not _backup_folders(job.job_dir.parent, job.job_dir.name):
+        return "clean"
+    with _transcript_apply_lock(_held_transcript_key(job)):
+        return _settle_earlier_saves(settings, job)
+
+
+@contextlib.contextmanager
+def _job_change_guard(settings: Any, job: Job) -> Iterator[tuple[int, dict[str, Any]] | None]:
+    """Hold the job's save lock around a change made outside the job routes (a queue action): what an earlier save
+    left behind is settled first, and the yielded refusal is not None if that could not be done."""
+    with _transcript_apply_lock(_held_transcript_key(job)):
+        if _settle_earlier_saves(settings, job) == "pending":
+            yield 503, _save_not_settled_error()
+        else:
+            yield None
 
 
 # Transcript edits sent while a managed task owns the job are held here (in memory, so nothing new

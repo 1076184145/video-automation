@@ -1205,6 +1205,48 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self.assertEqual(load_job(self.job_dir / "job.json").status, "needs_review")
         self._no_backup_left()
 
+    # --- review round 5: queue actions over an unsettled save ------------------------------------------------
+
+    def test_queue_actions_and_job_changes_wait_for_an_unsettled_save(self) -> None:
+        earlier = self._earlier_valid_save()
+        (self.job_dir / "review.mp4").write_bytes(b"rendered review video")
+        queue_id = self._start_managed_render()
+        self.queue.complete(queue_id)  # the review render that a stage retry would run again
+        before, state_before = self._job_files(), self._job_state()
+        self._interrupted_save("before_commit", "interrupted edit")
+        refused = (503, {"error": {"code": "save_not_settled", "message": api_routes_jobs.SAVE_NOT_SETTLED,
+                                   "retryable": True}})
+        with patch.object(LibraryRepository, "get_revision", side_effect=sqlite3.OperationalError("database is locked")):
+            self._restart_api()  # the backup stays
+            left = (self._job_files(), self._job_state())
+            completed = self.queue.get(queue_id)
+            self.assertEqual(self._post(f"/api/v1/queue/{queue_id}/retry-stage", {"stage": "render_review"}), refused)
+            self.assertEqual(self.queue.get(queue_id), completed)  # not pending: no worker can start the stage
+            with sqlite3.connect(library_database_path(self.settings)) as connection:
+                connection.execute("UPDATE task_queue SET status = 'paused' WHERE id = ?", (queue_id,))
+            connection.close()
+            self.assertEqual(self._post(f"/api/v1/queue/{queue_id}/resume", {}), refused)
+            self.assertEqual(self.queue.get(queue_id)["status"], "paused")
+            with sqlite3.connect(library_database_path(self.settings)) as connection:
+                connection.execute("UPDATE task_queue SET status = 'completed' WHERE id = ?", (queue_id,))
+            connection.close()
+            for path, payload in (("/jobs/job-one/clip-feedback", {"action": "keep", "clip_key": "0-10"}),
+                                  ("/jobs/job-one/metadata", {"title": "a title"})):
+                self.assertEqual(self._post(path, payload), refused, path)  # any change to the job waits too
+            self.assertEqual((self._job_files(), self._job_state()), left)
+            self.assertEqual(self._revision_history(), earlier)
+        status, body = self._post(f"/api/v1/queue/{queue_id}/retry-stage", {"stage": "render_review"})
+        self.assertEqual(status, 200, body)  # lookups work again: settled first, then queued
+        self._no_backup_left()
+        self.assertEqual(self._job_files(), before)  # the interrupted save was put back, review.mp4 included
+        self.assertEqual(self.queue.get(queue_id)["status"], "pending")
+        self.assertEqual(self.queue.get(queue_id)["retry_stage"], "render_review")
+        self.assertEqual(load_job(self.job_dir / "job.json").status, "queued")
+        queued = (self._job_files(), self._job_state())
+        self._restart_api()  # nothing is left to put back over the queued render
+        self.assertEqual((self._job_files(), self._job_state()), queued)
+        self.assertNotEqual(state_before, queued[1])
+
     def _fail_the_second_correction(self) -> None:
         # The first subtitle correction is stored, the second fails: a partial preference write.
         self._sql_trigger(
