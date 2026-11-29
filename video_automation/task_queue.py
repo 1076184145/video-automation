@@ -338,6 +338,60 @@ class QueueRepository:
             )
         return self.get(queue_id)
 
+    def queue_stage_rerun(self, job_name: str, stage: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Make the job's item pending with its retry stage in one transaction (the job rerun route).
+
+        enqueue() followed by retry_stage() let a worker claim the plain item between the two, and
+        retry_stage() could overwrite an item a worker had just claimed. Here the row is created, or reset
+        exactly as retry_stage() resets it, only while it is not active; otherwise ValueError."""
+        normalized_job = str(job_name or "").strip()
+        normalized_stage = str(stage or "").strip()
+        if not normalized_job:
+            raise ValueError("job_name is required")
+        if not normalized_stage:
+            raise ValueError("stage is required")
+        payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        now = _now()
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM task_queue WHERE job_name = ?", (normalized_job,)
+            ).fetchone()
+            if row is None:
+                # The values enqueue() then retry_stage() left behind: a new item at the end, attempt 1.
+                queue_id = f"queue_{uuid.uuid4().hex}"
+                position = int(
+                    connection.execute(
+                        "SELECT COALESCE(MAX(position), -1) + 1 AS next_position FROM task_queue"
+                    ).fetchone()["next_position"]
+                )
+                connection.execute(
+                    """
+                    INSERT INTO task_queue(
+                        id, job_name, payload_json, status, priority, position, attempt,
+                        retry_stage, worker_pid, heartbeat_at, error, pause_requested,
+                        cancel_requested, created_at, updated_at, started_at, completed_at
+                    ) VALUES(?, ?, ?, 'pending', 0, ?, 1, ?, NULL, NULL, NULL, 0, 0, ?, ?, NULL, NULL)
+                    """,
+                    (queue_id, normalized_job, payload_json, position, normalized_stage[:80], now, now),
+                )
+            else:
+                if row["status"] in {"pending", "running", "paused"}:
+                    raise ValueError("cannot retry a stage while the queue item is active")
+                queue_id = row["id"]
+                connection.execute(
+                    """
+                    UPDATE task_queue SET status = 'pending', retry_stage = ?, attempt = attempt + 1,
+                        worker_pid = NULL, heartbeat_at = NULL, error = NULL, pause_requested = 0,
+                        cancel_requested = 0, payload_json = ?,
+                        updated_at = ?, started_at = NULL, completed_at = NULL
+                    WHERE id = ?
+                    """,
+                    (normalized_stage[:80], payload_json, now, queue_id),
+                )
+            stored = connection.execute("SELECT * FROM task_queue WHERE id = ?", (queue_id,)).fetchone()
+            return self._payload(stored)
+
     def reorder(self, queue_ids: list[str]) -> list[dict[str, Any]]:
         if not isinstance(queue_ids, list):
             raise ValueError("ids must be a list")

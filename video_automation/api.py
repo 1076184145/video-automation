@@ -42,7 +42,7 @@ from .api_job_utils import (
 )
 from .api_routes_base import CoreHTTPRoutes
 from .api_routes_enhancements import EnhancementRoutes
-from .api_routes_jobs import JobRoutes
+from .api_routes_jobs import JobRoutes, recover_interrupted_saves, resume_held_transcript_saves
 from .api_routes_system import SystemRoutes
 from .api_security import require_safe_api_binding
 from .api_settings import (
@@ -153,12 +153,16 @@ def create_server(settings: Settings, *, start_queue_worker: bool = True) -> Thr
     _resume_tombstone_cleanup(settings.jobs_dir)
     queue_worker = QueueWorkerProcess(settings) if start_queue_worker else None
     server = AutomationHTTPServer((settings.api_host, settings.api_port), handler, queue_worker)
-    if queue_worker is not None:
-        try:
+    try:
+        # Only once this process holds the API port: a process that fails to bind (another API serves these
+        # jobs) leaves their saves alone. Both run before the first request is served and the worker starts.
+        recover_interrupted_saves(settings)  # before held edits resume, so they start from settled job files
+        resume_held_transcript_saves(handler.api_context)
+        if queue_worker is not None:
             queue_worker.start()
-        except Exception:
-            server.server_close()
-            raise
+    except Exception:
+        server.server_close()
+        raise
     return server
 
 

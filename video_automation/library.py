@@ -7,7 +7,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 from .io_utils import _decode
 
@@ -25,6 +25,11 @@ def _json(value: Any, fallback: Any) -> str:
 
 def _identifier(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex}"
+
+
+def new_revision_id() -> str:
+    """An id for a revision that will be created later (create_revision(revision_id=...))."""
+    return _identifier("revision")
 
 
 class LibraryRepository:
@@ -124,10 +129,32 @@ class LibraryRepository:
                         UNIQUE(job_name, revision)
                     );
 
+                    CREATE TABLE IF NOT EXISTS held_transcript_saves (
+                        job_name TEXT PRIMARY KEY,
+                        segments_json TEXT NOT NULL,
+                        base_revision_id TEXT,
+                        created_at TEXT NOT NULL,
+                        state TEXT NOT NULL DEFAULT 'pending',
+                        error TEXT,
+                        hold_id TEXT
+                    );
+
                     CREATE INDEX IF NOT EXISTS idx_job_index_project ON job_index(project_id, updated_at DESC);
                     CREATE INDEX IF NOT EXISTS idx_job_index_status ON job_index(status, updated_at DESC);
                     CREATE INDEX IF NOT EXISTS idx_revisions_job ON revisions(job_name, revision DESC);
                     """
+                )
+                # held_transcript_saves gained state/error after it first shipped in this branch's builds.
+                held_columns = {row["name"] for row in connection.execute("PRAGMA table_info(held_transcript_saves)")}
+                if "state" not in held_columns:
+                    connection.execute("ALTER TABLE held_transcript_saves ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'")
+                if "error" not in held_columns:
+                    connection.execute("ALTER TABLE held_transcript_saves ADD COLUMN error TEXT")
+                if "hold_id" not in held_columns:  # and later hold_id; a row stored before then gets one now
+                    connection.execute("ALTER TABLE held_transcript_saves ADD COLUMN hold_id TEXT")
+                connection.execute(
+                    "UPDATE held_transcript_saves SET hold_id = 'hold-' || lower(hex(randomblob(8))) "
+                    "WHERE hold_id IS NULL"
                 )
                 connection.execute(
                     "INSERT INTO library_meta(key, value) VALUES('schema_version', ?) "
@@ -414,14 +441,19 @@ class LibraryRepository:
         payload: dict[str, Any],
         *,
         summary: str = "",
+        before_commit: Callable[[dict[str, Any]], None] | None = None,
+        revision_id: str | None = None,
     ) -> dict[str, Any]:
+        """Insert a revision. ``before_commit`` (given the new revision) runs inside the same transaction, after
+        the row is read back: if it raises, the revision is rolled back, so the two succeed or fail together.
+        ``revision_id`` (from new_revision_id) lets a caller name the revision before it exists."""
         normalized_job = str(job_name or "").strip()
         normalized_kind = str(kind or "").strip()
         if not normalized_job:
             raise ValueError("job name is required")
         if normalized_kind not in {"cuts", "transcript"}:
             raise ValueError("revision kind must be cuts or transcript")
-        revision_id = _identifier("revision")
+        revision_id = revision_id or new_revision_id()
         created_at = _now()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -449,6 +481,8 @@ class LibraryRepository:
             # INSERT is rolled back with it, so a caller never gets an error for a revision that was kept.
             stored = connection.execute("SELECT * FROM revisions WHERE id = ?", (revision_id,)).fetchone()
             created = self._revision_payload(stored, include_payload=True) if stored else {}
+            if before_commit is not None:
+                before_commit(created)
         return created
 
     def delete_revision(self, revision_id: str) -> bool:
@@ -456,6 +490,92 @@ class LibraryRepository:
         with self._connect() as connection:
             deleted = connection.execute("DELETE FROM revisions WHERE id = ?", (revision_id,)).rowcount
         return deleted > 0
+
+    # A transcript save accepted with 202 while a managed task owns the job is held until that task ends.
+    # The API keeps it in memory; this copy lets a restarted API resume it. base_revision_id is the job's
+    # latest transcript revision when the edit was held: a newer one means a later save replaced it.
+    # state: "pending" (accepted, not tried yet), "applying" (an apply started), "failed" (an apply failed).
+    # hold_id names one stored edit: an API process applies the edit it holds only while the stored one is still
+    # that edit (claim_held_transcript_save), so another process's newer edit or completed apply is never undone.
+    def hold_transcript_save(self, job_name: str, segments: list[Any]) -> str:
+        """Store the job's held edit (replacing an earlier one) as pending; returns its hold_id."""
+        hold_id = _identifier("hold")
+        with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            base = connection.execute(
+                "SELECT id FROM revisions WHERE job_name = ? AND kind = 'transcript' ORDER BY revision DESC LIMIT 1",
+                (job_name,),
+            ).fetchone()
+            connection.execute(
+                """
+                INSERT INTO held_transcript_saves(
+                    job_name, segments_json, base_revision_id, created_at, state, error, hold_id
+                ) VALUES(?, ?, ?, ?, 'pending', NULL, ?)
+                ON CONFLICT(job_name) DO UPDATE SET segments_json = excluded.segments_json,
+                    base_revision_id = excluded.base_revision_id, created_at = excluded.created_at,
+                    state = 'pending', error = NULL, hold_id = excluded.hold_id
+                """,
+                (job_name, _json(segments, []), base["id"] if base else None, _now(), hold_id),
+            )
+        return hold_id
+
+    def claim_held_transcript_save(self, job_name: str, hold_id: str) -> bool:
+        """Mark the held edit hold_id "applying", in one statement, if it is still the job's stored edit, still
+        pending and not superseded (no transcript revision recorded since it was held). False if it is not: it was
+        replaced, applied or superseded, possibly by another API process, and must not be applied."""
+        with self._connect() as connection:
+            claimed = connection.execute(
+                """
+                UPDATE held_transcript_saves SET state = 'applying', error = NULL
+                WHERE job_name = ? AND hold_id = ? AND state = 'pending'
+                  AND base_revision_id IS (
+                      SELECT id FROM revisions WHERE revisions.job_name = held_transcript_saves.job_name
+                      AND kind = 'transcript' ORDER BY revision DESC LIMIT 1
+                  )
+                """,
+                (job_name, hold_id),
+            ).rowcount
+        return claimed == 1
+
+    def mark_held_transcript_save_failed(self, job_name: str, hold_id: str, error: str) -> None:
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE held_transcript_saves SET state = 'failed', error = ? WHERE job_name = ? AND hold_id = ?",
+                (str(error)[:2000], job_name, hold_id),
+            )
+
+    def held_transcript_saves(self) -> list[dict[str, Any]]:
+        """Every held save, with whether a transcript revision was recorded for its job since it was held."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT held.job_name, held.segments_json, held.base_revision_id, held.state, held.error, held.hold_id,
+                       (SELECT id FROM revisions WHERE revisions.job_name = held.job_name AND kind = 'transcript'
+                        ORDER BY revision DESC LIMIT 1) AS latest_revision_id
+                FROM held_transcript_saves AS held ORDER BY held.created_at
+                """
+            ).fetchall()
+        return [
+            {
+                "job_name": row["job_name"],
+                "segments": _decode(row["segments_json"], []),
+                "superseded": row["latest_revision_id"] != row["base_revision_id"],
+                "state": row["state"],
+                "error": row["error"],
+                "hold_id": row["hold_id"],
+            }
+            for row in rows
+        ]
+
+    def drop_held_transcript_save(self, job_name: str, hold_id: str | None = None) -> None:
+        """Remove the job's stored held edit; with hold_id, only if it is still that edit."""
+        with self._connect() as connection:
+            if hold_id is None:
+                connection.execute("DELETE FROM held_transcript_saves WHERE job_name = ?", (job_name,))
+            else:
+                connection.execute(
+                    "DELETE FROM held_transcript_saves WHERE job_name = ? AND hold_id = ?", (job_name, hold_id)
+                )
 
     def get_revision(self, revision_id: str) -> dict[str, Any] | None:
         with self._connect() as connection:

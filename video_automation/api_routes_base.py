@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import mimetypes
 from datetime import datetime
@@ -68,18 +69,24 @@ class CoreHTTPRoutes:
             payload = self._read_json()
             if payload is None:
                 return
-            response = dispatch_library_request(
-                self.api_context.settings,
-                "POST",
-                unquote(parsed.path),
-                payload,
-            )
+            with self._library_request_guard("POST", unquote(parsed.path)) as refusal:
+                response = refusal or dispatch_library_request(
+                    self.api_context.settings,
+                    "POST",
+                    unquote(parsed.path),
+                    payload,
+                )
             if response is not None:
                 status, body = response
                 self._json(body, status=status)
                 return
         if not self._dispatch_core_route("POST", parsed.path, parsed.query):
             self._json({"error": "not found"}, status=404)
+
+    def _library_request_guard(self, _method: str, _path: str) -> Any:
+        """A context around one /api/v1/ request that yields None, or a (status, body) refusal sent instead of the
+        request. Nothing here; the job routes guard the queue actions that start work on a job (JobRoutes)."""
+        return contextlib.nullcontext(None)
 
     def do_DELETE(self) -> None:  # noqa: N802
         if not self._require_allowed_origin():

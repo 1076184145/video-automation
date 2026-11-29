@@ -92,23 +92,33 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
     const button = e.target;
     setButtonLoading(button, true, t("common.loading"));
     transcriptSavesInFlight.add(jobName);
+    // The message box and toasts are page-wide, so this save's result is reported only while its
+    // job is still the one on screen. Back on this job, the page shows a held or failed save from
+    // the server's state (showTranscriptSaveState).
+    const shownHere = () => boundTranscriptJobs.get(root)?.jobName === jobName;
     try {
       const result = await API.updateTranscript(jobName, collectEditedTranscript(root));
       if (result?.pending) {
         // HTTP 202: the server holds the edit while a render runs and applies it once the render
         // ends, so the local draft stays until the saved transcript matches it.
-        setTranscriptMessage(t("job.save_transcript_pending"));
-        showToast(t("job.save_transcript_pending"), "info");
+        if (shownHere()) {
+          setTranscriptMessage(t("job.save_transcript_pending"));
+          showToast(t("job.save_transcript_pending"), "info");
+        }
         return;
       }
       draftSaver.cancel();
       clearReviewDraft(jobName, "transcript");
-      setTranscriptMessage(t("job.save_transcript_preview"));
-      showToast(t("job.save_transcript_preview"), "success");
+      if (shownHere()) {
+        setTranscriptMessage(t("job.save_transcript_preview"));
+        showToast(t("job.save_transcript_preview"), "success");
+      }
       await reload();
     } catch (error) {
-      setTranscriptMessage(`${t("job.save_transcript_failed")}${escapeHtml(error.message)}`, true);
-      showToast(`${t("job.save_transcript_failed")}${error.message}`, "error");
+      if (shownHere()) {
+        setTranscriptMessage(`${t("job.save_transcript_failed")}${escapeHtml(error.message)}`, true);
+        showToast(`${t("job.save_transcript_failed")}${error.message}`, "error");
+      }
     } finally {
       transcriptSavesInFlight.delete(jobName);
       setButtonLoading(button, false);

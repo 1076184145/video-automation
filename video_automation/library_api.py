@@ -5,7 +5,7 @@ import json
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .automation import AutomationRepository
 from .credentials import SystemCredentialStore
@@ -643,12 +643,16 @@ def record_job_revision(
     payload: dict[str, Any],
     *,
     summary: str = "",
+    before_commit: Callable[[dict[str, Any]], None] | None = None,
+    revision_id: str | None = None,
 ) -> dict[str, Any]:
     return repository_for(settings).create_revision(
         job_name,
         kind,
         payload,
         summary=summary,
+        before_commit=before_commit,
+        revision_id=revision_id,
     )
 
 
