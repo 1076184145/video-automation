@@ -6,6 +6,8 @@ import http.client
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1205,7 +1207,7 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self.assertEqual(load_job(self.job_dir / "job.json").status, "needs_review")
         self._no_backup_left()
 
-    # --- review round 5: queue actions over an unsettled save ------------------------------------------------
+    # --- review round 5: queue actions over an unsettled save; two API processes on one jobs folder ------------
 
     def test_queue_actions_and_job_changes_wait_for_an_unsettled_save(self) -> None:
         earlier = self._earlier_valid_save()
@@ -1246,6 +1248,90 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self._restart_api()  # nothing is left to put back over the queued render
         self.assertEqual((self._job_files(), self._job_state()), queued)
         self.assertNotEqual(state_before, queued[1])
+
+    def _store_as_another_process(self, text: str) -> str:
+        """What another API process on the same jobs folder does when it accepts a held edit: store it."""
+        return repository_for(self.settings).hold_transcript_save("job-one", self._edited(text, "second line"))
+
+    def _apply_as_another_process(self, text: str, hold_id: str) -> None:
+        """What that process's applier then does (under the job's save lock, which is cross-process): claim, apply,
+        forget."""
+        repository = repository_for(self.settings)
+        with api_routes_jobs._transcript_apply_lock(str(self.job_dir.resolve())):
+            self.assertTrue(repository.claim_held_transcript_save("job-one", hold_id))
+            api_routes_jobs.apply_transcript_save(self.settings, load_job(self.job_dir / "job.json"),
+                                                  self._edited(text, "second line"))
+            repository.drop_held_transcript_save("job-one", hold_id)
+
+    def test_held_edit_that_another_process_replaced_and_applied_is_dropped_not_applied(self) -> None:
+        earlier = self._earlier_valid_save()
+        release = self._held_edit_on_a_released_job("edit A")  # this process holds A, its applier waits
+        hold_b = self._store_as_another_process("edit B")
+        self._apply_as_another_process("edit B", hold_b)
+        self.assertEqual(self._texts(), ["edit B", "second line"])
+        history_with_b = self._revision_history()
+        self.assertEqual(history_with_b[1:], earlier)
+        release.set()
+        self.assertTrue(self._wait_for(lambda: self._save_state() is None))  # A dropped, not applied, not failed
+        time.sleep(0.6)
+        self.assertEqual(self._texts(), ["edit B", "second line"])
+        self._subtitles_contain("edit B", "edit A")
+        self.assertEqual(self._revision_history(), history_with_b)  # one revision for B, none for A
+        stored = repository_for(self.settings).get_revision(history_with_b[0][0])
+        self.assertEqual([segment["text"] for segment in stored["payload"]["segments"]], ["edit B", "second line"])
+        self.assertEqual(self._stored_holds(), [])
+        self._restart_api()
+        time.sleep(1.0)
+        self.assertEqual(self._texts(), ["edit B", "second line"])
+        self.assertEqual(self._revision_history(), history_with_b)
+        self._assert_saved_once("edit B", earlier)  # B is valid and restorable
+
+    def test_held_edit_superseded_by_a_save_in_another_process_is_dropped_with_its_stored_copy(self) -> None:
+        earlier = self._earlier_valid_save()
+        release = self._held_edit_on_a_released_job("edit A")
+        with api_routes_jobs._transcript_apply_lock(str(self.job_dir.resolve())):  # another process saves C
+            api_routes_jobs.apply_transcript_save(self.settings, load_job(self.job_dir / "job.json"),
+                                                  self._edited("edit C", "second line"))
+        self.assertEqual(self._stored_holds(), ["job-one"])  # A is still stored there, now superseded
+        history_with_c = self._revision_history()
+        release.set()
+        self.assertTrue(self._wait_for(lambda: self._save_state() is None and self._stored_holds() == []))
+        time.sleep(0.6)
+        self.assertEqual(self._texts(), ["edit C", "second line"])
+        self.assertEqual(self._revision_history(), history_with_c)
+        self.assertEqual(history_with_c[1:], earlier)
+
+    def test_job_save_lock_also_excludes_another_process(self) -> None:
+        self._write_job("needs_review")
+        lock_path = self.settings.jobs_dir.parent / api_routes_jobs._SAVE_LOCKS_FOLDER / "job-one.lock"
+        go = Path(self.temp_dir.name) / "release-lock"
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import sys, time, pathlib\n"
+             "from video_automation.resources import CrossProcessFileLock\n"
+             "lock = CrossProcessFileLock(pathlib.Path(sys.argv[1])); lock.acquire()\n"
+             "print('held', flush=True)\n"
+             "while not pathlib.Path(sys.argv[2]).exists(): time.sleep(0.02)\n"
+             "lock.release()\n",
+             str(lock_path), str(go)],
+            stdout=subprocess.PIPE, text=True, cwd=str(Path(api_routes_jobs.__file__).parents[1]),
+        )
+        self.addCleanup(holder.kill)
+        self.assertEqual(holder.stdout.readline().strip(), "held")
+        result: dict = {}
+        saver = threading.Thread(
+            target=lambda: result.setdefault("response", self._save(self._edited("edited line", "second line"))),
+            daemon=True,
+        )
+        saver.start()
+        saver.join(1.0)
+        self.assertTrue(saver.is_alive(), "the save ran while another process held the job's save lock")
+        self.assertEqual(self._texts(), ["original line", "second line"])
+        go.write_text("go", encoding="utf-8")
+        saver.join(10)
+        self.assertEqual(result["response"][0], 200, result["response"][1])
+        self.assertEqual(self._texts(), ["edited line", "second line"])
+        holder.wait(10)
 
     def _fail_the_second_correction(self) -> None:
         # The first subtitle correction is stored, the second fails: a partial preference write.

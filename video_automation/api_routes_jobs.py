@@ -295,11 +295,10 @@ class JobRoutes:
                     _record_transcript_save_outcome(key, {"state": "failed", "error": str(exc)})
                 self._json({"error": str(exc)}, status=400)
                 return
-            # A held edit this save supersedes, or one reported failed, is no longer stored either.
-            had_held_edit = transcript_save_state(job) is not None
+            # A held edit this save supersedes, or one reported failed, is no longer stored either, whichever API
+            # process holds it (its claim then fails and it is dropped there).
             _clear_transcript_save_state(key)
-            if had_held_edit:
-                _forget_held_transcript(settings, job.job_dir.name)
+            _forget_held_transcript(settings, job.job_dir.name)
         self._json(
             {"job": self._job_payload(job), "transcript": transcript, "revision": revision}
         )
@@ -1042,7 +1041,9 @@ def _job_change_guard(settings: Any, job: Job) -> Iterator[tuple[int, dict[str, 
 # appears in the job directory) and applied exactly once, by one applier thread per job, after the
 # task ends. A held entry stays until its apply has finished ("pending", then "applying"), so Approve
 # is refused for that whole time; the result ("applied" or "failed") is kept until the next save so
-# the page can tell a confirmed apply from a failed one. Saves and applies for a job share its lock.
+# the page can tell a confirmed apply from a failed one. Saves and applies for a job share its lock, which
+# also excludes every other API process on the same jobs folder (_JobSaveLock): what a process holds in memory
+# may be out of date, so each decision made under the lock reads the job files, the queue and the stored edit.
 # Each accepted or applied save bumps the job's generation; Approve commits only if it did not change.
 # A cuts save takes the same lock and bumps its own generation, so Approve can name the save it lost to.
 HELD_TRANSCRIPT_POLL_SECONDS = 0.25
@@ -1055,16 +1056,68 @@ _transcript_save_generations: dict[str, int] = {}
 _cuts_save_generations: dict[str, int] = {}
 _cuts_saves_applying: set[str] = set()
 _held_transcripts_lock = threading.Lock()
-_transcript_apply_locks: dict[str, threading.Lock] = {}
+_SAVE_LOCKS_FOLDER = "job-save-locks"  # beside the library database, outside the jobs folder
+
+
+class _JobSaveLock:
+    """A job's save lock: a thread lock within this API process, then an OS file lock (CrossProcessFileLock in
+    job-save-locks/ beside the jobs folder, dropped by the kernel if the process ends) shared with every other API
+    process on the same jobs folder. A change to the job and the decisions it rests on never interleave with another
+    one, in this process or in another."""
+
+    def __init__(self, job_dir: Path) -> None:
+        self._thread_lock = threading.Lock()
+        self._path = job_dir.parent.parent / _SAVE_LOCKS_FOLDER / f"{job_dir.name}.lock"
+        self._file_lock: CrossProcessFileLock | None = None
+
+    def acquire(self, blocking: bool = True) -> bool:
+        if not self._thread_lock.acquire(blocking):
+            return False
+        file_lock = CrossProcessFileLock(self._path, poll_interval_seconds=0.05)
+        try:
+            file_lock.acquire(max_wait_seconds=None if blocking else 0)
+        except ResourceWaitTimeout:
+            self._thread_lock.release()
+            return False
+        except BaseException:
+            self._thread_lock.release()
+            raise
+        self._file_lock = file_lock
+        return True
+
+    def release(self) -> None:
+        file_lock, self._file_lock = self._file_lock, None
+        try:
+            if file_lock is not None:
+                file_lock.release()
+        finally:
+            self._thread_lock.release()
+
+    def locked(self) -> bool:
+        """Held by a thread of this process (another process's hold shows only when acquiring)."""
+        return self._thread_lock.locked()
+
+    def __enter__(self) -> "_JobSaveLock":
+        self.acquire()
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.release()
+
+
+_transcript_apply_locks: dict[str, _JobSaveLock] = {}
 
 
 def _held_transcript_key(job: Job) -> str:
     return str(job.job_dir.resolve())
 
 
-def _transcript_apply_lock(key: str) -> threading.Lock:
+def _transcript_apply_lock(key: str) -> _JobSaveLock:
     with _held_transcripts_lock:
-        return _transcript_apply_locks.setdefault(key, threading.Lock())
+        lock = _transcript_apply_locks.get(key)
+        if lock is None:
+            lock = _transcript_apply_locks[key] = _JobSaveLock(Path(key))
+        return lock
 
 
 def _clear_transcript_save_state(key: str) -> None:
@@ -1130,13 +1183,14 @@ def hold_transcript_save(api_context: Any, job: Job, segments: list[Any]) -> Non
     """Hold an edit until the managed task ends. Its copy in the library database (which a restarted API
     resumes) is written first, in one transaction: if that write fails, it raises and nothing changes, so an
     edit held earlier stays held in memory and in the database, and the caller must not acknowledge this one."""
-    repository_for(api_context.settings).hold_transcript_save(job.job_dir.name, segments)
-    _hold_transcript_in_memory(api_context, job, segments)
+    hold_id = repository_for(api_context.settings).hold_transcript_save(job.job_dir.name, segments)
+    _hold_transcript_in_memory(api_context, job, segments, hold_id)
 
 
-def _forget_held_transcript(settings: Any, job_name: str) -> None:
+def _forget_held_transcript(settings: Any, job_name: str, hold_id: str | None = None) -> None:
+    """Remove the job's stored held edit (with hold_id: only while it is still that edit)."""
     try:
-        repository_for(settings).drop_held_transcript_save(job_name)
+        repository_for(settings).drop_held_transcript_save(job_name, hold_id)
     except Exception:
         logging.getLogger(__name__).warning(
             "Could not remove the stored held transcript save for %s", job_name, exc_info=True
@@ -1150,7 +1204,8 @@ def resume_held_transcript_saves(api_context: Any) -> None:
     A stored edit is dropped if its job is gone or a transcript revision was recorded for the job since it
     was held (it was applied, or a later save replaced it, before the API stopped). An edit whose apply had
     started (it failed, or the process ended while applying) is reported failed and not applied: the client
-    keeps its draft until a save of its own succeeds."""
+    keeps its draft until a save of its own succeeds. Every API process on the jobs folder holds a pending edit
+    again; only the one whose claim succeeds applies it (_apply_held_transcript_when_idle)."""
     settings = api_context.settings
     try:
         stored = repository_for(settings).held_transcript_saves()
@@ -1164,19 +1219,19 @@ def resume_held_transcript_saves(api_context: Any) -> None:
             _forget_held_transcript(settings, item["job_name"])
             continue
         if item.get("state", "pending") == "pending":
-            _hold_transcript_in_memory(api_context, job, item["segments"])
+            _hold_transcript_in_memory(api_context, job, item["segments"], item["hold_id"])
         else:
             _record_transcript_save_outcome(
                 _held_transcript_key(job), {"state": "failed", "error": item.get("error") or HELD_APPLY_INTERRUPTED}
             )
 
 
-def _hold_transcript_in_memory(api_context: Any, job: Job, segments: list[Any]) -> None:
+def _hold_transcript_in_memory(api_context: Any, job: Job, segments: list[Any], hold_id: str) -> None:
     key = _held_transcript_key(job)
     with _held_transcripts_lock:
         start_applier = key not in _held_transcripts
         # The client sends the full transcript, so the latest edit wins.
-        _held_transcripts[key] = {"segments": segments, "state": "pending"}
+        _held_transcripts[key] = {"segments": segments, "state": "pending", "hold_id": hold_id}
         _transcript_save_outcomes.pop(key, None)
         _transcript_save_generations[key] = _transcript_save_generations.get(key, 0) + 1
     if start_applier:
@@ -1229,17 +1284,30 @@ def _apply_held_transcript_when_idle(api_context: Any, job_dir: Any, key: str) -
                 continue
             if settled == "settled":
                 job = load_job(job_dir / "job.json") or job
-            # Record durably that this apply starts: after a restart, an edit whose apply was started and did
-            # not commit (it failed, or the process ended) is reported failed, not applied again on its own.
-            # Without that record the edit is not applied yet; it stays pending and this is tried again.
+            # Claim the stored edit for this apply, in one statement: it must still be the edit this process
+            # holds, pending and not superseded. The claim is also the durable record that the apply starts:
+            # after a restart, an edit whose apply started and did not commit (it failed, or the process ended)
+            # is reported failed, not applied again on its own. If the claim cannot be written, the edit is not
+            # applied yet; it stays pending and this is tried again.
+            hold_id = held["hold_id"]
             try:
-                repository_for(api_context.settings).mark_held_transcript_save(job_dir.name, "applying")
+                claimed = repository_for(api_context.settings).claim_held_transcript_save(job_dir.name, hold_id)
             except Exception:
                 logging.getLogger(__name__).warning(
                     "Could not record the start of the held transcript save for %s; it stays pending",
                     job_dir.name, exc_info=True,
                 )
                 continue
+            if not claimed:
+                # The stored edit is no longer this one: a newer edit replaced it, or a save (in this or another
+                # API process) applied or superseded it. This copy is dropped, not applied, and so is a stored
+                # copy of it that a newer revision superseded.
+                logging.getLogger(__name__).info(
+                    "Dropped the held transcript save for %s: it was replaced, applied or superseded", job_dir.name
+                )
+                _forget_held_transcript(api_context.settings, job_dir.name, hold_id)
+                _clear_transcript_save_state(key)
+                return
             with _held_transcripts_lock:
                 held["state"] = "applying"
                 _transcript_save_generations[key] = _transcript_save_generations.get(key, 0) + 1
@@ -1248,7 +1316,7 @@ def _apply_held_transcript_when_idle(api_context: Any, job_dir: Any, key: str) -
                 outcome = {"state": "applied", "error": None}
                 # The stored copy goes first: once "applied" is reported, a restart cannot resume this edit
                 # (if this delete fails, the edit's new revision makes the copy superseded at the next start).
-                _forget_held_transcript(api_context.settings, job_dir.name)
+                _forget_held_transcript(api_context.settings, job_dir.name, hold_id)
             except Exception as exc:
                 logging.getLogger(__name__).exception(
                     "Could not apply the held transcript save for %s", job_dir.name
@@ -1257,7 +1325,9 @@ def _apply_held_transcript_when_idle(api_context: Any, job_dir: Any, key: str) -
                 # Kept, marked failed (still "applying" if this write fails too): a restart reports it, the
                 # client keeps its draft and saves it again.
                 try:
-                    repository_for(api_context.settings).mark_held_transcript_save(job_dir.name, "failed", str(exc))
+                    repository_for(api_context.settings).mark_held_transcript_save_failed(
+                        job_dir.name, hold_id, str(exc)
+                    )
                 except Exception:
                     logging.getLogger(__name__).warning(
                         "Could not record the failure of the held transcript save for %s", job_dir.name,
