@@ -1205,7 +1205,9 @@ def resume_held_transcript_saves(api_context: Any) -> None:
     was held (it was applied, or a later save replaced it, before the API stopped). An edit whose apply had
     started (it failed, or the process ended while applying) is reported failed and not applied: the client
     keeps its draft until a save of its own succeeds. Every API process on the jobs folder holds a pending edit
-    again; only the one whose claim succeeds applies it (_apply_held_transcript_when_idle)."""
+    again; only the one whose claim succeeds applies it (_apply_held_transcript_when_idle). The edits are read
+    first and dropped after, without the job's lock, so a drop names the edit it inspected (its hold_id): a newer
+    edit another API process stored for the job meanwhile stays."""
     settings = api_context.settings
     try:
         stored = repository_for(settings).held_transcript_saves()
@@ -1216,7 +1218,7 @@ def resume_held_transcript_saves(api_context: Any) -> None:
         job_dir = safe_job_dir(Path(settings.jobs_dir), item["job_name"])
         job = load_job(job_dir / "job.json") if job_dir is not None else None
         if job is None or item["superseded"] or not isinstance(item["segments"], list):
-            _forget_held_transcript(settings, item["job_name"])
+            _forget_held_transcript(settings, item["job_name"], item["hold_id"])
             continue
         if item.get("state", "pending") == "pending":
             _hold_transcript_in_memory(api_context, job, item["segments"], item["hold_id"])
@@ -1255,12 +1257,13 @@ def _apply_held_transcript_when_idle(api_context: Any, job_dir: Any, key: str) -
     while True:
         time.sleep(HELD_TRANSCRIPT_POLL_SECONDS)
         with _held_transcripts_lock:
-            if key not in _held_transcripts:
+            held = _held_transcripts.get(key)
+            if held is None:
                 return
         job = load_job(job_dir / "job.json")
         if job is None:
             _clear_transcript_save_state(key)
-            _forget_held_transcript(api_context.settings, job_dir.name)
+            _forget_held_transcript(api_context.settings, job_dir.name, held["hold_id"])
             return
         if not _job_is_idle(api_context, job):
             continue

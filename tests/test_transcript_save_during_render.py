@@ -1335,6 +1335,47 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self.assertEqual(result["response"][0], 200, result["response"][1])
         self.assertEqual(self._texts(), ["edited line", "second line"])
 
+    # --- review round 6: an API's start drops only the stored edit it read ------------------------------------
+
+    def _stored_hold_rows(self) -> list[tuple]:
+        return [(row["hold_id"], row["state"], [segment["text"] for segment in row["segments"]])
+                for row in repository_for(self.settings).held_transcript_saves()]
+
+    def test_start_dropping_a_superseded_edit_leaves_a_newer_edit_another_process_stored(self) -> None:
+        earlier = self._earlier_valid_save()
+        repository = repository_for(self.settings)
+        hold_a = repository.hold_transcript_save("job-one", self._edited("edit A", "second line"))
+        with sqlite3.connect(library_database_path(self.settings)) as connection:  # a revision since A: superseded
+            connection.execute("UPDATE held_transcript_saves SET base_revision_id = 'revision_older' WHERE hold_id = ?",
+                               (hold_a,))
+        connection.close()
+        real_read, real_hold = LibraryRepository.held_transcript_saves, LibraryRepository.hold_transcript_save
+        hold_b: dict = {}
+
+        def read_then_another_process_stores_b(repo):
+            rows = real_read(repo)  # this API's start has read A (superseded) ...
+            hold_b["id"] = real_hold(repo, "job-one", self._edited("edit B", "second line"))  # ... then B is stored
+            return rows
+        with patch.object(LibraryRepository, "held_transcript_saves", read_then_another_process_stores_b):
+            self._restart_api()  # its cleanup of A runs after B replaced A in the database
+        self.assertNotEqual(hold_b["id"], hold_a)
+        self.assertEqual(self._stored_hold_rows(), [(hold_b["id"], "pending", ["edit B", "second line"])])
+        self.assertEqual(self._texts(), ["earlier edit", "second line"])
+        self._restart_api()  # the next start holds B again and applies it once
+        self.assertTrue(self._wait_for(lambda: self._save_state() == {"state": "applied", "error": None}))
+        self.assertEqual(self._stored_hold_rows(), [])
+        history = self._revision_history()
+        self.assertEqual(history[1:], earlier)  # exactly one revision for B
+        stored = repository.get_revision(history[0][0])
+        self.assertEqual(stored["payload"]["segments"],
+                         json.loads((self.job_dir / "transcript.json").read_text(encoding="utf-8"))["segments"])
+        self._subtitles_contain("edit B", "edit A")
+        self._restart_api()
+        time.sleep(0.6)
+        self.assertEqual(self._texts(), ["edit B", "second line"])  # A stays unapplied
+        self.assertEqual(self._revision_history(), history)
+        self._assert_saved_once("edit B", earlier)  # valid and restorable
+
     def _fail_the_second_correction(self) -> None:
         # The first subtitle correction is stored, the second fails: a partial preference write.
         self._sql_trigger(
