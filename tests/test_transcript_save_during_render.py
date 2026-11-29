@@ -1316,22 +1316,24 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
              str(lock_path), str(go)],
             stdout=subprocess.PIPE, text=True, cwd=str(Path(api_routes_jobs.__file__).parents[1]),
         )
-        self.addCleanup(holder.kill)
-        self.assertEqual(holder.stdout.readline().strip(), "held")
         result: dict = {}
-        saver = threading.Thread(
-            target=lambda: result.setdefault("response", self._save(self._edited("edited line", "second line"))),
-            daemon=True,
-        )
-        saver.start()
-        saver.join(1.0)
-        self.assertTrue(saver.is_alive(), "the save ran while another process held the job's save lock")
-        self.assertEqual(self._texts(), ["original line", "second line"])
-        go.write_text("go", encoding="utf-8")
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            saver = threading.Thread(
+                target=lambda: result.setdefault("response", self._save(self._edited("edited line", "second line"))),
+                daemon=True,
+            )
+            saver.start()
+            saver.join(1.0)
+            self.assertTrue(saver.is_alive(), "the save ran while another process held the job's save lock")
+            self.assertEqual(self._texts(), ["original line", "second line"])
+        finally:
+            go.write_text("go", encoding="utf-8")  # the other process gives the lock up (and ends) in every case
+            holder.wait(10)
+            holder.stdout.close()
         saver.join(10)
         self.assertEqual(result["response"][0], 200, result["response"][1])
         self.assertEqual(self._texts(), ["edited line", "second line"])
-        holder.wait(10)
 
     def _fail_the_second_correction(self) -> None:
         # The first subtitle correction is stored, the second fails: a partial preference write.
