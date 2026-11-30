@@ -22,6 +22,17 @@ export const NEW_JOB_OPTIONS = [
   ["skip_transcribe", "new.skip_transcribe", false]
 ];
 
+// Built-in profiles shown as one-click choices above the full profile select,
+// as [select value, i18n key]. "" is the select's default Custom option; the
+// select stays the single source of truth for what is submitted.
+export const QUICK_PROFILE_CHOICES = [
+  ["douyin", "new.profile_douyin"],
+  ["bilibili", "new.profile_bilibili"],
+  ["youtube_shorts", "new.profile_youtube_shorts"],
+  ["fast", "new.profile_fast"],
+  ["", "new.profile_custom"]
+];
+
 export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsHtml = "") {
   const sourceToolsOpen = disclosures.sourceTools ? " open" : "";
   const processingOptionsOpen = disclosures.processingOptions ? " open" : "";
@@ -84,6 +95,12 @@ export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsH
               <p>${t("new.wizard_goal_note")}</p>
             </div>
           </div>
+          <fieldset class="profile-choices">
+            <legend>${t("new.profile_quick_label")}</legend>
+            <div class="profile-choice-row">${QUICK_PROFILE_CHOICES.map(([value, key]) => `
+              <label class="profile-choice"><input class="sr-only" type="radio" name="profile-choice" value="${value}"${value === "" ? " checked" : ""} /><span>${t(key)}</span></label>`).join("")}
+            </div>
+          </fieldset>
           <div class="form-row library-context-fields">
             <div class="field">
               <label for="project-id">${t("new.project")}</label>
@@ -151,9 +168,11 @@ export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsH
             </div>
           </div>
           <div class="wizard-summary-grid" id="new-job-summary"></div>
-          <div id="form-error"></div>
-          <button class="button primary" type="submit">${t("new.start")}</button>
         </section>
+      </div>
+      <div class="new-job-run-bar">
+        <div id="form-error"></div>
+        <button class="button primary" type="submit">${t("new.start")}</button>
       </div>
     </form>
   `;

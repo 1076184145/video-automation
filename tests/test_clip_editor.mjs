@@ -118,3 +118,25 @@ test("collectEditedClips returns backend-ready clips with subtitle overrides", (
     },
   ]);
 });
+
+test("clip toolbar groups edit and selection actions and keeps Save cuts last", () => {
+  const html = renderClips({ clips: [{ start: 0, end: 5, keep: true }] }, []);
+  // The damaged-range form has its own .clip-toolbar first; the clip actions toolbar is the last one.
+  const toolbar = html.slice(html.lastIndexOf('<div class="clip-toolbar">'));
+
+  assert.equal((toolbar.match(/class="clip-toolbar-group" role="group" aria-label="[^"]+"/g) || []).length, 2);
+  const order = ["add-clip", "undo-clips", "redo-clips", "clear-clip-selection", "batch-keep-clips", "batch-drop-clips", "batch-delete-clips", "save-cuts"]
+    .map((id) => toolbar.indexOf(`id="${id}"`));
+  assert.ok(order.every((position, index) => position > 0 && (index === 0 || position > order[index - 1])), "same buttons, same order");
+  assert.match(toolbar, /class="button primary clip-toolbar-save" id="save-cuts"/);
+  assert.match(toolbar, /class="button compact-button" id="add-clip"/);
+});
+
+test("wide review layout keeps the timeline under the preview and gives the clip editor full width", () => {
+  const css = readFileSync(new URL("../web/css/style.css", import.meta.url), "utf8");
+  const wide = css.slice(css.indexOf("@media (min-width: 1101px)"));
+
+  assert.match(wide, /#job-workspace-review > \.timeline-wrap\s*\{\s*grid-column:\s*1;\s*grid-row:\s*2;/);
+  assert.match(wide, /#job-workspace-review > \.detail-grid\.resizable\s*\{\s*display:\s*contents;/);
+  assert.match(wide, /#job-workspace-review > \.detail-grid > #clip-workspace\s*\{\s*grid-column:\s*1 \/ -1;/);
+});

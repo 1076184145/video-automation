@@ -56,6 +56,7 @@ export async function renderNewJob(_match, { signal } = {}) {
   app.innerHTML = renderNewJobFormForTest(loadNewJobDisclosureState(), library);
   document.getElementById("new-job-form").addEventListener("submit", (event) => submit(event, state));
   document.getElementById("workflow-profile").addEventListener("change", (event) => applyProfile(event, state));
+  bindQuickProfileChoices();
   document.getElementById("save-current-profile").addEventListener("click", () => saveCurrentProfile(state));
   document.getElementById("delete-current-profile").addEventListener("click", () => deleteCurrentProfile(state));
   document.getElementById("source-path").addEventListener("input", () => {
@@ -692,7 +693,32 @@ function refreshProfileSelect(state, selectedValue = "") {
   if (!select) return;
   select.innerHTML = renderProfileOptions(state.serverRecipes);
   select.value = selectedValue;
+  syncQuickProfileChoices();
   updateWizardSummary(state);
+}
+
+// The one-click profile row mirrors the full profile select: choosing a radio
+// sets the select and fires its normal change handling; any select change
+// (including saved or server profiles) is reflected back on the radios.
+function bindQuickProfileChoices() {
+  const select = document.getElementById("workflow-profile");
+  if (!select) return;
+  document.querySelectorAll('input[name="profile-choice"]').forEach((radio) => {
+    radio.addEventListener("change", () => {
+      if (!radio.checked || select.value === radio.value) return;
+      select.value = radio.value;
+      select.dispatchEvent(new Event("change"));
+    });
+  });
+  select.addEventListener("change", syncQuickProfileChoices);
+  syncQuickProfileChoices();
+}
+
+function syncQuickProfileChoices() {
+  const value = document.getElementById("workflow-profile")?.value ?? "";
+  document.querySelectorAll('input[name="profile-choice"]').forEach((radio) => {
+    radio.checked = radio.value === value;
+  });
 }
 
 async function saveCurrentProfile(state) {

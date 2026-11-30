@@ -15,7 +15,7 @@ import {
   renderReviewBar,
   renderSourceWarning,
 } from "./job-actions.js";
-import { renderLiveProgress, renderStage, updateLiveStatus } from "./job-status.js";
+import { renderJobPhases, renderLiveProgress, renderStage, updateLiveStatus } from "./job-status.js";
 import { renderTranscript, syncKeptTranscript } from "./transcript-editor.js";
 import { renderRevisionHistory } from "./revision-history.js";
 import {
@@ -65,7 +65,7 @@ export function renderJobDetailShell() {
             <div id="section-transcript"></div>
           </div>
           <button class="detail-resizer" id="detail-resizer" type="button" aria-label="${t("layout.resize_panels")}" title="${t("layout.resize_panels")}"></button>
-          <div class="panel">
+          <div class="panel" id="clip-workspace">
             <h2>${t("job.clips")}</h2>
             <div id="section-clips"></div>
           </div>
@@ -187,6 +187,7 @@ export function updateJobDetailView(
       </div>
       <span class="badge ${statusGroup(job.status)}">${t(statusLabelKey(job.status))}</span>
     </section>
+    ${renderJobPhases(job, files)}
   `);
 
   safeHtml("section-review", job.status === "needs_review" ? renderReviewActions(payload.quality) : "");

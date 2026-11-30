@@ -44,6 +44,45 @@ function stageComplete(stage, job, files) {
   return files.has(outputs[stage]);
 }
 
+// Creator-level progress for the job header. It groups the same pipeline
+// stages the advanced tab lists into five phases and reads only the job status,
+// current stage and output files the page already has.
+const JOB_PHASES = [
+  ["import", ["probe", "detect_corruption", "extract_audio"], "manifest.json"],
+  ["transcript", ["transcribe"], "transcript.json"],
+  ["suggestions", ["detect_silence", "detect_freeze", "detect_scenes", "plan_cuts", "refine_cuts", "style_subtitles",
+    "plan_crop", "plan_uvr", "plan_render", "render_review", "render_web_preview"], "cuts.json"],
+  ["review", [], ""],
+  ["final", ["render_final"], "final.mp4"],
+];
+
+export function jobPhaseStates(job, files) {
+  const group = statusGroup(job.status);
+  const stage = job.current_stage || stageForStatus(job.status);
+  const current = group === "review"
+    ? "review"
+    : group === "processing" ? (JOB_PHASES.find(([, stages]) => stages.includes(stage))?.[0] || "") : "";
+  const states = JOB_PHASES.map(([phase, , output]) => {
+    if (job.status === "done") return [phase, "done"];
+    if (phase === current) return [phase, "current"];
+    const done = phase === "review"
+      ? job.approved === true || files.has("final.mp4") || current === "final"
+      : files.has(output);
+    return [phase, done ? "done" : "pending"];
+  });
+  if (group === "failed") {
+    const open = states.find(([, state]) => state !== "done");
+    if (open) open[1] = "failed";
+  }
+  return states;
+}
+
+export function renderJobPhases(job, files) {
+  return `<ol class="job-phases" aria-label="${t("job.phases_label")}">${jobPhaseStates(job, files).map(([phase, state]) => `
+    <li class="job-phase phase-${phase} ${state}"><span class="job-phase-dot" aria-hidden="true">${state === "done" ? "✓" : state === "failed" ? "!" : ""}</span><span class="job-phase-label">${t(`job.phase.${phase}`)}</span><span class="sr-only">${t(`job.phase_state.${state}`)}</span></li>`).join("")}
+  </ol>`;
+}
+
 export function renderLiveProgress(job) {
   if (["review", "done", "failed"].includes(statusGroup(job.status))) return "";
   const runtime = job.runtime && typeof job.runtime === "object" ? job.runtime : {};

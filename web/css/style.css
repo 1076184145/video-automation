@@ -414,7 +414,9 @@ kbd {
 .thumb { border-radius: var(--radius-md); background: var(--bg-elevated); min-height: 80px; overflow: hidden; border: 1px solid var(--border); position: relative; }
 .thumb img { width: 100%; height: 100%; min-height: 120px; object-fit: cover; display: block; transition: transform var(--transition); }
 .job-card:hover .thumb img { transform: scale(1.02); }
-.dashboard-actionable { display: grid; gap: 14px; }
+.dashboard-actionable,
+.dashboard-ready { display: grid; gap: 14px; }
+.dashboard-filters[hidden] { display: none; }
 .section-heading {
   display: flex;
   align-items: flex-end;
@@ -757,6 +759,19 @@ kbd {
 .stage.current { color: var(--status-processing); font-weight: 600; }
 .stage.failed .stage-dot { background: var(--status-failed); color: #fff; border-color: var(--status-failed); }
 .stage.failed { color: var(--status-failed); }
+
+/* Job header: five creator-level phases derived from the pipeline stages above. */
+.job-phases { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin: calc(-1 * var(--space-3)) 0 var(--space-6); padding: 0; list-style: none; }
+.job-phase { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-muted); font-size: 13px; font-weight: 600; }
+.job-phase + .job-phase::before { content: ""; width: var(--space-6); height: 1px; background: var(--border-hover); }
+.job-phase-dot { display: inline-grid; place-items: center; width: 20px; height: 20px; border: 2px solid var(--border-hover); border-radius: var(--radius-full); font-size: 11px; line-height: 1; }
+.job-phase.done { color: var(--text-secondary); }
+.job-phase.done .job-phase-dot { background: var(--status-done); border-color: var(--status-done); color: var(--on-accent); }
+.job-phase.current { color: var(--text-primary); }
+.job-phase.current .job-phase-dot { border-color: var(--status-processing); box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-processing) 22%, transparent); }
+.job-phase.current.phase-review .job-phase-dot { border-color: var(--status-review); box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-review) 26%, transparent); }
+.job-phase.failed { color: var(--status-failed); }
+.job-phase.failed .job-phase-dot { background: var(--status-failed); border-color: var(--status-failed); color: var(--on-accent); }
 .stage-label { font-size: 13px; white-space: nowrap; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 hsla(217, 91%, 60%, 0.4); } 70% { box-shadow: 0 0 0 10px hsla(217, 91%, 60%, 0); } 100% { box-shadow: 0 0 0 0 hsla(217, 91%, 60%, 0); } }
 
@@ -992,6 +1007,9 @@ canvas.timeline.is-panning { cursor: grabbing; }
 .clip-toolbar { margin-bottom: 16px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .clip-toolbar .button { flex: 0 0 auto; white-space: nowrap; }
 .clip-toolbar #clip-editor-message { flex: 1 0 100%; }
+/* Grouped clip actions: edit/history, then actions on selected clips, then Save on its own. */
+.clip-toolbar-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-right: var(--space-3); border-right: 1px solid var(--border); }
+.clip-toolbar .clip-toolbar-save { margin-left: auto; }
 
 @container clip-editor (min-width: 760px) {
   .clip-editor th:last-child, .clip-editor td:last-child {
@@ -1326,7 +1344,65 @@ canvas.timeline.is-panning { cursor: grabbing; }
   font-size: 14px;
 }
 .wizard-step-run { grid-column: 1 / -1; }
-.wizard-step-run .button.primary { width: 100%; }
+
+/* Start stays reachable: the run bar sticks to the bottom of the viewport while the form is on screen. */
+.new-job-run-bar {
+  position: sticky;
+  bottom: var(--space-4);
+  z-index: var(--z-sticky);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-4);
+  margin-top: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface-glass);
+  box-shadow: 0 8px 24px var(--shadow-floating);
+}
+/* Between the mobile layout and wide screens the fixed shortcut-help button would sit over the bar's right end. */
+@media (min-width: 861px) and (max-width: 1320px) {
+  .new-job-run-bar { margin-right: var(--space-16); }
+}
+.new-job-run-bar #form-error { flex: 1; min-width: 0; }
+.new-job-run-bar #form-error:empty { display: none; }
+.new-job-run-bar .button.primary { min-width: 240px; }
+.new-job-run-bar #form-error > .error { padding: var(--space-3) var(--space-4); font-size: 14px; text-align: start; }
+/* The floating bar has a bounded height (message slot scrolls past ~3 lines), and keyboard focus and
+   scroll-into-view stop above it, so the bar never covers the focused field whatever the message. */
+@media (min-width: 861px) {
+  .new-job-run-bar #form-error { max-height: calc(var(--space-16) + var(--space-8)); overflow-y: auto; }
+  html:has(.new-job-run-bar) { scroll-padding-bottom: calc(var(--space-16) * 2 + var(--space-6)); }
+}
+/* Narrow layout: Start stays in flow as before, with the message on its own row above it. */
+@media (max-width: 860px) {
+  .new-job-run-bar { position: static; flex-wrap: wrap; }
+  .new-job-run-bar #form-error { flex-basis: 100%; }
+}
+
+/* One-click platform profiles mirror the full profile select below them. */
+.profile-choices { min-width: 0; margin: 0 0 var(--space-4); padding: 0; border: 0; }
+.profile-choices legend { margin-bottom: var(--space-2); padding: 0; font-weight: 600; color: var(--text-primary); }
+.profile-choice-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.profile-choice { position: relative; }
+.profile-choice span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg-panel);
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast), color var(--transition-fast);
+}
+.profile-choice span:hover { border-color: var(--border-hover); color: var(--text-primary); }
+.profile-choice input:checked + span { border-color: var(--accent); background: var(--accent-dim); color: var(--accent-text); }
+.profile-choice input:focus-visible + span { outline: var(--focus-ring); outline-offset: 2px; }
 
 .new-job-disclosure {
   border-top: 1px solid var(--border);
@@ -1924,6 +2000,19 @@ details[open] > summary .settings-disclosure {
   color: var(--text-primary);
 }
 
+.onboarding-empty > p {
+  max-width: 640px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.onboarding-health-link {
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.onboarding-health-link:hover { color: var(--text-primary); }
+
 .error-hint {
   display: grid;
   gap: 10px;
@@ -2480,7 +2569,8 @@ select { color-scheme: light; }
 
 /* Review inbox: open rows instead of nested cards */
 .dashboard-actionable,
-.dashboard-processing {
+.dashboard-processing,
+.dashboard-ready {
   gap: var(--space-6);
   margin-bottom: var(--space-12);
 }
@@ -2528,6 +2618,10 @@ select { color-scheme: light; }
 .dashboard-history { margin-top: 0; padding-top: var(--space-4); }
 
 .queue-panel > .section-heading { margin-bottom: var(--space-4); }
+/* An empty queue on the review inbox collapses to one row below the jobs; pause stays reachable. */
+#queue-panel.is-empty .queue-panel { margin: var(--space-6) 0; padding-top: var(--space-4); border-top: 1px solid var(--border); }
+#queue-panel.is-empty .queue-panel > .section-heading { align-items: center; margin-bottom: 0; }
+#queue-panel.is-empty .queue-empty { display: none; }
 .queue-list { border-block: 1px solid var(--border); }
 .queue-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: var(--space-4); align-items: center; min-height: 88px; padding: var(--space-3) 0; border-bottom: 1px solid var(--border); }
 .queue-row:last-child { border-bottom: 0; }
@@ -2560,7 +2654,7 @@ select { color-scheme: light; }
 .publish-error { color: var(--status-failed) !important; }
 .publish-attempt-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 
-/* Review workspace: video and decisions share the first row; timeline stays full width. */
+/* Review workspace: preview and decisions share the first row; see the wide layout below. */
 #job-workspace-review {
   display: grid;
   grid-template-columns: minmax(0, 7fr) minmax(360px, 5fr);
@@ -2573,6 +2667,22 @@ select { color-scheme: light; }
 #job-workspace-review .detail-grid.resizable { display: grid; grid-template-columns: 1fr; gap: var(--space-4); }
 #job-workspace-review .detail-resizer { display: none; }
 #job-workspace-review .detail-grid > .panel { max-height: 520px; }
+
+/* Wide review layout: the timeline sits directly under the preview, the transcript fills the right
+   column beside both (scrolling inside its panel), and the clip editor spans the full width below. */
+@media (min-width: 1101px) {
+  #job-workspace-review > .timeline-wrap { grid-column: 1; grid-row: 2; }
+  #job-workspace-review > .detail-grid.resizable { display: contents; }
+  #job-workspace-review > .detail-grid > .panel:first-child {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-self: stretch;
+    max-height: none;
+    contain: size;
+    overflow: auto;
+  }
+  #job-workspace-review > .detail-grid > #clip-workspace { grid-column: 1 / -1; max-height: none; }
+}
 
 .revision-list { border-block: 1px solid var(--border); }
 .revision-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-4); align-items: center; padding: var(--space-4) 0; border-bottom: 1px solid var(--border); }
