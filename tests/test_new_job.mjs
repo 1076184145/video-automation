@@ -225,3 +225,12 @@ test("the floating run bar has a bounded height and keyboard focus stops above i
   assert.match(wide, /html:has\(\.new-job-run-bar\)\s*\{\s*scroll-padding-bottom:\s*calc\(var\(--space-/);
   assert.match(css, /@media \(max-width: 860px\)\s*\{\s*\.new-job-run-bar\s*\{\s*position:\s*static;/);
 });
+
+test("keyboard focus brings a whole profile pill into view, above the narrow-layout navigation", () => {
+  const css = readFileSync(new URL("../web/css/style.css", import.meta.url), "utf8");
+  const narrow = css.slice(css.indexOf("@media (max-width: 860px) {", css.indexOf(".new-job-run-bar .button.primary")));
+
+  assert.match(css, /\.profile-choice input\.sr-only\s*\{[^}]*width:\s*100%\s*!important;[^}]*height:\s*100%\s*!important;/);
+  assert.match(narrow, /^@media \(max-width: 860px\) \{[^@]*html:has\(\.new-job-run-bar\)\s*\{\s*scroll-padding-bottom:\s*calc\(72px/);
+  assert.match(css, /\.sidebar\s*\{\s*position:\s*fixed;[^}]*height:\s*calc\(72px/, "the scroll padding matches the fixed navigation's height");
+});

@@ -1379,6 +1379,8 @@ canvas.timeline.is-panning { cursor: grabbing; }
 @media (max-width: 860px) {
   .new-job-run-bar { position: static; flex-wrap: wrap; }
   .new-job-run-bar #form-error { flex-basis: 100%; }
+  /* The fixed bottom navigation (.sidebar, 72px) covers the bottom of the viewport: keyboard focus stops above it. */
+  html:has(.new-job-run-bar) { scroll-padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px) + var(--space-4)); }
 }
 
 /* One-click platform profiles mirror the full profile select below them. */
@@ -1386,6 +1388,10 @@ canvas.timeline.is-panning { cursor: grabbing; }
 .profile-choices legend { margin-bottom: var(--space-2); padding: 0; font-weight: 600; color: var(--text-primary); }
 .profile-choice-row { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .profile-choice { position: relative; }
+/* Keyboard focus scrolls the focused radio into view, so the hidden radio takes the whole pill's box: otherwise only
+   its 1px corner is brought into view and the pill can stay below the fold. It stays clipped, so the pointer still
+   reaches the pill. */
+.profile-choice input.sr-only { top: 0; left: 0; width: 100% !important; height: 100% !important; margin: 0 !important; }
 .profile-choice span {
   display: inline-flex;
   align-items: center;
