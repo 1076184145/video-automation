@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import mimetypes
 from datetime import datetime
@@ -23,6 +24,27 @@ mimetypes.add_type("font/woff2", ".woff2")
 
 CHUNK_SIZE = 1024 * 1024
 MAX_JSON_BODY_SIZE = 2 * 1024 * 1024
+# The browser may keep static files but must revalidate them on every load: an unchanged file is answered with
+# 304, and a changed file is sent again because its ETag is derived from its content.
+STATIC_CACHE_CONTROL = "no-cache"
+
+
+def _static_etag(data: bytes) -> str:
+    return '"' + hashlib.sha256(data).hexdigest()[:16] + '"'
+
+
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    for candidate in (if_none_match or "").split(","):
+        candidate = candidate.strip()
+        if candidate == "*" or candidate.removeprefix("W/") == etag:
+            return True
+    return False
+
+
+def _if_range_matches(if_range: str | None, etag: str) -> bool:
+    """Whether a Range may be served: If-Range is absent or names the current ETag. If-Range needs a strong match, so
+    a weak tag never matches, and neither does a date, because static files are sent without Last-Modified."""
+    return if_range is None or if_range.strip() == etag
 
 
 class CoreHTTPRoutes:
@@ -247,12 +269,57 @@ class CoreHTTPRoutes:
             self._json({"error": "not found"}, status=404)
             return
         content_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
-        self._send_file(
-            path,
-            content_type,
-            attachment=False,
-            cache_control="no-store, max-age=0",
-        )
+        # One read gives the ETag, the length and the body, so a file replaced while it is being served can never go
+        # out under the other version's ETag.
+        data = path.read_bytes()
+        etag = _static_etag(data)
+        # Chromium's HTTP cache revalidates with an ETag only on HTTP/1.1 responses (on HTTP/1.0 it would need
+        # Last-Modified, which cannot tell apart two edits within one second). The server still closes the
+        # connection after each request, and _send_status says so.
+        self.protocol_version = "HTTP/1.1"
+        if _etag_matches(self.headers.get("If-None-Match"), etag):
+            self._send_status(304)
+            self._cors_headers()
+            self.send_header("Cache-Control", STATIC_CACHE_CONTROL)
+            self.send_header("ETag", etag)
+            self.end_headers()
+            return
+        self._send_static_body(data, content_type, etag)
+
+    def _send_status(self, code: int) -> None:
+        self.send_response(code)
+        if self.protocol_version != "HTTP/1.0":
+            self.send_header("Connection", "close")
+
+    def _send_static_body(self, data: bytes, content_type: str, etag: str) -> None:
+        size = len(data)
+        # A Range made against another version of the file (If-Range names an old ETag) is ignored: the whole
+        # current file is sent instead, so a slice of one version is never combined with bytes of another.
+        range_header = self.headers.get("Range") if _if_range_matches(self.headers.get("If-Range"), etag) else None
+        byte_range = parse_range(range_header, size) if range_header else None
+        if range_header and byte_range is None:
+            self._send_status(416)
+            self._cors_headers()
+            self.send_header("Content-Range", f"bytes */{size}")
+            self.send_header("Accept-Ranges", "bytes")
+            self.end_headers()
+            return
+        start, end = byte_range if byte_range else (0, size - 1)
+        body = data[start:end + 1]
+        self._send_status(206 if byte_range else 200)
+        self._cors_headers()
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", STATIC_CACHE_CONTROL)
+        self.send_header("ETag", etag)
+        if byte_range:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
 
     def _send_file(
         self,
