@@ -386,7 +386,7 @@ class StaticFileCacheTests(unittest.TestCase):
 
                 status, headers, body, _ = self._get(f"/jobs/job-a/files/empty.txt{query}")
                 self.assertEqual((status, headers["Content-Length"], body), (200, "0", b""))
-        # An empty file has no byte to serve, so every range of it stays unsatisfiable, as before.
+        # For an empty job file, `Range: bytes=0-` returns 416.
         status, headers, body, _ = self._get("/jobs/job-a/files/empty.txt", Range="bytes=0-")
         self.assertEqual((status, headers["Content-Range"], body), (416, "bytes */0", b""))
 
