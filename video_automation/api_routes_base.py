@@ -339,8 +339,9 @@ class CoreHTTPRoutes:
             self.send_header("Accept-Ranges", "bytes")
             self.end_headers()
             return
-        start, end = byte_range if byte_range else (0, max(0, size - 1))
-        content_length = max(0, end - start + 1)
+        # Without a Range the whole file is sent, bytes 0 to size - 1: an empty file has a length of 0 and no body.
+        start, end = byte_range if byte_range else (0, size - 1)
+        content_length = end - start + 1
         self.send_response(206 if byte_range else 200)
         self._cors_headers()
         self.send_header("Content-Type", content_type)

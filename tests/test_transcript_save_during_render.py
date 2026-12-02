@@ -1408,8 +1408,9 @@ class TranscriptSaveDuringRenderTests(unittest.TestCase):
         self._finish_render(queue_id)
         self._fail_the_second_correction()
         release.set()
-        self.assertTrue(self._wait_for(lambda: self._save_state() is not None
-                                       and self._save_state()["state"] in {"applied", "failed"}))
+        # One read per poll, and that read is the one tested: two GETs need not see the same answer (on Windows a
+        # read of job.json can fail while the apply replaces it, and the route then answers 404 without a state).
+        self.assertTrue(self._wait_for(lambda: (self._save_state() or {}).get("state") in {"applied", "failed"}))
         self.assertEqual(self._save_state(), {"state": "applied", "error": None})
         self.assertEqual(self._texts(), ["edited line", "edited second"])
         self.assertEqual(self._revision_texts(), [["edited line", "edited second"]])

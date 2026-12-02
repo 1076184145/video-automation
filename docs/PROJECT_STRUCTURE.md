@@ -12,6 +12,7 @@ video-automation/
 ├── web/                    Local Web dashboard served by --serve
 ├── docs/                   Project documentation
 ├── examples/               Example input files for CLI/API workflows
+├── native/                 Optional Rust (PyO3) extension, built by requirements-native.txt
 ├── input/                  Runtime input folders
 ├── processing/             Runtime job outputs
 ├── logs/                   Runtime logs
@@ -26,11 +27,14 @@ video-automation/
 ├── requirements-transcription-faster.txt Lean Faster-Whisper runtime
 ├── requirements-transcription-funasr.txt FunASR plus Faster-Whisper fallback
 ├── requirements-local-ai.txt Optional configurable local Hugging Face runtime
+├── requirements-native.txt Optional native extension, built from source (needs Rust)
 ├── requirements-optional.txt Optional Python dependencies
 └── .env.example            Configuration template
 ```
 
 Do not move `input/`, `processing/`, `logs/`, `models/`, `venv/`, or `.env` as part of source cleanup. They are local runtime state.
+
+`native/video_automation_native` is an optional PyO3 extension for cut planning and the WAV waveform fallback (called from `native_cuts.py` and `native_waveform.py`). `python -m pip install -r requirements-native.txt` builds it from source with maturin. This needs a Rust toolchain; on Windows, rustup's default MSVC toolchain also needs the Visual Studio C++ build tools. The Tests workflow builds it on both runners. Without it, `cuts.py` and `media.py` use their pure-Python code. When it is installed, `NATIVE_CUTS_ENABLED=false` and `NATIVE_WAVEFORM_ENABLED=false` turn it off.
 
 ## Python Package
 
