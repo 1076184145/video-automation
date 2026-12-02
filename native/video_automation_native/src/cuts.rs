@@ -364,12 +364,32 @@ fn generate_and_stabilize_clips<'py>(
     Ok(result)
 }
 
+/// Python's `str.isspace()`: Unicode White_Space plus U+001C..U+001F.
+fn is_python_whitespace(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// Same as Python's `cuts._truncate_text`: counts code points; longer text keeps its first
+/// `limit - 3`, drops their trailing whitespace and ends with "...".
 fn truncate_text(text: &str, limit: usize) -> String {
     if text.chars().count() <= limit {
         return text.to_string();
     }
-    let truncated: String = text.chars().take(limit - 1).collect();
-    truncated.trim_end().to_string() + "..."
+    if limit <= 3 {
+        return ".".repeat(limit);
+    }
+    let prefix: String = text.chars().take(limit - 3).collect();
+    prefix.trim_end_matches(is_python_whitespace).to_string() + "..."
+}
+
+/// Python's `round(value, places)` for the scores: the exact value rounded to `places` decimals,
+/// ties to even. Fixed-precision formatting rounds that way, and parsing returns the nearest float.
+/// Clip geometry keeps `round_3`.
+fn python_round(value: f64, places: usize) -> f64 {
+    if !value.is_finite() {
+        return value;
+    }
+    format!("{:.*}", places, value).parse().unwrap_or(value)
 }
 
 #[pyfunction]
@@ -510,17 +530,16 @@ fn attach_transcript_and_score<'py>(
             0.25
         };
 
-        let score = ((speech_density * 0.55 + scene_density * 0.3 + duration_balance * 0.15)
-            * 100.0
-            * 10.0)
-            .round()
-            / 10.0;
+        let score = python_round(
+            (speech_density * 0.55 + scene_density * 0.3 + duration_balance * 0.15) * 100.0,
+            1,
+        );
         dict.set_item("content_score", score)?;
 
         let sigs = PyDict::new_bound(py);
-        sigs.set_item("speech_density", round_3(speech_density))?;
-        sigs.set_item("scene_density", round_3(scene_density))?;
-        sigs.set_item("duration_balance", round_3(duration_balance))?;
+        sigs.set_item("speech_density", python_round(speech_density, 3))?;
+        sigs.set_item("scene_density", python_round(scene_density, 3))?;
+        sigs.set_item("duration_balance", python_round(duration_balance, 3))?;
         dict.set_item("content_signals", sigs)?;
 
         let rec = if score >= 70.0 {
@@ -601,5 +620,32 @@ mod tests {
         assert_eq!(inter.len(), 1);
         assert_eq!(inter[0].start, 1.0);
         assert_eq!(inter[0].end, 2.0);
+    }
+
+    #[test]
+    fn python_round_matches_python_round() {
+        // Expected values are Python's round(value, places).
+        assert_eq!(python_round(0.0625, 3), 0.062);
+        assert_eq!(python_round(0.1875, 3), 0.188);
+        assert_eq!(python_round(8.25, 1), 8.2);
+        assert_eq!(python_round(8.75, 1), 8.8);
+        assert_eq!(python_round(1.0005, 3), 1.0);
+        assert_eq!(python_round(2.675, 2), 2.67);
+        assert_eq!(python_round(69.65838509316771, 1), 69.7);
+        assert!(python_round(f64::NAN, 1).is_nan());
+        assert_eq!(python_round(f64::INFINITY, 3), f64::INFINITY);
+    }
+
+    #[test]
+    fn truncate_text_matches_python_truncate_text() {
+        let text_160 = "中".repeat(160);
+        assert_eq!(truncate_text(&text_160, 160), text_160);
+        assert_eq!(
+            truncate_text(&"中".repeat(161), 160),
+            "中".repeat(157) + "..."
+        );
+        let spaced = "a".repeat(154) + " \u{3000}\u{1f}" + "bbbb";
+        assert_eq!(truncate_text(&spaced, 160), "a".repeat(154) + "...");
+        assert_eq!(truncate_text("abcd", 3), "...");
     }
 }
