@@ -1,0 +1,5 @@
+# Optional native accelerators (cut planning and the WAV waveform fallback): builds and installs the
+# video_automation_native extension from native/video_automation_native with its maturin build backend.
+# Needs a Rust toolchain (https://rustup.rs). Run pip from the project folder. Without the extension the app
+# uses its pure-Python code, which gives the same results.
+./native/video_automation_native
