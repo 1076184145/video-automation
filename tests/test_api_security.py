@@ -372,6 +372,24 @@ class StaticFileCacheTests(unittest.TestCase):
         status, headers, _, _ = self._get("/jobs/job-a/files/notes.txt", Range="bytes=99-")
         self.assertEqual((status, headers["Content-Range"]), (416, "bytes */8"))
 
+    def test_an_empty_job_file_is_sent_with_content_length_0_and_no_body(self) -> None:
+        # The header must announce exactly the bytes that follow it: a client reading "Content-Length: 1" before
+        # the server closes the connection gets an incomplete response instead of an empty file.
+        (Path(self._tmp.name) / "jobs" / "job-a" / "empty.txt").write_bytes(b"")
+        for query in ("", "?download=1"):
+            with self.subTest(query=query):
+                head, rest = self._raw_get(f"/jobs/job-a/files/empty.txt{query}")
+                lines = head.split(b"\r\n")
+                self.assertTrue(lines[0].startswith(b"HTTP/1.0 200 "), head)
+                self.assertIn(b"Content-Length: 0", lines)
+                self.assertEqual(rest, b"")
+
+                status, headers, body, _ = self._get(f"/jobs/job-a/files/empty.txt{query}")
+                self.assertEqual((status, headers["Content-Length"], body), (200, "0", b""))
+        # An empty file has no byte to serve, so every range of it stays unsatisfiable, as before.
+        status, headers, body, _ = self._get("/jobs/job-a/files/empty.txt", Range="bytes=0-")
+        self.assertEqual((status, headers["Content-Range"], body), (416, "bytes */0", b""))
+
 
 if __name__ == "__main__":
     unittest.main()
