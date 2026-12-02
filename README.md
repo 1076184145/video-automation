@@ -4,237 +4,109 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://www.python.org/)
 [![FFmpeg](https://img.shields.io/badge/FFmpeg-required-orange.svg)](https://ffmpeg.org/)
 
-**中文说明：[README.zh-CN.md](README.zh-CN.md)** · **Website: [video-automation.net](https://www.video-automation.net)**
+[简体中文](README.zh-CN.md) · [Website](https://www.video-automation.net) · [Windows downloads](https://github.com/1076184145/video-automation/releases) · [Project structure](docs/PROJECT_STRUCTURE.md)
 
-Turn a long local recording into a reviewed short video with transcript, subtitles, cover images, and export files. Everything runs on your computer unless you choose an external AI service.
+**Turn a long local recording into a short video. Review suggested cuts alongside the transcript, adjust what stays, and export the finished video.**
+
+Video Automation works with talking-head videos, interviews, lectures, and recorded streams. It can flag silence, frozen frames, and scene changes, and generate subtitles with a local speech model. Editing preserves the source file. The basic workflow runs without an external AI key.
 
 ![Video Automation dashboard](docs/assets/dashboard.png)
 
-> Video Automation accepts local video files. URL downloading and livestream recording are not included. Original files are never modified, and platform login or automatic publishing is disabled by default. For confirmed damage, use the clip editor's **Exclude damaged time range**, enter source start/end times, then save cuts to rebuild the preview. Undo is available; regenerate existing final outputs separately. Timestamp warnings alone are not proof of damaged frames. **Kept clip text** follows edits immediately; expand the source transcript to edit the full text. Partially retained sentences without word timing are labeled for review.
+## Windows quick start
 
-## Start in 5 Minutes
+1. **Open the desktop app.** Download the installer or portable ZIP from [GitHub Releases](https://github.com/1076184145/video-automation/releases). Install or unzip it, then run `VideoAutomationLite.exe`.
+2. **Check your tools.** Open **Health**. If FFmpeg or FFprobe is missing, click **Auto-fix Dependencies**. Automatic subtitles also need a local speech runtime and model. Follow the guidance in Health if either is missing. First-time downloads require a connection. [Desktop setup guide](docs/DESKTOP_LITE_README.md)
+3. **Try one recording.** In **New Job**, drag in a video, choose **Fast Mode**, and click **Start Processing**. When rendering finishes, open the job, check the cut, and download `final.mp4`.
 
-### Windows app (recommended)
+## Daily workflow
 
-1. Download the latest Windows package from [GitHub Releases](https://github.com/1076184145/video-automation/releases).
-2. Install or unzip it, then run `VideoAutomationLite.exe`.
-3. Open **Health**. If FFmpeg or FFprobe is missing, click **Auto-fix Dependencies**.
-4. Open **New Job** and add one local video, or use **Add all to batch** in the recordings list (up to 30 files; duplicates are skipped). Delete individually with ×, or check/select all files and use **Delete selected**. After confirmation, unreferenced files move to `.deleted_recordings`; failures are kept and reported. Restore `payload.deleted` manually to the path in `restore.json`. This does not free disk space.
-5. Choose a profile such as **Fast**, **Douyin**, or **Bilibili**, then start processing.
-6. Open the finished job, review it, and download `final.mp4`.
+1. **Import.** Drag in local files or choose existing recordings from the list. **Add all to batch** skips duplicates. The dashboard accepts up to 30 files per batch.
+2. **Choose a profile.** Use **Analysis Only** to read the transcript and inspect cuts, or choose **Douyin One-click** or **YouTube Shorts** for a vertical video. The table below shows what each preset produces.
+3. **Check the cut.** The app transcribes speech, suggests cuts, and renders the outputs selected in your profile. Compare the clips with **Kept clip text**. When clip-boundary refinement is enabled, it uses available word timings to reduce mid-word cuts.
+4. **Adjust and save.** Edit the retained clips in **Edit Review**. For damaged footage, check the source, then enter its original start and end times under **Exclude damaged time range**. Choose **Save Clips** to rebuild the preview. To update the final video as well, select **Render Final** under **Rerun Stage** and click **Rerun**.
+5. **Review and export.** If a job is awaiting review, check the preview and resolve any blocking quality checks. Choose **Approve** to mark the review complete. Download the finished video, export editing assets, or create a manual upload package.
 
-The basic workflow does not require an API key. The responsive workspace supports light/dark themes, compact review filters, and separate batch-add and deletion controls in New Job.
+### Which profile should I choose?
 
-### Run from source
+| Dashboard preset | Use it for | Default result |
+|---|---|---|
+| Fast Mode | A quick rough cut | Detects silence and scene changes, skips freeze detection, and keeps the source aspect ratio |
+| Analysis Only | Reading the transcript and finding cut points | Transcript and detection results, with final rendering off |
+| Douyin One-click | Vertical clips for Douyin | 1080 × 1920 video with burned-in subtitles |
+| Bilibili Landscape | Standard Bilibili uploads | Keeps the source aspect ratio and burns in subtitles |
+| YouTube Shorts | Vertical Shorts | 1080 × 1920 video with burned-in subtitles |
 
-Requirements:
+## Where to find videos, subtitles, and editing files
 
-- Python 3.11 or newer
-- FFmpeg and FFprobe available on `PATH`
-- Git
-- Optional: an NVIDIA GPU for faster transcription and rendering
+The default job folder is `processing/jobs/<job-name>/`. Its contents depend on which steps you run.
 
-Windows PowerShell:
+| Purpose | File or folder | How to use it |
+|---|---|---|
+| Review and delivery | `review.mp4`, `final.mp4` | For a review copy, enable **Render Review Video**. For a finished video, enable **Render Final Video**. Lightweight browser previews use `web_preview.mp4` when enabled |
+| Platform formats | `variants/<platform>.mp4` | When aspect variants are enabled, choose the version for your platform |
+| Transcript and subtitles | `transcript.txt`, `transcript.srt` | Read the TXT or use the SRT with the original recording. For the edited video, use the subtitle file in its editing package |
+| Covers and publishing | `cover_*.jpg`, `publish_packages/` | Choose a cover and create a package for manual upload with the video and its copy |
+| Premiere Pro | `project_exports/premiere/` | Import `premiere_timeline.xml` in Premiere. Import the adjacent `premiere_subtitles.srt` separately if needed |
+| Jianying / CapCut | `project_exports/jianying_package/` | Import the video and `subtitles.srt` manually. The package includes `README_IMPORT.txt` with the import steps |
+
+To inspect an edit, open `cuts.json` for retained clips, `clip_refinement.json` for boundary adjustments, or `highlights.json` for results from semantic highlight analysis. Cover generation uses `highlight_thumbnail.jpg` as a reference frame.
+
+## Privacy and network access
+
+- The dashboard listens on `127.0.0.1:8765` by default. It accepts local video files. Web video downloading and livestream capture are outside the import workflow. Platform login and automatic publishing are disabled by default.
+- Once the local models and tools are installed, transcription, editing, and rendering can run offline. When you enable cloud highlights, the selected text provider receives transcript text. When you request an OpenRouter cover, the image provider can receive a selected video frame with the prompt.
+- Keys entered in **Settings** are stored in the operating system's credential store, with references in `.env`. You can migrate existing plaintext keys from Settings. For remote access configuration and private security reporting, see the [security policy](SECURITY.md).
+
+## Optional features
+
+- **Titles and translation.** Text features support OpenAI, Gemini, compatible APIs such as DeepSeek, and local Ollama or `llama-server` endpoints. Local rules can also generate basic metadata.
+- **Unattended highlights.** With `--unattended-highlights`, the CLI sends the transcript to your selected text model and saves separate 30–75 second vertical clips. Choose a local endpoint to keep the transcript on your machine. [Unattended highlights guide](docs/UNATTENDED_HIGHLIGHTS.md)
+- **Covers.** Choose an image provider for AI covers. If no cover key or local image model is configured, enable frame fallback and install Pillow to use **Generate frame covers** on your machine.
+- **Rendering and audio.** Enable NVIDIA CUDA for transcription, NVENC for encoding, segment-parallel rendering, per-platform aspect variants, or Demucs vocal separation as needed. [Configuration reference](.env.example)
+
+### Hardware for optional local AI models
+
+Use these estimates when choosing a local GGUF text model or a reference-image model. They assume one active model at a time with 1–2 GB of VRAM left free. Basic editing requires neither model.
+
+| Available VRAM | Text model | Reference-image model | Suggested system RAM |
+|---|---|---|---|
+| CPU only or under 6 GB | 1B–3B, Q4 | CPU offload, 512–768 px | 16 GB+ |
+| 8 GB | 7B–8B, Q4 | 2B–4B, 4-bit, up to 768 px | 24–32 GB |
+| 12–16 GB | 12B–14B, Q4/Q5 | 4B–8B, 4-bit, 768–1024 px | 32 GB+ |
+| 24 GB or more | 20B–32B, Q4/Q5 | 8B–12B, 4/8-bit, up to 1024 px | 64 GB+ |
+
+See the [local AI dependencies](requirements-local-ai.txt). GGUF text models also require [llama-server from llama.cpp](https://github.com/ggml-org/llama.cpp/releases).
+
+## Run from source
+
+Install Python 3.11+ and Git, and make FFmpeg and FFprobe available on `PATH`. These commands clone the repository, install the Faster-Whisper transcription environment, and start the dashboard.
+
+**Windows PowerShell**
 
 ```powershell
 git clone https://github.com/1076184145/video-automation.git
 cd video-automation
 py -m venv venv
-.\venv\Scripts\python.exe -m pip install --upgrade pip
 .\venv\Scripts\python.exe -m pip install -r requirements-transcription-faster.txt
 .\venv\Scripts\python.exe .\run_worker.py --serve
 ```
 
-macOS or Linux:
+**macOS, Linux, or WSL** (create a separate Linux virtual environment inside WSL)
 
 ```bash
 git clone https://github.com/1076184145/video-automation.git
 cd video-automation
 python3 -m venv venv
-./venv/bin/python -m pip install --upgrade pip
 ./venv/bin/python -m pip install -r requirements-transcription-faster.txt
 ./venv/bin/python run_worker.py --serve
 ```
 
-The recommended command installs the leaner Faster-Whisper runtime used by the default configuration. `requirements.txt` keeps the compatible OpenAI Whisper CLI fallback. FunASR with Faster-Whisper fallback uses `requirements-transcription-funasr.txt`; desktop packaging, Pillow, Demucs, and other extras remain in `requirements-optional.txt`.
-
-Create a separate Linux virtual environment inside WSL. A Windows virtual
-environment cannot be reused by WSL Python.
-
-Open [http://127.0.0.1:8765/#/](http://127.0.0.1:8765/#/) in your browser. Keep the terminal window open while using the app.
-
-### Optional local Hugging Face AI
-
-Choose models from available VRAM rather than copying one machine's configuration. These are conservative starting points for one active model at a time with 1–2 GB of VRAM left free:
-
-| Free VRAM | Local text model | Local reference-image model | System RAM |
-|---|---|---|---|
-| CPU or under 6 GB | 1B–3B GGUF, Q4 | CPU offload or external service; 512–768 px | 16 GB+ |
-| 8 GB | 7B–8B GGUF, Q4 | 2B–4B, 4-bit; up to 768 px | 24–32 GB |
-| 12–16 GB | 12B–14B GGUF, Q4/Q5 | 4B–8B, 4-bit; 768–1024 px | 32 GB+ |
-| 24 GB+ | 20B–32B GGUF, Q4/Q5 | 8B–12B, 4/8-bit; up to 1024 px | 64 GB+ |
-
-Browse [text-generation models](https://huggingface.co/models?pipeline_tag=text-generation&sort=trending) and [image-to-image models](https://huggingface.co/models?pipeline_tag=image-to-image&sort=trending), verify each model's license and runtime compatibility, then install `requirements-local-ai.txt` and [llama.cpp](https://github.com/ggml-org/llama.cpp/releases). Keep the selected IDs, paths, weights, manifests, caches, logs, and benchmarks in the ignored local `.env`, `models/`, `config/`, and runtime folders; only generic guidance belongs in Git.
-
-## Daily Workflow
-
-1. **Import:** drag in a local video or select one from `input/recordings`.
-2. **Choose:** select a profile and enable only the options you need.
-3. **Process:** the app inspects the video, transcribes speech, suggests cuts, and renders selected outputs.
-4. **Review:** preview clips, edit cuts or transcript text, and rerun when needed.
-5. **Export:** download the final video, subtitles, cover, or manual publish package.
-
-Profiles are starting points:
-
-| Profile | Use it for |
-|---|---|
-| **Fast** | A quick final video with less optional analysis |
-| **Analysis** | Transcript and detection results without a full export |
-| **Douyin** | Vertical short-video output |
-| **Bilibili** | Standard Bilibili-oriented output |
-| **YouTube Shorts** | Vertical Shorts output |
-
-## Features
-
-Included in the local workflow:
-
-- Single and batch video import
-- Job progress, restart recovery, and a persistent task queue
-- Stage-aware progress, durable retries, and cooperative cancel/delete controls
-- Speech transcription with Whisper-compatible local backends
-- Silence, freeze, scene, and damaged-frame checks
-- Suggested cuts, transcript editing, line-bounded subtitles, and a horizontally scrollable clip editor
-- Bounded local clip-boundary refinement that avoids partial words without increasing invalid-media coverage
-- Browser preview plus full-quality `final.mp4`
-- Vertical `1080x1920` output and subtitle burn-in
-- Projects, reusable recipes, creator settings, and review revisions
-- Purposeful enter/exit motion for routes, dialogs, lists, and disclosures, with reduced-motion support
-- Premiere Pro and Jianying/CapCut handoff files
-- Manual upload packages for supported platforms
-
-Optional features:
-
-- AI covers, translation, titles, descriptions, and semantic highlights. If both the cover API key and local cover model are absent, **Generate frame covers** uses the existing fallback on your machine when it is enabled and Pillow is installed. Metadata can also fall back to local rules.
-- NVIDIA CUDA/NVENC acceleration, serialized across processes by a kernel file lock
-- Opt-in per-platform aspect variants and segment-parallel final rendering (`PLATFORM_VARIANTS_ENABLED`, `RENDER_SEGMENT_PARALLEL_ENABLED`)
-- Faster-Whisper local transcription (`medium` primary, `small` fallback by default); legacy FunASR configurations remain supported
-- Demucs audio separation
-- A separately configured publishing connector; manual packages remain the fallback
-
-External AI features require a provider key; local Hugging Face mode does not. Keys entered in
-**Settings** use the OS credential store, while `.env` contains only a reference. Plaintext
-migration deletes the source only after verified readback and preserves it on failure. **Health**
-shows resolved paths; editable directory and tool values are in **Settings**. See [`.env.example`](.env.example).
-
-Semantic highlight analysis samples the full transcript and returns precise
-intervals; those intervals drive the highlight cut and cover context instead of
-expanding back to whole structural clips. With OpenRouter image models that
-support references, cover generation locally extracts one frame from the
-top-ranked semantic intervals, preferring a clear centered subject over repeated
-or split-screen layouts, and sends it with the cover prompt only when you
-explicitly run the external cover feature.
-Failed semantic-provider attempts preserve the last good `highlights.json` and write only provider, model, status, and a stable error code to
-`highlights_attempt.json`; prompts, transcripts, and API keys are not stored there. Structured output is schema-validated with repair retries and an optional fallback provider (`LLM_FALLBACK_PROVIDER`).
-
-Transcription runs in an isolated process with phase heartbeats, a no-progress
-timeout, process-tree cleanup, and a temporary backend circuit breaker. A failed
-model attempt therefore advances to the configured fallback instead of blocking
-the queue for the full duration-derived timeout.
-
-Transcription language defaults to automatic detection. Choose a fixed language
-only when every recording in the job or batch uses that language; forcing the
-wrong language can produce plausible-looking but incorrect subtitles. Before subtitle
-generation, invalid Unicode markers, decoder loops, and repeated-phrase degeneration
-are removed from ASR output, and segments emitted over probable silence with poor
-decoder confidence are dropped.
-
-## Important Outputs
-
-Each job is stored under `processing/jobs/<job-name>/`.
-
-| File | What it is |
-|---|---|
-| `final.mp4` | Full-quality finished video (plus `variants/<platform>.mp4` when aspect variants are enabled) |
-| `web_preview.mp4` | Smaller browser preview |
-| `transcript.txt` / `.srt` | Transcript and subtitles |
-| `cuts.json` | Suggested or edited clip ranges |
-| `highlights.json` / `highlight_cut.json` | Semantic highlight decisions and the duration-bounded render cut |
-| `highlights_attempt.json` | Last semantic-provider attempt status and privacy-safe error code |
-| `clip_refinement.json` | Deterministic boundary-check attempts, scores, and recovery state |
-| `highlight_thumbnail.jpg` | Local reference frame selected for grounded cover generation |
-| `cover_*.jpg` | Generated or selected covers |
-| `publish_packages/` | Files and text for manual upload |
-| `project_exports/` | Premiere Pro or Jianying/CapCut handoff files |
+Keep the terminal open and visit the [local dashboard](http://127.0.0.1:8765/#/). For FunASR with Faster-Whisper fallback, install `requirements-transcription-funasr.txt`. To check dependencies, replace `--serve` in the launch command above with `--health --json`. Use `--help` to list all CLI options.
 
 ## Troubleshooting
 
-**The app says FFmpeg or FFprobe is missing**
+- **The first transcription is slow or runs out of GPU memory.** The first run may download and load a speech model. Later runs reuse the local files. Select a smaller model or switch to CPU in **Settings**.
+- **A job was interrupted.** The queue and stage progress are saved locally. After restarting, open the job page and use the recovery or retry action it offers.
+- **A recording was deleted from the list by mistake.** Find the entry in `.deleted_recordings`. Use the original path and filename from `restore.json` to move and rename `payload.deleted`.
 
-Open **Health** and use **Auto-fix Dependencies**. Source users can run:
-
-```powershell
-.\venv\Scripts\python.exe .\run_worker.py --health
-```
-
-Missing Python AI runtimes show copyable install commands and safe fallback actions in **Health**; they are not installed silently.
-
-**The first job is slow**
-
-Speech models may download and initialize on first use. Later jobs reuse local model files and can start faster.
-
-**A running job does not stop immediately after I click Cancel**
-
-Cancellation is cooperative: the job first changes to **Canceling** while the active transcription or render subprocess is terminated and its resources are released. If the app was interrupted, restart it and use the recovery or delete action shown for the stale job.
-
-**CUDA or GPU processing fails**
-
-Choose a smaller speech model or switch transcription/rendering to CPU in **Settings**.
-
-**An AI button reports a missing key**
-
-The local editing workflow still works. Configure a provider key only if you want that AI feature.
-
-**Where are my jobs?**
-
-Open `processing/jobs/`. Do not commit this folder, `.env`, logs, private videos, or generated exports to Git.
-
-## Developer Commands
-
-```powershell
-# Show every CLI option
-.\venv\Scripts\python.exe .\run_worker.py --help
-
-# Machine-readable health check
-.\venv\Scripts\python.exe .\run_worker.py --health --json
-
-# Process one local file
-.\venv\Scripts\python.exe .\run_worker.py --once "D:\path\video.mp4" --profile douyin --progress
-
-# Preview old completed-job cleanup without deleting anything
-.\venv\Scripts\python.exe .\run_worker.py --cleanup-days 30 --cleanup-mode intermediates --dry-run
-
-# Reclaim only audio caches and temporary files from completed jobs
-.\venv\Scripts\python.exe .\run_worker.py --cleanup-days 30 --cleanup-mode intermediates
-
-# Run Python tests
-.\venv\Scripts\python.exe -m unittest discover -s tests
-```
-
-The local Web server binds to `127.0.0.1:8765` by default. Non-loopback bindings
-are rejected unless `API_ALLOW_REMOTE=true` is set explicitly. That flag is not
-authentication: remote use still requires a firewall, authenticated reverse
-proxy, and HTTPS. For a reverse proxy to a loopback server, add its public origin to `API_ALLOWED_ORIGINS` so the Host check accepts it. Contribution guidance is in [CONTRIBUTING.md](CONTRIBUTING.md). Opt-in [unattended highlights](docs/UNATTENDED_HIGHLIGHTS.md) (`--unattended-highlights`) produce separate 30–75s MP4s. Optional `HIGHLIGHT_GRAPH_ENABLED=true` adds multi-angle candidates; `HIGHLIGHT_LLM_CHECKER_ENABLED=true` adds full-text review before final deduplication. Both default off; failures remain visible.
-
-## Privacy and Boundaries
-
-- Videos, jobs, and provider keys stay on your computer by default.
-- External AI features send only the required request and credential directly to the provider you choose.
-- The project does not operate an intermediary server or a remote self-update service.
-- Manual publish packages do not log in or upload automatically.
-- You are responsible for the rights to process and publish your media.
-
-Report security issues privately as described in [SECURITY.md](SECURITY.md).
-
-## License
-
-Video Automation is available under the [MIT License](LICENSE). Third-party tools, models, fonts, and APIs may have separate terms; see [NOTICE](NOTICE).
+Video Automation is distributed under the [MIT License](LICENSE). See [NOTICE](NOTICE) for third-party tools, models, and fonts, and the [contribution guide](CONTRIBUTING.md) for development guidelines.
