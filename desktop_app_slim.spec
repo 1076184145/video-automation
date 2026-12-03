@@ -9,7 +9,6 @@ project_root = Path.cwd()
 datas = [
     (str(project_root / "web"), "web"),
     (str(project_root / ".env.example"), "."),
-    (str(project_root / "docs" / "DESKTOP_LITE_README.md"), "."),
 ]
 datas += copy_metadata("certifi")
 datas += copy_metadata("Pillow")
@@ -62,7 +61,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="VideoAutomationLite",
+    name="VideoAutomationStandard",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -83,5 +82,5 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name="VideoAutomationLite",
+    name="VideoAutomationStandard",
 )

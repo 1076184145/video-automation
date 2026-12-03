@@ -1,15 +1,17 @@
 param(
     [switch]$InstallDeps,
     [switch]$Clean,
-    [switch]$Lite
+    # Slim build without heavy optional ML libraries. -Lite is kept as a compatibility alias.
+    [Alias("Lite")]
+    [switch]$Slim
 )
 
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $Python = Join-Path $Root "venv\Scripts\python.exe"
 $PyInstaller = Join-Path $Root "venv\Scripts\pyinstaller.exe"
-$Spec = Join-Path $Root $(if ($Lite) { "desktop_app_lite.spec" } else { "desktop_app.spec" })
-$BundleName = if ($Lite) { "VideoAutomationLite" } else { "VideoAutomation" }
+$Spec = Join-Path $Root $(if ($Slim) { "desktop_app_slim.spec" } else { "desktop_app.spec" })
+$BundleName = if ($Slim) { "VideoAutomationStandard" } else { "VideoAutomation" }
 
 if (-not (Test-Path $Python)) {
     throw "Python venv not found: $Python"
@@ -18,7 +20,7 @@ if (-not (Test-Path $Python)) {
 Set-Location $Root
 
 if ($InstallDeps) {
-    # The desktop cover generator needs Pillow, including in the Lite build.
+    # The desktop cover generator needs Pillow, including in the slim build.
     & $Python -m pip install -r (Join-Path $Root "requirements-core.txt") pywebview pyinstaller "Pillow>=10.0.0"
     if ($LASTEXITCODE -ne 0) {
         throw "Desktop dependency installation failed."
@@ -50,11 +52,13 @@ if ($LASTEXITCODE -ne 0) {
     throw "Packaged certificate verification failed."
 }
 
+& (Join-Path $Root "tools\write_desktop_guide.ps1") -BundleDir (Join-Path $Root "dist\$BundleName") -ExeName "$BundleName.exe" -Slim:$Slim
+
 Write-Host ""
 Write-Host "Desktop bundle created:" -ForegroundColor Green
 Write-Host "  $(Join-Path $Root "dist\$BundleName\$BundleName.exe")"
 Write-Host ""
-if ($Lite) {
-    Write-Host "Lite build excludes heavy optional ML libraries such as torch/funasr/scipy."
+if ($Slim) {
+    Write-Host "Slim build excludes heavy optional ML libraries such as torch/funasr/scipy."
 }
 Write-Host "Put ffmpeg.exe/ffprobe.exe in tools\bin, or configure paths in the app Settings page/.env."

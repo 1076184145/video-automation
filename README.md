@@ -16,8 +16,8 @@ Turn a long local recording into a reviewed short video with transcript, subtitl
 
 ### Windows app (recommended)
 
-1. Download the latest Windows package from [GitHub Releases](https://github.com/1076184145/video-automation/releases).
-2. Install or unzip it, then run `VideoAutomationLite.exe`.
+1. Download the latest Windows Standard package (`VideoAutomationStandard-*`) from [GitHub Releases](https://github.com/1076184145/video-automation/releases).
+2. Install or unzip it, then run `VideoAutomationStandard.exe` (named `VideoAutomationLite.exe` in v0.2.26 and earlier).
 3. Open **Health**. If FFmpeg or FFprobe is missing, click **Auto-fix Dependencies**.
 4. Open **New Job** and add one local video, or use **Add all to batch** in the recordings list (up to 30 files; duplicates are skipped). Delete individually with ×, or check/select all files and use **Delete selected**. After confirmation, unreferenced files move to `.deleted_recordings`; failures are kept and reported. Restore `payload.deleted` manually to the path in `restore.json`. This does not free disk space.
 5. Choose a profile such as **Fast**, **Douyin**, or **Bilibili**, then start processing.
