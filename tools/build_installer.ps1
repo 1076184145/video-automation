@@ -53,6 +53,9 @@ if ($BuildDesktop -or -not (Test-Path -LiteralPath $BundleExe)) {
 if (-not (Test-Path -LiteralPath $BundleExe)) {
     throw "Desktop bundle not found: $BundleExe"
 }
+# The installer ships README_DESKTOP.md. Render it here as well, so an installer-only build never
+# leaves an older guide (one that names the v0.2.26 executable) in an upgraded installation.
+& (Join-Path $Root "tools\write_desktop_guide.ps1") -BundleDir $BundleDir -ExeName (Split-Path -Leaf $BundleExe) -Slim
 if (-not (Test-Path -LiteralPath $Script)) {
     throw "Installer script not found: $Script"
 }

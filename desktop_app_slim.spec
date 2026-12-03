@@ -9,7 +9,6 @@ project_root = Path.cwd()
 datas = [
     (str(project_root / "web"), "web"),
     (str(project_root / ".env.example"), "."),
-    (str(project_root / "docs" / "DESKTOP_README.md"), "."),
 ]
 datas += copy_metadata("certifi")
 datas += copy_metadata("Pillow")

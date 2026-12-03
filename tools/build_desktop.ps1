@@ -52,6 +52,8 @@ if ($LASTEXITCODE -ne 0) {
     throw "Packaged certificate verification failed."
 }
 
+& (Join-Path $Root "tools\write_desktop_guide.ps1") -BundleDir (Join-Path $Root "dist\$BundleName") -ExeName "$BundleName.exe" -Slim:$Slim
+
 Write-Host ""
 Write-Host "Desktop bundle created:" -ForegroundColor Green
 Write-Host "  $(Join-Path $Root "dist\$BundleName\$BundleName.exe")"

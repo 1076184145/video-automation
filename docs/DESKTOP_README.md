@@ -1,3 +1,4 @@
+<!-- Template: tools/write_desktop_guide.ps1 renders this as README_DESKTOP.md in each desktop bundle, keeping the block for that build (slim or full) and filling in {{APP_EXE}}. -->
 # Video Automation Standard for Windows
 
 This is the Windows desktop bundle of Video Automation Standard.
@@ -7,10 +8,12 @@ This is the Windows desktop bundle of Video Automation Standard.
 Double-click:
 
 ```text
-VideoAutomationStandard.exe
+{{APP_EXE}}
 ```
 
-Releases up to v0.2.26 named this file `VideoAutomationLite.exe`. When the installer upgrades an existing installation, it removes the old file and points the shortcuts at the new one.
+<!-- slim:start -->
+Releases up to v0.2.26 named this file `VideoAutomationLite.exe`. When the installer upgrades an existing installation, it points the shortcuts at the new file and then removes the old one.
+<!-- slim:end -->
 
 The app starts a local API server and opens the Web control panel in a desktop WebView window.
 
@@ -45,4 +48,9 @@ Secrets are not bundled by default. If you share this folder or zip, check `.env
 
 ## Notes
 
+<!-- slim:start -->
 This slim bundle intentionally excludes heavy optional ML libraries such as torch, FunASR, SciPy, and ModelScope. Use the source checkout or the full desktop build if you need those local ML backends bundled.
+<!-- slim:end -->
+<!-- full:start -->
+This full bundle does not exclude optional ML libraries: any that were installed in the build environment, such as torch or FunASR, are bundled with it.
+<!-- full:end -->

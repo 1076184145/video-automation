@@ -15,8 +15,6 @@ $BundleName = if ($Slim) { "VideoAutomationStandard" } else { "VideoAutomation" 
 $BundleDir = Join-Path $Root "dist\$BundleName"
 $ReleaseDir = Join-Path $Root "dist\releases"
 $ZipPath = Join-Path $ReleaseDir "$BundleName-$Version.zip"
-$ReadmeSource = Join-Path $Root "docs\DESKTOP_README.md"
-$ReadmeTarget = Join-Path $BundleDir "README_DESKTOP.md"
 $StageRoot = Join-Path $Root "build\package-$BundleName-$Version"
 $StageBundle = Join-Path $StageRoot $BundleName
 
@@ -41,9 +39,8 @@ if (-not (Test-Path -LiteralPath $BundleDir)) {
     throw "Desktop bundle not found: $BundleDir"
 }
 
-if (Test-Path -LiteralPath $ReadmeSource) {
-    Copy-Item -LiteralPath $ReadmeSource -Destination $ReadmeTarget -Force
-}
+# Render the guide again so a -SkipBuild package always ships the guide for this build.
+& (Join-Path $Root "tools\write_desktop_guide.ps1") -BundleDir $BundleDir -ExeName "$BundleName.exe" -Slim:$Slim
 
 New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null
 if (Test-Path -LiteralPath $ZipPath) {
