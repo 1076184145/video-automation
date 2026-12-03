@@ -60,11 +60,20 @@ class AutoVersionWorkflowTests(unittest.TestCase):
         self.assertIn("Invalid release tag", workflow)
         self.assertIn("ref: ${{ env.RELEASE_TAG }}", workflow)
         self.assertIn("tag_name: ${{ env.RELEASE_TAG }}", workflow)
-        self.assertIn("VideoAutomationLite-${{ env.RELEASE_VERSION }}.zip", workflow)
+        self.assertIn("VideoAutomationStandard-${{ env.RELEASE_VERSION }}.zip", workflow)
         self.assertIn(
-            "VideoAutomationLite-Setup-${{ env.RELEASE_VERSION }}.exe",
+            "VideoAutomationStandard-Setup-${{ env.RELEASE_VERSION }}.exe",
             workflow,
         )
+
+    def test_release_workflow_builds_the_standard_slim_package(self) -> None:
+        workflow = RELEASE_WORKFLOW_PATH.read_text(encoding="utf-8-sig")
+
+        self.assertIn(".\\tools\\build_desktop.ps1 -InstallDeps -Slim -Clean", workflow)
+        self.assertIn(".\\tools\\package_desktop.ps1 -Slim -SkipBuild", workflow)
+        # VideoAutomationLite-* is reserved for the Go (Lite) edition.
+        self.assertNotIn("VideoAutomationLite", workflow)
+        self.assertNotIn("-Lite", workflow)
 
 
 if __name__ == "__main__":

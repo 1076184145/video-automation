@@ -8,9 +8,9 @@ param(
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$BundleDir = Join-Path $Root "dist\VideoAutomationLite"
-$BundleExe = Join-Path $BundleDir "VideoAutomationLite.exe"
-$Script = Join-Path $Root "installer\VideoAutomationLite.iss"
+$BundleDir = Join-Path $Root "dist\VideoAutomationStandard"
+$BundleExe = Join-Path $BundleDir "VideoAutomationStandard.exe"
+$Script = Join-Path $Root "installer\VideoAutomationStandard.iss"
 
 function Find-InnoCompiler {
     param([string]$Configured)
@@ -42,9 +42,10 @@ function Find-InnoCompiler {
 Set-Location $Root
 
 if ($BuildDesktop -or -not (Test-Path -LiteralPath $BundleExe)) {
-    $desktopArgs = @("-Lite")
+    # Hashtable splatting binds named switches; an array of "-Name" strings would land in $args.
+    $desktopArgs = @{ Slim = $true }
     if ($CleanDesktop) {
-        $desktopArgs += "-Clean"
+        $desktopArgs.Clean = $true
     }
     & (Join-Path $Root "tools\build_desktop.ps1") @desktopArgs
 }
@@ -68,7 +69,7 @@ try {
     Remove-Item Env:\VIDEO_AUTOMATION_INSTALLER_VERSION -ErrorAction SilentlyContinue
 }
 
-$installer = Join-Path $Root "dist\installers\VideoAutomationLite-Setup-$Version.exe"
+$installer = Join-Path $Root "dist\installers\VideoAutomationStandard-Setup-$Version.exe"
 Write-Host ""
 Write-Host "Installer created:" -ForegroundColor Green
 Write-Host "  $installer"

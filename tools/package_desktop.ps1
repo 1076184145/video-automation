@@ -1,5 +1,7 @@
 param(
-    [switch]$Lite,
+    # Slim build. -Lite is kept as a compatibility alias.
+    [Alias("Lite")]
+    [switch]$Slim,
     [switch]$Clean,
     [switch]$InstallDeps,
     [switch]$SkipBuild,
@@ -9,11 +11,11 @@ param(
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$BundleName = if ($Lite) { "VideoAutomationLite" } else { "VideoAutomation" }
+$BundleName = if ($Slim) { "VideoAutomationStandard" } else { "VideoAutomation" }
 $BundleDir = Join-Path $Root "dist\$BundleName"
 $ReleaseDir = Join-Path $Root "dist\releases"
 $ZipPath = Join-Path $ReleaseDir "$BundleName-$Version.zip"
-$ReadmeSource = Join-Path $Root "docs\DESKTOP_LITE_README.md"
+$ReadmeSource = Join-Path $Root "docs\DESKTOP_README.md"
 $ReadmeTarget = Join-Path $BundleDir "README_DESKTOP.md"
 $StageRoot = Join-Path $Root "build\package-$BundleName-$Version"
 $StageBundle = Join-Path $StageRoot $BundleName
@@ -21,15 +23,16 @@ $StageBundle = Join-Path $StageRoot $BundleName
 Set-Location $Root
 
 if (-not $SkipBuild) {
-    $buildArgs = @()
-    if ($Lite) {
-        $buildArgs += "-Lite"
+    # Hashtable splatting binds named switches; an array of "-Name" strings would land in $args.
+    $buildArgs = @{}
+    if ($Slim) {
+        $buildArgs.Slim = $true
     }
     if ($Clean) {
-        $buildArgs += "-Clean"
+        $buildArgs.Clean = $true
     }
     if ($InstallDeps) {
-        $buildArgs += "-InstallDeps"
+        $buildArgs.InstallDeps = $true
     }
     & (Join-Path $Root "tools\build_desktop.ps1") @buildArgs
 }

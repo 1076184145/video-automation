@@ -19,8 +19,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  windows-lite:
-    name: Windows Lite package
+  windows-standard:
+    name: Windows Standard package
     runs-on: windows-latest
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -52,13 +52,13 @@ jobs:
           python -m venv venv
           .\venv\Scripts\python.exe -m pip install --upgrade pip
 
-      - name: Build Lite desktop bundle
+      - name: Build Standard desktop bundle
         shell: pwsh
-        run: .\tools\build_desktop.ps1 -InstallDeps -Lite -Clean
+        run: .\tools\build_desktop.ps1 -InstallDeps -Slim -Clean
 
-      - name: Package Lite zip
+      - name: Package Standard zip
         shell: pwsh
-        run: .\tools\package_desktop.ps1 -Lite -SkipBuild -Version $env:RELEASE_VERSION
+        run: .\tools\package_desktop.ps1 -Slim -SkipBuild -Version $env:RELEASE_VERSION
 
       - name: Install Inno Setup
         shell: pwsh
@@ -82,5 +82,5 @@ jobs:
           prerelease: false
           generate_release_notes: true
           files: |
-            dist/releases/VideoAutomationLite-${{ env.RELEASE_VERSION }}.zip
-            dist/installers/VideoAutomationLite-Setup-${{ env.RELEASE_VERSION }}.exe
+            dist/releases/VideoAutomationStandard-${{ env.RELEASE_VERSION }}.zip
+            dist/installers/VideoAutomationStandard-Setup-${{ env.RELEASE_VERSION }}.exe

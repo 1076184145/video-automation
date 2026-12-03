@@ -18,8 +18,8 @@
 
 ### Windows 桌面版（推荐）
 
-1. 从 [GitHub Releases](https://github.com/1076184145/video-automation/releases) 下载最新 Windows 安装包或压缩包。
-2. 安装或解压后，运行 `VideoAutomationLite.exe`。
+1. 从 [GitHub Releases](https://github.com/1076184145/video-automation/releases) 下载最新的 Windows 标准版安装包或压缩包（`VideoAutomationStandard-*`）。
+2. 安装或解压后，运行 `VideoAutomationStandard.exe`（v0.2.26 及更早版本名为 `VideoAutomationLite.exe`）。
 3. 打开 **健康检查**。如果缺少 FFmpeg 或 FFprobe，点击 **一键修复环境**。
 4. 打开 **新建任务**，添加一个本地视频；也可在录播文件列表点击 **全选加入批量**（每批最多 30 个，自动去重）。删除可逐个点击 ×，或勾选/全选后点击 **删除所选**，确认后将未被任务引用的录播移入 `.deleted_recordings` 回收区，失败项保留并报告。按 `restore.json` 中的原路径手动移回并重命名 `payload.deleted` 即可恢复，不立即释放磁盘空间。
 5. 选择 **极速模式**、**抖音** 或 **B 站** 等预设，然后开始处理。

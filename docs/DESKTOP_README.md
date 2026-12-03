@@ -1,14 +1,16 @@
-# Video Automation Lite
+# Video Automation Standard for Windows
 
-This is the lightweight desktop bundle for Video Automation.
+This is the Windows desktop bundle of Video Automation Standard.
 
 ## Start
 
 Double-click:
 
 ```text
-VideoAutomationLite.exe
+VideoAutomationStandard.exe
 ```
+
+Releases up to v0.2.26 named this file `VideoAutomationLite.exe`. When the installer upgrades an existing installation, it removes the old file and points the shortcuts at the new one.
 
 The app starts a local API server and opens the Web control panel in a desktop WebView window.
 
@@ -43,4 +45,4 @@ Secrets are not bundled by default. If you share this folder or zip, check `.env
 
 ## Notes
 
-The Lite bundle intentionally excludes heavy optional ML libraries such as torch, FunASR, SciPy, and ModelScope. Use the source checkout or the full desktop build if you need those local ML backends bundled.
+This slim bundle intentionally excludes heavy optional ML libraries such as torch, FunASR, SciPy, and ModelScope. Use the source checkout or the full desktop build if you need those local ML backends bundled.
