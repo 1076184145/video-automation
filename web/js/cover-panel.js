@@ -16,6 +16,7 @@ export function renderCovers(jobName, files, cover, manifest, cuts, transcript, 
   const missingKey = keyStatus.missing;
   const checks = health?.checks || [];
   const frameOnly = checks.some((check) => check.name === "cover_frame_fallback" && check.exists === true);
+  // Frame covers ignore the style and always make two variants per aspect, so the AI-only Style and Candidates controls are hidden.
   const frameResult = state.generator === "fallback_frame_composite";
   const generateLabel = t(frameOnly ? "cover.generate_frame" : "cover.generate");
   const message = [
@@ -31,7 +32,7 @@ export function renderCovers(jobName, files, cover, manifest, cuts, transcript, 
         <input id="cover-title" type="text" value="${defaultTitle}" placeholder="${t("cover.title_placeholder")}" />
       </div>
       <div class="cover-controls">
-        <div class="field compact">
+        ${frameOnly ? "" : `<div class="field compact">
           <label for="cover-style">${t("cover.style")}</label>
           <select id="cover-style">
             ${["short_video", "clean", "cinematic", "gaming"].map((value) => `<option value="${value}" ${state.style === value ? "selected" : ""}>${t(`cover.style_${value}`)}</option>`).join("")}
@@ -43,7 +44,7 @@ export function renderCovers(jobName, files, cover, manifest, cuts, transcript, 
             <option value="3" ${(state.count || 3) !== 5 ? "selected" : ""}>3</option>
             <option value="5" ${(state.count || 3) === 5 ? "selected" : ""}>5</option>
           </select>
-        </div>
+        </div>`}
         <label class="check"><input id="cover-aspect-vertical" type="checkbox" value="9:16" ${(state.aspects || ["9:16", "16:9"]).includes("9:16") ? "checked" : ""} /> ${t("cover.vertical")}</label>
         <label class="check"><input id="cover-aspect-landscape" type="checkbox" value="16:9" ${(state.aspects || ["9:16", "16:9"]).includes("16:9") ? "checked" : ""} /> ${t("cover.landscape")}</label>
         <button class="button primary" id="generate-covers" type="button" ${frameOnly ? 'data-frame-only="true"' : ""} ${status === "generating" || (missingKey && !frameOnly) ? "disabled" : ""}>${status === "generating" ? t("common.loading") : generateLabel}</button>
