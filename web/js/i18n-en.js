@@ -429,7 +429,7 @@ Object.assign(en, {
   "cover.image": "Image",
   "cover.key_missing": "The API key required for cover generation is not configured. Add it to .env and restart the service first.",
   "cover.key_missing_openai": "OPENAI_API_KEY or COVER_API_KEY is not configured. Add it to .env and restart the service first.",
-  "cover.key_missing_openrouter": "COVER_API_KEY is not configured. OpenRouter cover generation requires your own OpenRouter key.",
+  "cover.key_missing_openrouter": "COVER_API_KEY is not configured. OpenRouter cover generation requires your own OpenRouter key as the Cover API key; OPENAI_API_KEY is never sent to OpenRouter.",
   "cover.key_missing_google": "GOOGLE_API_KEY or COVER_API_KEY is not configured. Google cover generation requires your own Google key.",
   "cover.key_missing_options": "You can also enter the key in Settings, or, if a local cover model is configured on this machine, switch the cover provider to local there.",
   "cover.usage_note": "Cover generation calls the selected provider's image API. OpenRouter also receives one clear local frame selected across the top semantic moments.",
@@ -903,6 +903,7 @@ Object.assign(en, {
   "settings.key.allowed_origins": "Allowed origins",
   "settings.key.whisper.model": "Transcription model",
   "settings.key.covers.model": "Cover generation model",
+  "settings.key.covers.openrouter_route": "Cover requests go to OpenRouter",
   "settings.key.api.batch_limit": "Batch job limit",
   "settings.key.api.recording_upload_max_bytes": "Browser upload size limit (bytes)",
   "settings.option.WHISPER_LANGUAGE.auto": "Auto detect",
@@ -992,7 +993,8 @@ Object.assign(en, {
   "settings.recommendation.reason.provider_specific": "The base URL and model name must match the selected third-party provider.",
   "settings.recommendation.reason.content_specific": "Prompts and hotwords should match the content; keep an existing effective configuration.",
   "settings.recommendation.reason.dictionary": "Build replacements from real recognition errors; keep an existing custom dictionary.",
-  "settings.recommendation.reason.byok_provider": "Use the provider matching your own key and API protocol."
+  "settings.recommendation.reason.byok_provider": "Use the provider matching your own key and API protocol.",
+  "settings.recommendation.reason.openrouter_route": "Set by COVER_PROVIDER and COVER_BASE_URL. OpenRouter cover requests use only the Cover API key, never OPENAI_API_KEY."
 });
 
 Object.assign(en, {

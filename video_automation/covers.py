@@ -62,6 +62,12 @@ def cover_provider_key_missing(settings: Settings) -> bool:
     )
 
 
+def cover_key_missing_message(settings: Settings) -> str:
+    if settings.cover_routes_to_openrouter():
+        return "COVER_API_KEY is not configured; OpenRouter covers need COVER_API_KEY or COVER_API_KEY_REF and do not use OPENAI_API_KEY"
+    return "COVER_API_KEY, OPENAI_API_KEY, or GOOGLE_API_KEY is not configured"
+
+
 def frame_cover_fallback_available(settings: Settings) -> bool:
     """Whether a cover request without a provider key can be queued as local frame covers.
 

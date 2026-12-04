@@ -76,7 +76,8 @@ export function coverKeyStatus(settings = {}) {
       messageKey: "cover.key_missing_google"
     };
   }
-  if (provider === "openrouter") {
+  // /health reports the backend's routing; OpenRouter (by provider or by COVER_BASE_URL) never uses OPENAI_API_KEY.
+  if (provider === "openrouter" || covers.openrouter_route === true) {
     return {
       missing: !coverKey,
       messageKey: "cover.key_missing_openrouter"

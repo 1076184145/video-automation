@@ -431,7 +431,7 @@ Object.assign(zh, {
   "cover.image": "图片",
   "cover.key_missing": "未配置封面生成所需的 API Key。请先在 .env 中填写后重启服务。",
   "cover.key_missing_openai": "未配置 OPENAI_API_KEY 或 COVER_API_KEY。请先在 .env 中填写后重启服务。",
-  "cover.key_missing_openrouter": "未配置 COVER_API_KEY。使用 OpenRouter 生成封面时需要填写自己的 OpenRouter Key。",
+  "cover.key_missing_openrouter": "未配置 COVER_API_KEY。使用 OpenRouter 生成封面时需要把自己的 OpenRouter Key 填为「封面 API Key」；OPENAI_API_KEY 不会发送给 OpenRouter。",
   "cover.key_missing_google": "未配置 GOOGLE_API_KEY 或 COVER_API_KEY。使用 Google 生成封面时需要填写自己的 Google Key。",
   "cover.key_missing_options": "也可以在「设置」中填写对应的 Key；如果本机已配置本地封面模型，可以在「设置」里把封面服务商改为 local。",
   "cover.usage_note": "生成封面会调用所选服务商的图片接口；使用 OpenRouter 时，还会发送从多个高分语义时刻中选出的一张清晰本地参考帧。",
@@ -906,6 +906,7 @@ Object.assign(zh, {
   "settings.key.allowed_origins": "允许访问的来源",
   "settings.key.whisper.model": "转写模型",
   "settings.key.covers.model": "封面生成模型",
+  "settings.key.covers.openrouter_route": "封面请求发送到 OpenRouter",
   "settings.key.api.batch_limit": "批量任务上限",
   "settings.key.api.recording_upload_max_bytes": "浏览器上传大小上限（字节）",
   "settings.option.WHISPER_LANGUAGE.auto": "自动检测",
@@ -995,7 +996,8 @@ Object.assign(zh, {
   "settings.recommendation.reason.provider_specific": "接口地址和模型名必须与所选第三方服务商保持一致。",
   "settings.recommendation.reason.content_specific": "提示词和热词应按视频内容填写；已有有效配置时建议保留。",
   "settings.recommendation.reason.dictionary": "词语替换表应积累实际误识别词；已有自定义词典时建议保留。",
-  "settings.recommendation.reason.byok_provider": "使用与你自行配置的 Key 和接口协议相匹配的服务商。"
+  "settings.recommendation.reason.byok_provider": "使用与你自行配置的 Key 和接口协议相匹配的服务商。",
+  "settings.recommendation.reason.openrouter_route": "由 COVER_PROVIDER 和 COVER_BASE_URL 决定。发往 OpenRouter 的封面请求只使用封面 API Key，不会使用 OPENAI_API_KEY。"
 });
 
 Object.assign(zh, {

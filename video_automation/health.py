@@ -351,7 +351,13 @@ def _cover_runtime_checks(settings: Settings) -> list[dict[str, Any]]:
             }
         ]
     cover_key_exists = bool(settings.cover_api_key_for_provider())
-    key_path = "env:COVER_API_KEY or env:GOOGLE_API_KEY" if provider == "google" else "env:COVER_API_KEY or env:OPENAI_API_KEY"
+    if provider == "google":
+        key_path = "env:COVER_API_KEY or env:GOOGLE_API_KEY"
+    elif settings.cover_routes_to_openrouter():
+        # OpenRouter covers never fall back to OPENAI_API_KEY; see Settings.cover_api_key_for_provider.
+        key_path = "env:COVER_API_KEY or env:COVER_API_KEY_REF"
+    else:
+        key_path = "env:COVER_API_KEY or env:OPENAI_API_KEY"
     checks = [
         {
             "name": "pillow",
@@ -596,6 +602,7 @@ def _settings_payload(settings: Settings) -> dict[str, Any]:
             "title_font": settings.cover_title_font,
             "cover_api_key_configured": bool(settings.cover_api_key),
             "openai_api_key_configured": bool(settings.openai_api_key),
+            "openrouter_route": settings.cover_routes_to_openrouter(),
             "http_referer": settings.cover_http_referer,
             "app_title": settings.cover_app_title,
             "modalities": ", ".join(settings.cover_modalities),

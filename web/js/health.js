@@ -320,7 +320,7 @@ function renderOverviewAction(payload, canStart) {
   const missingCover = checks.some((check) => !check.exists && COVER_LOCAL_CHECKS.has(check.name));
   if (missingCover && String(payload.settings?.covers?.provider || "") === "local") {
     actions.push(copyCommandButton(LOCAL_COVER_INSTALL_COMMAND));
-    const coverKeyReady = Boolean(payload.settings?.covers?.cover_api_key_configured || payload.settings?.covers?.openai_api_key_configured);
+    const coverKeyReady = apiCoverKeyReady(payload.settings?.covers);
     actions.push(coverKeyReady
       ? `<button class="button" id="overview-switch-cover-api" type="button">${t("health.switch_to_api_cover")}</button>`
       : `<a class="button" href="#/settings">${t("health.configure_api_cover")}</a>`);
@@ -329,6 +329,13 @@ function renderOverviewAction(payload, canStart) {
     actions.push(`<a class="button primary" href="#/settings">${t("health.fix_in_settings")}</a>`);
   }
   return `<div class="health-overview-actions">${actions.join("")}</div>`;
+}
+
+// The switch sets COVER_PROVIDER=openai; with an openrouter.ai COVER_BASE_URL that route needs COVER_API_KEY, not OPENAI_API_KEY.
+function apiCoverKeyReady(covers = {}) {
+  if (covers.cover_api_key_configured === true) return true;
+  const openrouterBase = String(covers.base_url || "").toLowerCase().includes("openrouter.ai");
+  return !openrouterBase && covers.openai_api_key_configured === true;
 }
 
 function copyCommandButton(command) {
@@ -522,7 +529,7 @@ function renderRecoveryPanel(payload) {
   let coverHtml = "";
   if (missingCover.length && coverProvider === "local") {
     const missingCoverNames = missingCover.map((check) => healthCheckLabel(check.name)).join(", ");
-    const coverKeyReady = Boolean(payload.settings?.covers?.cover_api_key_configured || payload.settings?.covers?.openai_api_key_configured);
+    const coverKeyReady = apiCoverKeyReady(payload.settings?.covers);
     const coverAction = coverKeyReady
       ? `<button class="button" id="switch-cover-api" type="button">${t("health.switch_to_api_cover")}</button>`
       : `<a class="button" href="#/settings">${t("health.configure_api_cover")}</a>`;

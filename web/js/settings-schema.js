@@ -341,6 +341,12 @@ function dynamicRecommendation(id, currentValue, capabilities) {
       valueKey: currentValue ? "" : "settings.recommendation.value.provider_specific",
     };
   }
+  if (id === "covers.openrouter_route") {
+    return {
+      recommended: null,
+      reasonKey: "settings.recommendation.reason.openrouter_route",
+    };
+  }
   if (id === "covers.cover_api_key_configured" || id === "covers.openai_api_key_configured" || id === "covers.google_api_key_configured") {
     return {
       recommended: null,
