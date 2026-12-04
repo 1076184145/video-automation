@@ -215,8 +215,8 @@ Python AI 运行库缺失时，**健康检查**会提供可复制的安装命令
 # 只回收已完成任务的音频缓存和临时文件
 .\venv\Scripts\python.exe .\run_worker.py --cleanup-days 30 --cleanup-mode intermediates
 
-# 运行 Python 测试
-.\venv\Scripts\python.exe -m unittest discover -s tests
+# 运行仓库冒烟检查（模块导入、命令行帮助、本地 API）
+.\venv\Scripts\python.exe .\tools\ci_smoke.py
 ```
 
 本地 Web 服务默认只监听 `127.0.0.1:8765`。非回环地址默认会被拒绝，只有显式

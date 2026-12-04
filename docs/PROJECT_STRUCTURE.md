@@ -126,7 +126,7 @@ web/
 
 ## CI Workflows
 
-- `.github/workflows/test.yml`: Ubuntu and Windows checks with Python 3.11 and Node 20; runs Ruff F/B, the Python test suite, and frontend tests.
+- `.github/workflows/test.yml` (workflow "Tests"): Ubuntu and Windows checks with Python 3.11 and Node 24; builds the native extension, runs Ruff F/B, byte-compiles the Python sources, runs `tools/ci_smoke.py` (module imports, CLI help, local API), and syntax-checks `web/js`. The test suite is not part of the repository.
 - `.github/workflows/auto-version.yml`: runs after successful main-branch Tests, verifies the tested commit is still current, then updates the version and dispatches the release build.
 - `.github/workflows/release.yml`: builds and publishes the Windows desktop release.
 

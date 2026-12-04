@@ -216,8 +216,8 @@ Open `processing/jobs/`. Do not commit this folder, `.env`, logs, private videos
 # Reclaim only audio caches and temporary files from completed jobs
 .\venv\Scripts\python.exe .\run_worker.py --cleanup-days 30 --cleanup-mode intermediates
 
-# Run Python tests
-.\venv\Scripts\python.exe -m unittest discover -s tests
+# Run the repository smoke checks (module imports, CLI help, local API)
+.\venv\Scripts\python.exe .\tools\ci_smoke.py
 ```
 
 The local Web server binds to `127.0.0.1:8765` by default. Non-loopback bindings
