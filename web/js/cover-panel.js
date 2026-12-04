@@ -12,15 +12,15 @@ export function renderCovers(jobName, files, cover, manifest, cuts, transcript, 
   const status = state.status || "idle";
   const coverSettings = health?.settings?.covers || {};
   const localProvider = String(coverSettings.provider || "").trim().toLowerCase() === "local";
-  const keyStatus = coverKeyStatus(health?.settings || {});
-  const missingKey = keyStatus.missing;
   const checks = health?.checks || [];
+  const keyStatus = coverKeyStatus(health?.settings || {}, checks);
+  const missingKey = keyStatus.missing;
   const frameOnly = checks.some((check) => check.name === "cover_frame_fallback" && check.exists === true);
   // Frame covers ignore the style and always make two variants per aspect, so the AI-only Style and Candidates controls are hidden.
   const frameResult = state.generator === "fallback_frame_composite";
   const generateLabel = t(frameOnly ? "cover.generate_frame" : "cover.generate");
   const message = [
-    missingKey ? `<div class="notice"><span>${frameOnly ? t("cover.frame_settings") : `${t(keyStatus.messageKey)} ${t("cover.key_missing_options")}`}</span><a class="button compact-button" href="#/settings">${t("health.fix_in_settings")}</a></div>` : "",
+    missingKey ? `<div class="notice"><span>${frameOnly ? t("cover.frame_settings") : `${t(keyStatus.messageKey)}${keyStatus.conflict ? "" : ` ${t("cover.key_missing_options")}`}`}</span><a class="button compact-button" href="#/settings">${t("health.fix_in_settings")}</a></div>` : "",
     state.error ? renderCoverProviderError(state) : status === "generating" ? `<div class="notice">${t("cover.generating")}</div>` : ""
   ].join("");
   const candidateHtml = ["9:16", "16:9"].map((aspect) => renderCoverAspect(jobName, files, state, aspect)).join("");
@@ -57,7 +57,7 @@ export function renderCovers(jobName, files, cover, manifest, cuts, transcript, 
   `;
 }
 
-export function coverKeyStatus(settings = {}) {
+export function coverKeyStatus(settings = {}, checks = []) {
   const covers = settings.covers || {};
   const optional = settings.optional_modules || {};
   const provider = String(covers.provider || "openai").toLowerCase();
@@ -68,6 +68,14 @@ export function coverKeyStatus(settings = {}) {
     return {
       missing: false,
       messageKey: ""
+    };
+  }
+  // /health flags COVER_PROVIDER=openrouter on the OpenAI host; the cover route refuses it whatever key is set.
+  if ((Array.isArray(checks) ? checks : []).some((check) => check?.name === "cover_endpoint" && check.status === "conflict")) {
+    return {
+      missing: true,
+      conflict: true,
+      messageKey: "cover.route_conflict"
     };
   }
   if (provider === "google") {

@@ -15,7 +15,7 @@ from typing import Any
 from .api_security import api_binding_status
 from .api_settings import legacy_secret_keys
 from .config import Settings
-from .covers import frame_cover_fallback_available
+from .covers import cover_request_url, cover_route_conflict_message, frame_cover_fallback_available
 from .render import probe_nvenc_encoder
 
 
@@ -166,6 +166,13 @@ def _build_health_payload(settings: Settings) -> dict[str, Any]:
             "code": binding["warning_code"],
             "severity": "error" if not binding["allowed"] else "warning",
             "message": binding["message"],
+        })
+    cover_route_conflict = cover_route_conflict_message(settings)
+    if cover_route_conflict:
+        warnings.append({
+            "code": "cover_route_conflict",
+            "severity": "warning",
+            "message": cover_route_conflict,
         })
     if security["legacy_secret_keys"]:
         warnings.append({
@@ -378,6 +385,17 @@ def _cover_runtime_checks(settings: Settings) -> list[dict[str, Any]]:
             "version": "",
         },
     ]
+    route_conflict = bool(cover_route_conflict_message(settings))
+    checks.append({
+        # Where cover requests are actually posted, from the same URL helpers the transport uses.
+        "name": "cover_endpoint",
+        "path": cover_request_url(settings) or settings.cover_base_url,
+        "exists": not route_conflict,
+        "required": False,
+        "optional": True,
+        "status": "conflict" if route_conflict else "ok",
+        "version": "",
+    })
     if not cover_key_exists:
         checks.append(_cover_frame_fallback_check(settings))
     return checks
@@ -603,6 +621,7 @@ def _settings_payload(settings: Settings) -> dict[str, Any]:
             "cover_api_key_configured": bool(settings.cover_api_key),
             "openai_api_key_configured": bool(settings.openai_api_key),
             "openrouter_route": settings.cover_routes_to_openrouter(),
+            "request_url": cover_request_url(settings),
             "http_referer": settings.cover_http_referer,
             "app_title": settings.cover_app_title,
             "modalities": ", ".join(settings.cover_modalities),

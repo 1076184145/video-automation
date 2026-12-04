@@ -334,11 +334,24 @@ function dynamicRecommendation(id, currentValue, capabilities) {
           reasonKey: "settings.recommendation.reason.byok_missing",
         };
   }
+  if (id === "covers.base_url" && capabilities.cover_endpoint === false) {
+    // /health marks COVER_PROVIDER=openrouter on the OpenAI host as a conflict; OpenRouter's address resolves it.
+    return {
+      recommended: "https://openrouter.ai/api/v1",
+      reasonKey: "settings.recommendation.reason.openrouter_base_url",
+    };
+  }
   if (id === "covers.base_url" || id === "covers.model") {
     return {
       recommended: currentValue || null,
       reasonKey: "settings.recommendation.reason.provider_specific",
       valueKey: currentValue ? "" : "settings.recommendation.value.provider_specific",
+    };
+  }
+  if (id === "covers.request_url") {
+    return {
+      recommended: null,
+      reasonKey: "settings.recommendation.reason.request_url",
     };
   }
   if (id === "covers.openrouter_route") {

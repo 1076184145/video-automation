@@ -1,6 +1,7 @@
 const PROVIDER_ERROR_KEYS = new Set([
   "credentials_missing",
   "credentials_invalid",
+  "endpoint_conflict",
   "model_missing",
   "model_unavailable",
   "provider_unsupported",

@@ -4,6 +4,7 @@ from .api_job_utils import job_is_terminal, publish_job_dir_event
 from .covers import (
     cover_key_missing_message,
     cover_provider_key_missing,
+    cover_route_conflict_message,
     frame_cover_fallback_available,
     mark_cover_generation_started,
     normalize_cover_options,
@@ -39,6 +40,11 @@ class EnhancementRoutes:
             return
         missing_key = cover_provider_key_missing(settings)
         frame_fallback = frame_cover_fallback_available(settings)
+        route_conflict = cover_route_conflict_message(settings)
+        # A conflicting route is refused unless the request becomes frame-only, which never contacts a provider.
+        if route_conflict and not frame_fallback:
+            self._json({"error": route_conflict}, status=400)
+            return
         if missing_key and not frame_fallback:
             self._json({"error": cover_key_missing_message(settings)}, status=400)
             return

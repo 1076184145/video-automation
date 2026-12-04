@@ -30,6 +30,7 @@ const HEALTH_CHECK_CONFIG = {
   h264_nvenc: { env: "RENDER_VIDEO_ENCODER", editable: true },
   demucs: { env: "DEMUCS_PATH", editable: true },
   cover_api_key: { env: "COVER_API_KEY", editable: true },
+  cover_endpoint: { env: "COVER_BASE_URL", editable: true },
   llm_model: { env: "LLM_MODEL", editable: true },
   llm_openai_api_key: { env: "OPENAI_API_KEY", editable: true },
   llm_google_api_key: { env: "GOOGLE_API_KEY", editable: true },
@@ -54,6 +55,7 @@ const HEALTH_CHECK_LABEL_KEYS = {
   h264_nvenc: "health.check.h264_nvenc",
   pillow: "health.check.pillow",
   cover_api_key: "health.check.cover_api_key",
+  cover_endpoint: "health.check.cover_endpoint",
   llm_model: "health.check.llm_model",
   llm_openai_api_key: "health.check.llm_api_key",
   llm_google_api_key: "health.check.llm_google_api_key",
@@ -243,7 +245,8 @@ export function renderHealthPayloadForTest(payload = {}) {
   const checks = Array.isArray(payload.checks) ? payload.checks : [];
   const requiredChecks = checks.filter((check) => !isOptionalCheck(check));
   const requiredMissing = requiredChecks.filter((check) => !check.exists);
-  const optionalMissing = checks.filter((check) => isOptionalCheck(check) && !check.exists);
+  // A conflicting cover address is a misconfiguration, reported under warnings, not a missing optional component.
+  const optionalMissing = checks.filter((check) => isOptionalCheck(check) && !check.exists && check.status !== "conflict");
   const warnings = Array.isArray(payload.warnings) ? payload.warnings : [];
   const canStart = requiredMissing.length === 0;
   const ready = canStart && warnings.length === 0;
@@ -592,6 +595,9 @@ function parseEventPayload(event) {
 function healthStatusBadge(check) {
   if (check.exists) {
     return `<span class="badge accent">${t("common.ok")}</span>`;
+  }
+  if (check.status === "conflict") {
+    return `<span class="badge failed">${t("health.conflict")}</span>`;
   }
   if (check.optional || check.status === "optional_missing") {
     return `<span class="badge optional">${t("health.optional_missing")}</span>`;
