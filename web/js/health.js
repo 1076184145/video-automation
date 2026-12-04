@@ -30,6 +30,7 @@ const HEALTH_CHECK_CONFIG = {
   h264_nvenc: { env: "RENDER_VIDEO_ENCODER", editable: true },
   demucs: { env: "DEMUCS_PATH", editable: true },
   cover_api_key: { env: "COVER_API_KEY", editable: true },
+  cover_endpoint: { env: "COVER_BASE_URL", editable: true },
   llm_model: { env: "LLM_MODEL", editable: true },
   llm_openai_api_key: { env: "OPENAI_API_KEY", editable: true },
   llm_google_api_key: { env: "GOOGLE_API_KEY", editable: true },
@@ -54,6 +55,7 @@ const HEALTH_CHECK_LABEL_KEYS = {
   h264_nvenc: "health.check.h264_nvenc",
   pillow: "health.check.pillow",
   cover_api_key: "health.check.cover_api_key",
+  cover_endpoint: "health.check.cover_endpoint",
   llm_model: "health.check.llm_model",
   llm_openai_api_key: "health.check.llm_api_key",
   llm_google_api_key: "health.check.llm_google_api_key",
@@ -243,7 +245,8 @@ export function renderHealthPayloadForTest(payload = {}) {
   const checks = Array.isArray(payload.checks) ? payload.checks : [];
   const requiredChecks = checks.filter((check) => !isOptionalCheck(check));
   const requiredMissing = requiredChecks.filter((check) => !check.exists);
-  const optionalMissing = checks.filter((check) => isOptionalCheck(check) && !check.exists);
+  // A conflicting cover address is a misconfiguration, reported under warnings, not a missing optional component.
+  const optionalMissing = checks.filter((check) => isOptionalCheck(check) && !check.exists && check.status !== "conflict");
   const warnings = Array.isArray(payload.warnings) ? payload.warnings : [];
   const canStart = requiredMissing.length === 0;
   const ready = canStart && warnings.length === 0;
@@ -320,7 +323,7 @@ function renderOverviewAction(payload, canStart) {
   const missingCover = checks.some((check) => !check.exists && COVER_LOCAL_CHECKS.has(check.name));
   if (missingCover && String(payload.settings?.covers?.provider || "") === "local") {
     actions.push(copyCommandButton(LOCAL_COVER_INSTALL_COMMAND));
-    const coverKeyReady = Boolean(payload.settings?.covers?.cover_api_key_configured || payload.settings?.covers?.openai_api_key_configured);
+    const coverKeyReady = apiCoverKeyReady(payload.settings?.covers);
     actions.push(coverKeyReady
       ? `<button class="button" id="overview-switch-cover-api" type="button">${t("health.switch_to_api_cover")}</button>`
       : `<a class="button" href="#/settings">${t("health.configure_api_cover")}</a>`);
@@ -329,6 +332,13 @@ function renderOverviewAction(payload, canStart) {
     actions.push(`<a class="button primary" href="#/settings">${t("health.fix_in_settings")}</a>`);
   }
   return `<div class="health-overview-actions">${actions.join("")}</div>`;
+}
+
+// The switch sets COVER_PROVIDER=openai; with an openrouter.ai COVER_BASE_URL that route needs COVER_API_KEY, not OPENAI_API_KEY.
+function apiCoverKeyReady(covers = {}) {
+  if (covers.cover_api_key_configured === true) return true;
+  const openrouterBase = String(covers.base_url || "").toLowerCase().includes("openrouter.ai");
+  return !openrouterBase && covers.openai_api_key_configured === true;
 }
 
 function copyCommandButton(command) {
@@ -522,7 +532,7 @@ function renderRecoveryPanel(payload) {
   let coverHtml = "";
   if (missingCover.length && coverProvider === "local") {
     const missingCoverNames = missingCover.map((check) => healthCheckLabel(check.name)).join(", ");
-    const coverKeyReady = Boolean(payload.settings?.covers?.cover_api_key_configured || payload.settings?.covers?.openai_api_key_configured);
+    const coverKeyReady = apiCoverKeyReady(payload.settings?.covers);
     const coverAction = coverKeyReady
       ? `<button class="button" id="switch-cover-api" type="button">${t("health.switch_to_api_cover")}</button>`
       : `<a class="button" href="#/settings">${t("health.configure_api_cover")}</a>`;
@@ -585,6 +595,9 @@ function parseEventPayload(event) {
 function healthStatusBadge(check) {
   if (check.exists) {
     return `<span class="badge accent">${t("common.ok")}</span>`;
+  }
+  if (check.status === "conflict") {
+    return `<span class="badge failed">${t("health.conflict")}</span>`;
   }
   if (check.optional || check.status === "optional_missing") {
     return `<span class="badge optional">${t("health.optional_missing")}</span>`;

@@ -307,11 +307,27 @@ class Settings:
     highlight_graph_concurrency: int = 2
     highlight_review_max_candidates: int = 36
 
+    def cover_routes_to_openrouter(self) -> bool:
+        """Whether cover image requests use the OpenRouter route, exactly as covers._generate_images dispatches them.
+
+        Local and Google providers never use COVER_BASE_URL; every other provider takes the OpenRouter route (its
+        request format and the COVER_API_KEY-only rule) when it is selected by name or when COVER_BASE_URL points at
+        openrouter.ai. The request still goes to COVER_BASE_URL; covers.cover_route_conflict_message rejects
+        COVER_PROVIDER=openrouter on the OpenAI host before any request is made.
+        """
+        provider = self.cover_provider.strip().lower()
+        if provider in {"local", "google"}:
+            return False
+        return provider == "openrouter" or "openrouter.ai" in self.cover_base_url.strip().lower()
+
     def cover_api_key_for_provider(self) -> str:
         if self.cover_api_key.strip():
             return self.cover_api_key.strip()
         if self.cover_provider.strip().lower() == "google":
             return self.google_api_key.strip()
+        if self.cover_routes_to_openrouter():
+            # OpenRouter takes only COVER_API_KEY (or its COVER_API_KEY_REF keyring entry); OPENAI_API_KEY is never sent there.
+            return ""
         return self.openai_api_key.strip()
 
     @classmethod

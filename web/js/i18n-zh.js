@@ -431,8 +431,9 @@ Object.assign(zh, {
   "cover.image": "图片",
   "cover.key_missing": "未配置封面生成所需的 API Key。请先在 .env 中填写后重启服务。",
   "cover.key_missing_openai": "未配置 OPENAI_API_KEY 或 COVER_API_KEY。请先在 .env 中填写后重启服务。",
-  "cover.key_missing_openrouter": "未配置 COVER_API_KEY。使用 OpenRouter 生成封面时需要填写自己的 OpenRouter Key。",
+  "cover.key_missing_openrouter": "未配置 COVER_API_KEY。使用 OpenRouter 生成封面时需要把自己的 OpenRouter Key 填为「封面 API Key」；OPENAI_API_KEY 不会发送给 OpenRouter。",
   "cover.key_missing_google": "未配置 GOOGLE_API_KEY 或 COVER_API_KEY。使用 Google 生成封面时需要填写自己的 Google Key。",
+  "cover.route_conflict": "已选择 OpenRouter，但 COVER_BASE_URL 仍是 OpenAI 地址，封面请求会发往 OpenAI。请在「设置」中把 COVER_BASE_URL 改为 https://openrouter.ai/api/v1（或你的 OpenRouter 兼容端点），或改选其他封面服务商。",
   "cover.key_missing_options": "也可以在「设置」中填写对应的 Key；如果本机已配置本地封面模型，可以在「设置」里把封面服务商改为 local。",
   "cover.usage_note": "生成封面会调用所选服务商的图片接口；使用 OpenRouter 时，还会发送从多个高分语义时刻中选出的一张清晰本地参考帧。",
   "cover.confirm_generate": "确认开始生成 AI 封面候选图？这会发送封面提示；使用 OpenRouter 时还会发送一张选定的参考帧。",
@@ -477,6 +478,7 @@ Object.assign(zh, {
   "ai.error.model_missing": "尚未选择 AI 模型。请先在设置中配置当前功能所需的模型。",
   "ai.error.llm_model_missing": "尚未选择语义 AI 模型。请先在设置中配置 LLM_MODEL。",
   "ai.error.model_unavailable": "所选模型不支持当前服务商或接口，请改用兼容模型。",
+  "ai.error.endpoint_conflict": "封面服务商与地址不匹配：已选择 OpenRouter，但 COVER_BASE_URL 是 OpenAI 地址。请把 COVER_BASE_URL 改为 https://openrouter.ai/api/v1（或你的 OpenRouter 兼容端点），或改选其他封面服务商。",
   "ai.error.provider_unsupported": "当前功能不支持所选 AI 服务商。",
   "ai.error.quota_exhausted": "服务商账号没有可用额度。请补充余额、恢复计费或切换到有额度的项目。",
   "ai.error.rate_limited": "服务商正在限流。请稍等片刻后重试。",
@@ -906,6 +908,8 @@ Object.assign(zh, {
   "settings.key.allowed_origins": "允许访问的来源",
   "settings.key.whisper.model": "转写模型",
   "settings.key.covers.model": "封面生成模型",
+  "settings.key.covers.openrouter_route": "使用 OpenRouter 路由（仅用封面 API Key）",
+  "settings.key.covers.request_url": "封面请求发送到",
   "settings.key.api.batch_limit": "批量任务上限",
   "settings.key.api.recording_upload_max_bytes": "浏览器上传大小上限（字节）",
   "settings.option.WHISPER_LANGUAGE.auto": "自动检测",
@@ -995,7 +999,12 @@ Object.assign(zh, {
   "settings.recommendation.reason.provider_specific": "接口地址和模型名必须与所选第三方服务商保持一致。",
   "settings.recommendation.reason.content_specific": "提示词和热词应按视频内容填写；已有有效配置时建议保留。",
   "settings.recommendation.reason.dictionary": "词语替换表应积累实际误识别词；已有自定义词典时建议保留。",
-  "settings.recommendation.reason.byok_provider": "使用与你自行配置的 Key 和接口协议相匹配的服务商。"
+  "settings.recommendation.reason.byok_provider": "使用与你自行配置的 Key 和接口协议相匹配的服务商。",
+  "settings.recommendation.reason.openrouter_route": "由 COVER_PROVIDER 和 COVER_BASE_URL 决定。此路由只使用封面 API Key，不会使用 OPENAI_API_KEY；实际请求地址见「封面请求发送到」。",
+  "settings.recommendation.reason.request_url": "按实际发送请求的方式，由 COVER_PROVIDER 和 COVER_BASE_URL 生成（Google 使用 GOOGLE_BASE_URL）。在本机生成封面时为空。",
+  "settings.recommendation.reason.openrouter_base_url": "已选择 OpenRouter，使用 OpenAI 地址会把 OpenRouter 请求发往 OpenAI。请使用 OpenRouter 的地址或你的 OpenRouter 兼容端点。",
+  "settings.cover_destination": "按已保存的设置，封面请求发送到 {url}。",
+  "settings.cover_destination_conflict": "按已保存的设置，封面请求会发送到 {url}，但已选择 OpenRouter 而这是 OpenAI 地址，AI 封面请求会被拒绝。请把 COVER_BASE_URL 改为 https://openrouter.ai/api/v1（或你的 OpenRouter 兼容端点），或改选其他封面服务商。"
 });
 
 Object.assign(zh, {
@@ -1009,6 +1018,7 @@ Object.assign(zh, {
   "health.warning.remote_api_blocked": "非本机 API 绑定已被安全策略阻止。",
   "health.warning.plaintext_api_keys": "检测到仍保存在 .env 中的 AI 密钥，请在设置页迁移到系统凭据库。",
   "health.warning.low_disk_space": "可用磁盘空间低于处理任务所需的保留阈值。",
+  "health.warning.cover_route_conflict": "COVER_PROVIDER 为 OpenRouter，但 COVER_BASE_URL 是 OpenAI 地址，AI 封面请求会被拒绝。请在「设置」中把 COVER_BASE_URL 改为 https://openrouter.ai/api/v1（或你的 OpenRouter 兼容端点），或改选其他封面服务商。",
   "health.storage_title": "磁盘空间",
   "health.storage_note": "可用 {free} / 总计 {total}；任务处理至少保留 {reserve}。",
   "settings.secret_migration_title": "迁移明文 AI 密钥",
@@ -1046,6 +1056,8 @@ Object.assign(zh, {
   "health.check.h264_nvenc": "NVIDIA 硬件编码",
   "health.check.pillow": "Pillow 图片处理",
   "health.check.cover_api_key": "封面生成 API Key",
+  "health.check.cover_endpoint": "封面请求地址",
+  "health.conflict": "冲突",
   "health.check.llm_model": "LLM 模型",
   "health.check.llm_api_key": "LLM API Key",
   "health.check.llm_google_api_key": "Google Gemini API Key",

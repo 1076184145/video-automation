@@ -62,6 +62,57 @@ def cover_provider_key_missing(settings: Settings) -> bool:
     )
 
 
+def cover_key_missing_message(settings: Settings) -> str:
+    if settings.cover_routes_to_openrouter():
+        return "COVER_API_KEY is not configured; OpenRouter covers need COVER_API_KEY or COVER_API_KEY_REF and do not use OPENAI_API_KEY"
+    return "COVER_API_KEY, OPENAI_API_KEY, or GOOGLE_API_KEY is not configured"
+
+
+OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+
+
+def cover_request_url(settings: Settings) -> str:
+    """The URL cover image requests are posted to, built by the same helpers the transport uses.
+
+    Empty for local covers, unsupported providers, and URLs the transport would refuse.
+    """
+    provider = settings.cover_provider.strip().lower()
+    try:
+        if provider == "google":
+            return _google_model_url(settings.google_base_url, settings.cover_model)
+        if provider in {"openai", "openai-compatible", "openrouter"}:
+            if _uses_openrouter_images(settings):
+                return _openrouter_images_url(settings)
+            return _openai_images_url(settings)
+    except ValueError:
+        return ""
+    return ""
+
+
+def cover_route_conflict_message(settings: Settings) -> str:
+    """Why the selected cover route must not be used, or "" when it can be.
+
+    COVER_PROVIDER=openrouter with COVER_BASE_URL on the OpenAI host (the default) would post the cover key to
+    api.openai.com. The host is compared without the DNS root dot, so "api.openai.com." matches too. Any other
+    host, such as an OpenRouter-compatible gateway, is used as configured.
+    """
+    if settings.cover_provider.strip().lower() != "openrouter":
+        return ""
+    base_url = settings.cover_base_url.strip() or OPENAI_DEFAULT_BASE_URL
+    try:
+        host = (urlparse(base_url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return ""
+    if host != "api.openai.com":
+        return ""
+    return (
+        f"COVER_PROVIDER is openrouter but COVER_BASE_URL is the OpenAI address ({base_url}), so cover requests "
+        f"would go to OpenAI instead of OpenRouter. Set COVER_BASE_URL to {OPENROUTER_BASE_URL} (or your "
+        "OpenRouter-compatible endpoint), or choose a different COVER_PROVIDER."
+    )
+
+
 def frame_cover_fallback_available(settings: Settings) -> bool:
     """Whether a cover request without a provider key can be queued as local frame covers.
 
@@ -160,6 +211,10 @@ def _generate_provider_cover_candidates(
             "provider_unsupported",
             f"Unsupported COVER_PROVIDER: {settings.cover_provider}",
         )
+    # Checked before anything else touches the provider: no request may leave with a conflicting route.
+    route_conflict = cover_route_conflict_message(settings)
+    if route_conflict:
+        raise provider_configuration_error(provider_name, "image generation", "endpoint_conflict", route_conflict)
     if provider != "local" and not settings.cover_api_key_for_provider():
         raise provider_configuration_error(
             provider_name,
@@ -466,7 +521,7 @@ def _openai_generate_images(
         "background": "opaque",
     }
     request = urllib.request.Request(
-        _join_url(settings.cover_base_url, "images/generations"),
+        _openai_images_url(settings),
         data=json.dumps(body).encode("utf-8"),
         headers=_cover_headers(settings),
         method="POST",
@@ -513,7 +568,7 @@ def _openrouter_generate_images(
             "image_url": {"url": _image_data_url(reference_path)},
         }]
     request = urllib.request.Request(
-        _join_url(settings.cover_base_url, "images"),
+        _openrouter_images_url(settings),
         data=json.dumps(body).encode("utf-8"),
         headers=_cover_headers(settings),
         method="POST",
@@ -636,6 +691,14 @@ def _cover_headers(settings: Settings) -> dict[str, str]:
     if settings.cover_app_title.strip():
         headers["X-Title"] = settings.cover_app_title.strip()
     return headers
+
+
+def _openai_images_url(settings: Settings) -> str:
+    return _join_url(settings.cover_base_url, "images/generations")
+
+
+def _openrouter_images_url(settings: Settings) -> str:
+    return _join_url(settings.cover_base_url, "images")
 
 
 def _uses_openrouter_images(settings: Settings) -> bool:

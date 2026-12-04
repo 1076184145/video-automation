@@ -80,3 +80,6 @@ temp.txt
 
 tools/bin/*
 !tools/bin/README.md
+
+# The test suite is kept locally and is not published with the repository.
+tests/

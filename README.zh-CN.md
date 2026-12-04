@@ -115,7 +115,7 @@ WSL 必须单独创建 Linux 虚拟环境，不能直接复用 Windows 的虚拟
 
 可选功能：
 
-- AI 封面、字幕翻译、标题简介和语义高光建议。封面 API Key 和本地封面模型均未配置时，已启用回退且安装 Pillow 就可以用「生成视频帧封面」在本机制作封面。文案也支持回退到本地规则。
+- AI 封面、字幕翻译、标题简介和语义高光建议。封面 API Key 和本地封面模型均未配置时，已启用回退且安装 Pillow 就可以用「生成视频帧封面」在本机制作封面。OpenRouter 封面（由服务商或 `COVER_BASE_URL` 选中）只使用 `COVER_API_KEY` 或「设置」中的「封面 API Key」，不会发送 `OPENAI_API_KEY`；如果之前把 OpenRouter Key 填在 `OPENAI_API_KEY`，按 [`.env.example`](.env.example) 的说明迁移。`COVER_PROVIDER=openrouter` 时需把 `COVER_BASE_URL` 设为 `https://openrouter.ai/api/v1` 或你的兼容端点；保留默认 OpenAI 地址会在发送任何请求前被拒绝。文案也支持回退到本地规则。
 - NVIDIA CUDA/NVENC 加速，并通过内核文件锁在多进程间互斥使用 GPU
 - 可选开启的平台多画幅变体与分段并行渲染（`PLATFORM_VARIANTS_ENABLED`、`RENDER_SEGMENT_PARALLEL_ENABLED`）
 - Faster-Whisper 本地转写（默认 `medium` 主模型、`small` 回退模型）；已有 FunASR 配置仍兼容
@@ -215,8 +215,8 @@ Python AI 运行库缺失时，**健康检查**会提供可复制的安装命令
 # 只回收已完成任务的音频缓存和临时文件
 .\venv\Scripts\python.exe .\run_worker.py --cleanup-days 30 --cleanup-mode intermediates
 
-# 运行 Python 测试
-.\venv\Scripts\python.exe -m unittest discover -s tests
+# 运行仓库冒烟检查（模块导入、命令行帮助、本地 API）
+.\venv\Scripts\python.exe .\tools\ci_smoke.py
 ```
 
 本地 Web 服务默认只监听 `127.0.0.1:8765`。非回环地址默认会被拒绝，只有显式

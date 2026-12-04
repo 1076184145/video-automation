@@ -406,7 +406,8 @@ function renderEditableField(field, settings, checks) {
     ? t("settings.key.whisper_fallback_model")
     : settingEnvLabel(field.env);
   const label = `<span class="settings-edit-label"><span>${escapeHtml(fieldLabel)}</span><small>${escapeHtml(field.env)}</small></span>`;
-  const recommendationHtml = renderRecommendation(recommendation);
+  const recommendationHtml = renderRecommendation(recommendation)
+    + (field.env === "COVER_BASE_URL" ? renderCoverDestination(settings, checks) : "");
   if (field.type === "checkbox") {
     return `<label class="settings-edit-field checkbox-field">
       ${label}
@@ -617,6 +618,16 @@ export function renderSettingsSnapshot(settings, checks) {
       ${groups.map(([name, key]) => renderGroup(key, settings[name] || {}, checks)).join("")}
     </div>
   </details>`;
+}
+
+// COVER_BASE_URL alone does not say where covers go (the provider picks the route, Google ignores it), so show
+// the address /health built from the saved settings with the transport's own URL helpers.
+export function renderCoverDestination(settings = {}, checks = []) {
+  const url = String(settings?.covers?.request_url || "");
+  const conflict = (Array.isArray(checks) ? checks : []).some((check) => check?.name === "cover_endpoint" && check.status === "conflict");
+  if (!url) return "";
+  const text = t(conflict ? "settings.cover_destination_conflict" : "settings.cover_destination").replace("{url}", url);
+  return `<small class="settings-recommendation${conflict ? " is-different" : ""}" data-cover-destination>${escapeHtml(text)}</small>`;
 }
 
 function renderRecommendation(recommendation) {

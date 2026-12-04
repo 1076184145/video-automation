@@ -114,7 +114,7 @@ Included in the local workflow:
 
 Optional features:
 
-- AI covers, translation, titles, descriptions, and semantic highlights. If both the cover API key and local cover model are absent, **Generate frame covers** uses the existing fallback on your machine when it is enabled and Pillow is installed. Metadata can also fall back to local rules.
+- AI covers, translation, titles, descriptions, and semantic highlights. If both the cover API key and local cover model are absent, **Generate frame covers** uses the existing fallback on your machine when it is enabled and Pillow is installed. OpenRouter covers (selected by provider or by `COVER_BASE_URL`) use only `COVER_API_KEY` or the **Cover API key** in Settings and never send `OPENAI_API_KEY`; [`.env.example`](.env.example) explains how to move an OpenRouter key out of `OPENAI_API_KEY`. With `COVER_PROVIDER=openrouter`, set `COVER_BASE_URL` to `https://openrouter.ai/api/v1` or your compatible endpoint; the default OpenAI address is refused before any request. Metadata can also fall back to local rules.
 - NVIDIA CUDA/NVENC acceleration, serialized across processes by a kernel file lock
 - Opt-in per-platform aspect variants and segment-parallel final rendering (`PLATFORM_VARIANTS_ENABLED`, `RENDER_SEGMENT_PARALLEL_ENABLED`)
 - Faster-Whisper local transcription (`medium` primary, `small` fallback by default); legacy FunASR configurations remain supported
@@ -216,8 +216,8 @@ Open `processing/jobs/`. Do not commit this folder, `.env`, logs, private videos
 # Reclaim only audio caches and temporary files from completed jobs
 .\venv\Scripts\python.exe .\run_worker.py --cleanup-days 30 --cleanup-mode intermediates
 
-# Run Python tests
-.\venv\Scripts\python.exe -m unittest discover -s tests
+# Run the repository smoke checks (module imports, CLI help, local API)
+.\venv\Scripts\python.exe .\tools\ci_smoke.py
 ```
 
 The local Web server binds to `127.0.0.1:8765` by default. Non-loopback bindings

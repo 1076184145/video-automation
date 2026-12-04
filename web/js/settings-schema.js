@@ -258,7 +258,8 @@ export function settingRecommendation({
     value: displayValue,
     reason,
   });
-  if (!matches) {
+  // A confirmed conflict must be fixed, so the generic "you may keep the current value" note would contradict it.
+  if (!matches && !rule.conflict) {
     text += ` ${t("settings.recommendation.differs")}`;
   }
   return { recommended, reason, text, matches };
@@ -334,11 +335,31 @@ function dynamicRecommendation(id, currentValue, capabilities) {
           reasonKey: "settings.recommendation.reason.byok_missing",
         };
   }
+  if (id === "covers.base_url" && capabilities.cover_endpoint === false) {
+    // /health marks COVER_PROVIDER=openrouter on the OpenAI host as a conflict; OpenRouter's address resolves it.
+    return {
+      recommended: "https://openrouter.ai/api/v1",
+      reasonKey: "settings.recommendation.reason.openrouter_base_url",
+      conflict: true,
+    };
+  }
   if (id === "covers.base_url" || id === "covers.model") {
     return {
       recommended: currentValue || null,
       reasonKey: "settings.recommendation.reason.provider_specific",
       valueKey: currentValue ? "" : "settings.recommendation.value.provider_specific",
+    };
+  }
+  if (id === "covers.request_url") {
+    return {
+      recommended: null,
+      reasonKey: "settings.recommendation.reason.request_url",
+    };
+  }
+  if (id === "covers.openrouter_route") {
+    return {
+      recommended: null,
+      reasonKey: "settings.recommendation.reason.openrouter_route",
     };
   }
   if (id === "covers.cover_api_key_configured" || id === "covers.openai_api_key_configured" || id === "covers.google_api_key_configured") {
