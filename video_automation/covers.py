@@ -94,13 +94,14 @@ def cover_route_conflict_message(settings: Settings) -> str:
     """Why the selected cover route must not be used, or "" when it can be.
 
     COVER_PROVIDER=openrouter with COVER_BASE_URL on the OpenAI host (the default) would post the cover key to
-    api.openai.com. Any other host, such as an OpenRouter-compatible gateway, is used as configured.
+    api.openai.com. The host is compared without the DNS root dot, so "api.openai.com." matches too. Any other
+    host, such as an OpenRouter-compatible gateway, is used as configured.
     """
     if settings.cover_provider.strip().lower() != "openrouter":
         return ""
     base_url = settings.cover_base_url.strip() or OPENAI_DEFAULT_BASE_URL
     try:
-        host = (urlparse(base_url).hostname or "").lower()
+        host = (urlparse(base_url).hostname or "").lower().rstrip(".")
     except ValueError:
         return ""
     if host != "api.openai.com":

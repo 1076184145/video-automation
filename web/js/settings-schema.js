@@ -258,7 +258,8 @@ export function settingRecommendation({
     value: displayValue,
     reason,
   });
-  if (!matches) {
+  // A confirmed conflict must be fixed, so the generic "you may keep the current value" note would contradict it.
+  if (!matches && !rule.conflict) {
     text += ` ${t("settings.recommendation.differs")}`;
   }
   return { recommended, reason, text, matches };
@@ -339,6 +340,7 @@ function dynamicRecommendation(id, currentValue, capabilities) {
     return {
       recommended: "https://openrouter.ai/api/v1",
       reasonKey: "settings.recommendation.reason.openrouter_base_url",
+      conflict: true,
     };
   }
   if (id === "covers.base_url" || id === "covers.model") {
