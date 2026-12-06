@@ -423,6 +423,9 @@ class JobRoutes:
             existing = queue_repository.get_by_job(job.job_dir.name)
             queued_payload = dict((existing or {}).get("payload") or {})
             queued_payload.update(payload)
+            # A completed enhancement may still own the previous queue payload.
+            queued_payload.pop("_command", None)
+            queued_payload.pop("_command_payload", None)
             queued_payload["path"] = str(job.source_path)
             queued_payload["_runtime_settings_snapshot"] = snapshot_runtime_settings(settings)
             # job.json says "queued" before the worker can claim the item (as job creation does), and the
