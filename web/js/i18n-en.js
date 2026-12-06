@@ -1092,4 +1092,55 @@ Object.assign(en, {
   "settings.recommendation.reason.local_ai": "The selected provider runs on this machine and does not require an API key."
 });
 
+Object.assign(en, {
+  "cut_evidence.title": "Cut evidence",
+  "cut_evidence.empty": "There are no cut joins to review.",
+  "cut_evidence.join": "Join",
+  "cut_evidence.side.left": "Left source time",
+  "cut_evidence.side.right": "Right source time",
+  "cut_evidence.words.none": "No nearby timed words.",
+  "cut_evidence.word.straddles": "Straddles this edge",
+  "cut_evidence.silence.unknown": "Silence detection is unavailable.",
+  "cut_evidence.silence.outside": "No detected silence at this edge.",
+  "cut_evidence.silence.inside": "Inside a detected silent interval",
+  "cut_evidence.wave.peak": "Local waveform peak",
+  "cut_evidence.words.unavailable": "Word-level timing is unavailable."
+});
+
+Object.assign(en, {
+  "cut_audition.left": "Play left source audio",
+  "cut_audition.right": "Play right source audio",
+  "cut_audition.unavailable": "Source audio unavailable for this interval",
+  "cut_audition.stop": "Stop audition",
+  "cut_audition.error": "Could not play source audio",
+  "cut_audition.pending": "Loading source audio…",
+  "cut_audition.playingLeft": "Playing left source audio",
+  "cut_audition.playingRight": "Playing right source audio",
+  "cut_audition.stopped": "Audition stopped",
+  "cut_audition.done": "Audition finished",
+  "cut_audition.mismatch": "Source audio duration does not match the job file"
+});
+
+Object.assign(en, {
+  "preview_map.cut_shortcut_unavailable": "Render the current cuts to use editing shortcuts at the preview playhead.",
+  "preview_map.output": "Edited",
+  "preview_map.source": "Source",
+  "preview_map.occurrence": "Clip {index}",
+  "preview_map.source_seconds": "Source time (seconds)",
+  "preview_map.find": "Find in edited video",
+  "preview_map.unavailable": "Render the preview again to enable source and edited time mapping.",
+  "preview_map.no_occurrence": "This source position is absent from the edited video.",
+  "preview_map.stale_cuts": "The cuts shown here differ from the rendered video. Render the current cuts to link these boundaries."
+});
+
+Object.assign(en, {
+  "job.cuts_version_conflict": "The cuts changed after you opened this draft. This window’s draft is still here.",
+  "job.cuts_version_required": "This draft has no saved base version. Load the latest cuts before saving.",
+  "job.cuts_version_reload": "Load latest cuts",
+  "job.cuts_version_discard_confirm": "Discard the draft in this window and load the latest saved cuts?",
+  "job.cuts_version_reload_before_restore": "Load the latest cuts before restoring a revision.",
+  "job.cuts_version_changed_during_save": "The submitted cuts were saved. This window still contains edits made during the save.",
+  "job.cuts_version_preview_failed": "Cuts saved. Preview rendering could not be started."
+});
+
 export default en;

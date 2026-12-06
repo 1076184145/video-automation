@@ -6,6 +6,7 @@ from typing import Any
 
 from . import native_cuts
 from .config import Settings
+from .cuts_version import CutsVersionConflict, cut_write_if_current, read_cuts_snapshot, stamp_cuts_revision
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 
 logger = logging.getLogger(__name__)
@@ -98,6 +99,7 @@ def build_filter_complex_with_crossfade(
 
 def write_cuts_payload(job_dir: Path, payload: dict[str, Any]) -> None:
     """Persist the canonical cuts artifacts as one logical operation."""
+    stamp_cuts_revision(payload)
     markdown = _render_markdown(payload)
     write_json_atomic(job_dir / "cuts.json", payload)
     write_text_atomic(job_dir / "cuts.md", markdown)
@@ -111,12 +113,9 @@ def generate_cuts(
     min_clip_seconds: float = 2.0,
     merge_gap_seconds: float = 1.5,
 ) -> dict[str, Any]:
-    cuts_json = job_dir / "cuts.json"
-    cuts_md = job_dir / "cuts.md"
-    if cuts_json.exists() and cuts_md.exists() and not force:
-        cached = read_json_file(cuts_json)
-        if cached is not None:
-            return cached
+    snapshot = read_cuts_snapshot(job_dir)
+    if snapshot.cuts is not None and (job_dir / "cuts.md").exists() and not force:
+        return snapshot.cuts
 
     silence_payload = _read_json(job_dir / "silence.json")
     freeze_payload = _read_json(job_dir / "freeze.json")
@@ -196,7 +195,14 @@ def generate_cuts(
             "Scene changes now contribute to content_score, but they do not remove media by themselves.",
         ],
     }
-    write_cuts_payload(job_dir, payload)
+    try:
+        with cut_write_if_current(job_dir, snapshot.version):
+            write_cuts_payload(job_dir, payload)
+    except CutsVersionConflict:
+        current = read_cuts_snapshot(job_dir).cuts
+        if current is None:
+            raise
+        return current
     return payload
 
 

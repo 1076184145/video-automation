@@ -1095,4 +1095,55 @@ Object.assign(zh, {
   "settings.recommendation.reason.local_ai": "所选服务商在本机运行，不需要 API Key。"
 });
 
+Object.assign(zh, {
+  "cut_evidence.title": "剪口证据",
+  "cut_evidence.empty": "没有可审核的剪口。",
+  "cut_evidence.join": "剪口",
+  "cut_evidence.side.left": "原片保留段结束",
+  "cut_evidence.side.right": "原片下一保留段开始",
+  "cut_evidence.words.none": "附近没有带词级时间的词。",
+  "cut_evidence.word.straddles": "跨越剪口",
+  "cut_evidence.silence.unknown": "缺少停顿检测结果。",
+  "cut_evidence.silence.outside": "此剪口未检测到停顿。",
+  "cut_evidence.silence.inside": "剪口位于已检测停顿内",
+  "cut_evidence.wave.peak": "局部波形峰值",
+  "cut_evidence.words.unavailable": "缺少词级时间。"
+});
+
+Object.assign(zh, {
+  "cut_audition.left": "试听左侧原音",
+  "cut_audition.right": "试听右侧原音",
+  "cut_audition.unavailable": "当前没有可用于回听这段的原片音频。",
+  "cut_audition.stop": "停止回听",
+  "cut_audition.error": "无法试听原音",
+  "cut_audition.pending": "正在加载原音…",
+  "cut_audition.playingLeft": "正在试听左侧原音",
+  "cut_audition.playingRight": "正在试听右侧原音",
+  "cut_audition.stopped": "试听已停止",
+  "cut_audition.done": "试听结束",
+  "cut_audition.mismatch": "音频时长与原片差异过大，无法按原片时间回听。"
+});
+
+Object.assign(zh, {
+  "preview_map.cut_shortcut_unavailable": "重新生成当前剪辑的预览后，可用播放头设置剪点。",
+  "preview_map.output": "成片",
+  "preview_map.source": "原片",
+  "preview_map.occurrence": "第 {index} 段",
+  "preview_map.source_seconds": "原片时间（秒）",
+  "preview_map.find": "查找成片位置",
+  "preview_map.unavailable": "重新生成预览后，可查看原片和成片的对应位置。",
+  "preview_map.no_occurrence": "这个原片位置未出现在成片里。",
+  "preview_map.stale_cuts": "当前剪口与已渲染的预览不同。重新生成预览后可定位这些剪口。"
+});
+
+Object.assign(zh, {
+  "job.cuts_version_conflict": "剪辑已被其他窗口或自动任务更新，本窗口的草稿仍保留。",
+  "job.cuts_version_required": "这份草稿缺少剪辑版本。请先载入最新剪辑再编辑。",
+  "job.cuts_version_reload": "载入最新剪辑",
+  "job.cuts_version_discard_confirm": "放弃本窗口的草稿并载入已保存的最新剪辑？",
+  "job.cuts_version_reload_before_restore": "请先载入最新剪辑，再恢复历史版本。",
+  "job.cuts_version_changed_during_save": "已保存提交时的剪辑，本窗口仍保留保存期间的修改。",
+  "job.cuts_version_preview_failed": "剪辑已保存，预览重建未能启动。"
+});
+
 export default zh;

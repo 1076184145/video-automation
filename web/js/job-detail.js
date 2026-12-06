@@ -1,8 +1,9 @@
 import { API, isAbortError } from "./api.js";
-import { parseClipTime } from "./clip-time.js";
+import { formatClipTimeInput, parseClipTime } from "./clip-time.js";
 import { bindCoverActions } from "./cover-panel.js";
 import { bindClipEditor, clipFromRow, refreshClipRowNumbers, renderClipRow, setClipMessage } from "./clip-editor.js";
 import { confirmAction } from "./confirm-dialog.js";
+import { bindCutAudition } from "./cut-audition.js";
 import { bindDetailResizer, bindTimelineActions, seekPreview } from "./detail-layout.js";
 import { bindJobDetailTabs } from "./detail-tabs.js";
 import { bindEnhancementActions } from "./enhancement-panel.js";
@@ -12,9 +13,12 @@ import { errorHintHtml } from "./error-hints.js";
 import { t } from "./i18n.js";
 import { bindDownloadActions, bindJobActions, bindReviewActions } from "./job-actions.js";
 import { isIdleFinishedJobEvent, isJobEventForName, isTypingTarget, loadHealthSafe, loadJobFile, shouldApplyLiveJobEvent } from "./job-detail-data.js";
-import { renderJobDetailShell, updateJobDetailView } from "./job-detail-view.js";
+import { renderJobDetailShell, selectPreviewName, updateJobDetailView } from "./job-detail-view.js";
 import { deriveLiveProgress, updateLiveStatus } from "./job-status.js";
 import { restoreNativeVideoControls } from "./preview-player.js";
+import {
+  formatPreviewSeconds, mappingAtOutput, matchingCutRows, readPreviewTimeline, renderOccurrenceButtons, sourceOccurrences
+} from "./preview-time-map.js";
 import { clearReviewDraft, loadReviewDraft, transcriptDraftConfirmed } from "./review-drafts.js";
 import { bindRevisionHistory } from "./revision-history.js";
 import { renderTimeline } from "./timeline.js";
@@ -34,12 +38,15 @@ export async function renderJobDetail(match, { signal } = {}) {
   let resizeTimer = null;
   let reconciliationTimer = null;
   let timelineData = null;
-  let timelineCurrentTime = 0;
+  let timelineCurrentTime = null;
+  let previewSpans = [];
+  let cutRows = null;
+  let mappedMediaVersion = "";
   let timelineFrame = 0;
   let timelineView = null;
   let activeTranscriptKey = "";
-  let activeClipKey = "";
   let isEditingClips = false;
+  let cutsEditorVersion = null;
   let isEditingTranscript = false;
   let deferredFullRender = false;
   let disposed = false;
@@ -59,9 +66,20 @@ export async function renderJobDetail(match, { signal } = {}) {
   };
   window.addEventListener("resize", handleResize);
 
+  const disableCutLinks = () => {
+    app.querySelectorAll("#section-cut-evidence [data-preview-output-seek]").forEach(button => {
+      button.disabled = true;
+    });
+  };
+
+  const setClipEditing = (editing) => {
+    isEditingClips = editing;
+    if (editing) disableCutLinks();
+  };
+
   const markEditing = (event) => {
     if (event.target?.closest?.(".clip-editor, .clip-toolbar")) {
-      isEditingClips = true;
+      setClipEditing(true);
     }
     if (event.target?.closest?.(".transcript-editor")) {
       isEditingTranscript = true;
@@ -179,12 +197,18 @@ export async function renderJobDetail(match, { signal } = {}) {
       event.preventDefault();
       const duration = Number.isFinite(video.duration) ? video.duration : Number.MAX_SAFE_INTEGER;
       video.currentTime = Math.min(duration, (video.currentTime || 0) + 5);
-    } else if (event.key === "[" || event.key === "]") {
+    } else if (event.key === "[" || event.key === "]" || event.key?.toLowerCase?.() === "s") {
       event.preventDefault();
-      setActiveClipBoundary(event.key === "[" ? "start" : "end", video.currentTime || 0);
-    } else if (event.key?.toLowerCase?.() === "s") {
-      event.preventDefault();
-      splitActiveClip(video.currentTime || 0);
+      const position = video.readyState >= 1 && !video.error && mappingAtOutput(previewSpans, video.currentTime);
+      const rowIndex = position && !isEditingClips ? cutRows?.[position.index - 1] : undefined;
+      const row = Number.isInteger(rowIndex) ? app.querySelectorAll("[data-clip-row]")[rowIndex] : null;
+      if (!row) {
+        showToast(t("preview_map.cut_shortcut_unavailable"), "warning");
+      } else if (event.key === "[" || event.key === "]") {
+        setActiveClipBoundary(row, event.key === "[" ? "start" : "end", position.sourceTime);
+      } else {
+        splitActiveClip(row, position.sourceTime);
+      }
     }
   };
   document.addEventListener("keydown", handleKeydown);
@@ -203,7 +227,8 @@ export async function renderJobDetail(match, { signal } = {}) {
       currentTime: timelineCurrentTime,
       viewStart: timelineView.start,
       viewEnd: timelineView.end,
-      onViewChange: updateTimelineView
+      onViewChange: updateTimelineView,
+      onSeek: seekSourcePosition,
     });
     updateTimelineWindowLabel();
   }
@@ -240,14 +265,91 @@ export async function renderJobDetail(match, { signal } = {}) {
     label.textContent = `${formatTime(timelineView.start)} - ${formatTime(timelineView.end)} / ${formatTime(timelineView.duration)}`;
   }
 
-  function scheduleTimelineRedraw(video) {
-    timelineCurrentTime = Number(video?.currentTime || 0);
-    if (timelineFrame) return;
+  function updatePreviewClock() {
+    const video = app.querySelector("#section-preview video");
+    const clock = app.querySelector("[data-preview-location]");
+    if (!clock) return null;
+    clock.hidden = !video;
+    const outputTime = video?.readyState >= 1 && !video.error ? video.currentTime : null;
+    const position = mappingAtOutput(previewSpans, outputTime);
+    clock.querySelector("[data-preview-output-position]").textContent =
+      outputTime === null ? "—" : formatPreviewSeconds(outputTime);
+    clock.querySelector("[data-preview-source-position]").textContent =
+      position ? formatPreviewSeconds(position.sourceTime) : "—";
+    clock.querySelector("[data-preview-occurrence]").textContent =
+      position ? t("preview_map.occurrence").replace("{index}", position.index) : "";
+    return position;
+  }
+
+  function refreshPreviewLocator() {
+    const status = app.querySelector("[data-preview-map-status]");
+    const form = app.querySelector("[data-preview-source-form]");
+    const input = form.querySelector("[data-preview-source-input]");
+    const results = app.querySelector("[data-preview-source-results]");
+    form.hidden = !previewSpans.length;
+    status.hidden = Boolean(previewSpans.length);
+    status.textContent = previewSpans.length ? "" : t("preview_map.unavailable");
+    if (!previewSpans.length || input.value === "") {
+      results.replaceChildren();
+    } else {
+      seekSourcePosition(input.valueAsNumber, false);
+    }
+    scheduleTimelineRedraw();
+  }
+
+  function seekOutputPosition(seconds) {
+    const video = app.querySelector("#section-preview video");
+    if (!video || video.readyState < 1 || video.error || !Number.isFinite(seconds) || !previewSpans.length) return;
+    seekPreview(Math.min(seconds, video.duration));
+  }
+
+  function seekSourcePosition(seconds, seekSingle = true) {
+    if (!previewSpans.length || !Number.isFinite(seconds) || seconds < 0) return;
+    const input = app.querySelector("[data-preview-source-input]");
+    const results = app.querySelector("[data-preview-source-results]");
+    input.value = String(Math.round(seconds * 1000) / 1000);
+    const occurrences = sourceOccurrences(previewSpans, seconds);
+    if (!occurrences.length) {
+      results.textContent = t("preview_map.no_occurrence");
+      return;
+    }
+    results.innerHTML = renderOccurrenceButtons(occurrences);
+    if (seekSingle && occurrences.length === 1) seekOutputPosition(occurrences[0].seekTime);
+  }
+
+  function bindPreviewMapActions() {
+    const form = app.querySelector("[data-preview-source-form]");
+    const input = form.querySelector("[data-preview-source-input]");
+    const results = app.querySelector("[data-preview-source-results]");
+    const submit = (event) => {
+      event.preventDefault();
+      seekSourcePosition(input.valueAsNumber);
+    };
+    const clear = () => results.replaceChildren();
+    const click = (event) => {
+      const button = event.target.closest?.("[data-preview-output-seek]");
+      if (button && app.contains(button)) seekOutputPosition(Number(button.dataset.previewOutputSeek));
+    };
+    form.addEventListener("submit", submit);
+    input.addEventListener("input", clear);
+    app.addEventListener("click", click);
+    return () => {
+      form.removeEventListener("submit", submit);
+      input.removeEventListener("input", clear);
+      app.removeEventListener("click", click);
+    };
+  }
+
+  function scheduleTimelineRedraw() {
+    if (disposed || timelineFrame) return;
     timelineFrame = requestAnimationFrame(() => {
       timelineFrame = 0;
+      const position = updatePreviewClock();
+      timelineCurrentTime = position?.sourceTime ?? null;
       redrawTimeline();
       updateActiveTranscript(timelineCurrentTime, { allowScroll: !isEditingTranscript });
-      updateActiveClipRow(timelineCurrentTime);
+      const activeRow = position && !isEditingClips ? cutRows?.[position.index - 1] : undefined;
+      updateActiveClipRow(activeRow);
     });
   }
 
@@ -255,7 +357,7 @@ export async function renderJobDetail(match, { signal } = {}) {
     if (!video) return;
     if (video.dataset.timelineBound !== "1") {
       video.dataset.timelineBound = "1";
-      const sync = () => scheduleTimelineRedraw(video);
+      const sync = scheduleTimelineRedraw;
       const flushDeferred = () => {
         if (!deferredFullRender || hasUnsavedChanges()) return;
         deferredFullRender = false;
@@ -264,6 +366,8 @@ export async function renderJobDetail(match, { signal } = {}) {
       video.addEventListener("timeupdate", sync);
       video.addEventListener("seeked", sync);
       video.addEventListener("loadedmetadata", sync);
+      video.addEventListener("ended", sync);
+      video.addEventListener("error", sync);
       video.addEventListener("pause", flushDeferred);
       video.addEventListener("ended", flushDeferred);
     }
@@ -277,7 +381,7 @@ export async function renderJobDetail(match, { signal } = {}) {
       const input = row.querySelector(".transcript-input");
       const start = Number(input?.dataset.start || 0);
       const end = Number(input?.dataset.end || start);
-      const isActive = Number.isFinite(start) && Number.isFinite(end) && currentTime >= start && currentTime < Math.max(end, start + 0.25);
+      const isActive = Number.isFinite(currentTime) && Number.isFinite(start) && Number.isFinite(end) && currentTime >= start && currentTime < Math.max(end, start + 0.25);
       row.classList.toggle("active", isActive);
       if (isActive) active = { row, key: String(index) };
     });
@@ -291,31 +395,12 @@ export async function renderJobDetail(match, { signal } = {}) {
     activeTranscriptKey = active.key;
   }
 
-  function updateActiveClipRow(currentTime) {
-    const rows = Array.from(document.querySelectorAll("[data-clip-row]"));
-    let nextKey = "";
-    rows.forEach((row, index) => {
-      const start = parseClipTime(row.querySelector('[data-field="start"]')?.value);
-      const end = parseClipTime(row.querySelector('[data-field="end"]')?.value);
-      const isActive = Number.isFinite(start) && Number.isFinite(end) && currentTime >= start && currentTime < Math.max(end, start + 0.25);
-      row.classList.toggle("active-row", isActive);
-      if (isActive) nextKey = String(index);
-    });
-    activeClipKey = nextKey;
+  function updateActiveClipRow(activeRow) {
+    const rows = app.querySelectorAll("[data-clip-row]");
+    rows.forEach((row, index) => row.classList.toggle("active-row", index === activeRow));
   }
 
-  function activeClipRow() {
-    const rows = Array.from(document.querySelectorAll("[data-clip-row]"));
-    if (activeClipKey) return rows[Number(activeClipKey)] || null;
-    return rows.find((row) => row.classList.contains("active-row")) || rows[0] || null;
-  }
-
-  function setActiveClipBoundary(field, seconds) {
-    const row = activeClipRow();
-    if (!row) {
-      showToast(t("job.no_active_clip"), "warning");
-      return;
-    }
+  function setActiveClipBoundary(row, field, seconds) {
     const startInput = row.querySelector('[data-field="start"]');
     const endInput = row.querySelector('[data-field="end"]');
     const start = parseClipTime(startInput?.value);
@@ -337,16 +422,11 @@ export async function renderJobDetail(match, { signal } = {}) {
       endInput.value = formatClipTimeInput(value);
     }
     row.classList.add("active-row");
-    isEditingClips = true;
+    setClipEditing(true);
     setClipMessage(t(field === "start" ? "job.shortcut_start_set" : "job.shortcut_end_set"));
   }
 
-  function splitActiveClip(seconds) {
-    const row = activeClipRow();
-    if (!row) {
-      showToast(t("job.no_active_clip"), "warning");
-      return;
-    }
+  function splitActiveClip(row, seconds) {
     const startInput = row.querySelector('[data-field="start"]');
     const endInput = row.querySelector('[data-field="end"]');
     const start = parseClipTime(startInput?.value);
@@ -364,7 +444,7 @@ export async function renderJobDetail(match, { signal } = {}) {
     endInput.value = formatClipTimeInput(split);
     row.insertAdjacentHTML("afterend", renderClipRow(nextClip, 0));
     refreshClipRowNumbers(document);
-    isEditingClips = true;
+    setClipEditing(true);
     setClipMessage(t("job.shortcut_split_done"));
     showToast(t("job.shortcut_split_done"), "success");
   }
@@ -391,22 +471,35 @@ export async function renderJobDetail(match, { signal } = {}) {
       deriveLiveProgress(job);
       syncTranscriptSaveLock(job.status);
 
+      const previewName = selectPreviewName(files);
+      const previewFile = files.get(previewName);
+      const mediaVersion = previewFile ? `${previewName}:${previewFile.size_bytes}:${previewFile.modified_at_ns}` : "";
       if (!forceRender && !isFirstRender && shouldDeferFullRender(job)) {
         deferredFullRender = true;
+        if (previewSpans.length && mappedMediaVersion !== mediaVersion) {
+          previewSpans = [];
+          cutRows = null;
+          disableCutLinks();
+          refreshPreviewLocator();
+        }
         updateLiveStatus(job);
         return { job, payload: null };
       }
 
-      const nextKey = `${job.status}|${job.updated_at}|${Array.from(files.values()).map((file) => `${file.name}:${file.size_bytes || 0}:${file.modified_at || 0}`).sort().join("|")}`;
+      const nextKey = `${job.status}|${job.updated_at}|${Array.from(files.values()).map((file) => `${file.name}:${file.size_bytes || 0}:${file.modified_at_ns || file.modified_at || 0}`).sort().join("|")}`;
       if (!forceRender && !isFirstRender && renderedKey === nextKey && !detailSectionsNeedRender()) {
         updateLiveStatus(job);
         return;
       }
 
-      let [manifest, corrupt, cuts, transcript, silence, freeze, scene, waveform, stageTimings, cover, segments, metadata, highlights, highlightCut, highlightRender, publishPackage, projectExport, health, revisions, quality] = await Promise.all([
+      const timelineMapName = previewName ? `${previewName.slice(0, -4)}_timeline_map.json` : "";
+      let [manifest, corrupt, cutsSnapshot, transcript, silence, freeze, scene, waveform, stageTimings, cover, segments, metadata, highlights, highlightCut, highlightRender, publishPackage, projectExport, health, revisions, quality, timelineMap] = await Promise.all([
         loadJobFile(name, files, "manifest.json", { signal }),
         loadJobFile(name, files, "corrupt.json", { signal }),
-        loadJobFile(name, files, "cuts.json", { signal }),
+        API.getCutsSnapshot(name, { signal }).catch(async (error) => {
+          if (isAbortError(error, signal)) throw error;
+          return { cuts: await loadJobFile(name, files, "cuts.json", { signal }), cuts_version: null };
+        }),
         loadJobFile(name, files, "transcript.json", { signal }),
         loadJobFile(name, files, "silence.json", { signal }),
         loadJobFile(name, files, "freeze.json", { signal }),
@@ -429,13 +522,18 @@ export async function renderJobDetail(match, { signal } = {}) {
         job.status === "needs_review" ? API.getJobQuality(name, { signal }).catch((error) => {
           if (isAbortError(error, signal)) throw error;
           return null;
-        }) : Promise.resolve(null)
+        }) : Promise.resolve(null),
+        loadJobFile(name, files, timelineMapName, { signal }),
       ]);
       if (!isCurrent()) return null;
 
+      let cuts = cutsSnapshot.cuts;
       const cutsDraft = loadReviewDraft(name, "cuts");
       if (cutsDraft) {
         cuts = { ...(cuts || {}), clips: cutsDraft.data };
+        cutsEditorVersion = cutsDraft.base_version ?? null;
+      } else if (!isEditingClips) {
+        cutsEditorVersion = cutsSnapshot.cuts_version;
       }
       let transcriptDraft = loadReviewDraft(name, "transcript");
       if (transcriptDraft && transcriptDraftConfirmed(transcriptDraft.data, transcript?.segments, job.transcript_save)) {
@@ -447,6 +545,9 @@ export async function renderJobDetail(match, { signal } = {}) {
         transcript = { ...(transcript || {}), segments: transcriptDraft.data };
       }
 
+      previewSpans = readPreviewTimeline(timelineMap, previewFile);
+      mappedMediaVersion = previewSpans.length ? mediaVersion : "";
+      cutRows = matchingCutRows(previewSpans, cuts?.clips);
       const payload = { manifest, corrupt, cuts, transcript, silence, freeze, scene, waveform, stageTimings, cover, segments, metadata, highlights, highlightCut, highlightRender, publishPackage, projectExport, health, revisions, quality };
 
       if (isFirstRender) {
@@ -455,22 +556,22 @@ export async function renderJobDetail(match, { signal } = {}) {
         actionCleanups.push(
           bindJobDetailTabs(app, { jobName: name, status: job.status }),
           bindTimelineActions(app, resetTimelineView),
+          bindCutAudition(app),
+          bindPreviewMapActions(),
           bindDetailResizer(app),
           bindReviewActions(app, name, () => load(true)),
           bindJobActions(app, name, () => load(true)),
-          bindRevisionHistory(app, name, () => load(true)),
+          bindRevisionHistory(app, name, () => load(true), () => cutsEditorVersion),
           bindClipEditor(app, name, () => {
             isEditingClips = false;
             return load(true);
-          }, (editing) => {
-            isEditingClips = editing;
-          }, seekPreview),
+          }, setClipEditing, seekSourcePosition, () => cutsEditorVersion),
           bindTranscriptEditor(app, name, () => {
             isEditingTranscript = false;
             return load(true);
           }, (editing) => {
             isEditingTranscript = editing;
-          }, seekPreview),
+          }, seekSourcePosition),
           bindCoverActions(app, name, () => load(true)),
           bindEnhancementActions(app, name, () => load(true), seekPreview),
           bindDownloadActions(app)
@@ -481,9 +582,12 @@ export async function renderJobDetail(match, { signal } = {}) {
         isEditingClips,
         isEditingTranscript,
         bindPreview: bindPreviewPlayer,
+        previewSpans,
+        cutRows,
       });
+      refreshPreviewLocator();
       showTranscriptSaveState(job.transcript_save);
-      if (cutsDraft) isEditingClips = true;
+      if (cutsDraft) setClipEditing(true);
       if (transcriptDraft) isEditingTranscript = true;
       syncTranscriptSaveLock(job.status);
       renderedKey = nextKey;

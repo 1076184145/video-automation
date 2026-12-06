@@ -21,6 +21,7 @@ from .progress import ControlCallback, ProgressCallback, run_ffmpeg_with_progres
 from .resources import GPU_EXECUTION_GATE, rendering_uses_gpu
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .subtitles import generate_clipped_ass_subtitles
+from .render_timeline_map import copy_proxy_timeline_map, read_timeline_map, write_clip_timeline_map
 
 
 LOGGER = logging.getLogger(__name__)
@@ -100,6 +101,7 @@ def render_review_video(
     )
     if result.returncode != 0:
         raise RuntimeError(f"ffmpeg review render failed: {result.stderr.strip()}")
+    write_clip_timeline_map(output_path, preview.get("clips", []))
     if refresh_web_preview:
         _refresh_web_preview(settings, job_dir, source_path=output_path, force=force)
     return output_path
@@ -217,6 +219,7 @@ def render_final_video(
     if not _valid_media_output(settings, output_path):
         _remove_failed_output(output_path)
         raise RuntimeError("ffmpeg final render produced an invalid or incomplete media file")
+    write_clip_timeline_map(output_path, clips)
     if refresh_web_preview:
         _refresh_web_preview(settings, job_dir, source_path=output_path, force=True)
     return output_path
@@ -449,6 +452,7 @@ def _render_final_segmented(
     }
     write_json_atomic(job_dir / "final_render_preview.json", preview)
     shutil.rmtree(segments_dir, ignore_errors=True)
+    write_clip_timeline_map(output_path, clips)
     if refresh_web_preview:
         _refresh_web_preview(settings, job_dir, source_path=output_path, force=True)
     return output_path
@@ -802,6 +806,7 @@ def render_web_preview(
 
     effective_settings, fallback_reason = effective_render_settings(settings)
     command = build_web_preview_command(effective_settings, source_path, output_path)
+    source_timeline = read_timeline_map(source_path)
     payload = {
         "status": "ready",
         "source_path": str(source_path),
@@ -834,6 +839,7 @@ def render_web_preview(
         raise RuntimeError(f"ffmpeg web preview render failed: {result.stderr.strip()}")
     payload["status"] = "done"
     write_json_atomic(job_dir / "web_preview.json", payload)
+    copy_proxy_timeline_map(source_path, output_path, source_timeline)
     return output_path
 
 

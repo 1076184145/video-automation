@@ -27,6 +27,8 @@ from .api_job_utils import (
 )
 from .api_system import schedule_tombstone_cleanup
 from .cuts import update_cuts_from_editor
+from .cuts_version import CutsVersionConflict, is_cuts_version, read_cuts_snapshot, require_cuts_version
+from .job_save_lock import JobSaveLock, job_save_lock
 from .events import deferred_events
 from .io_utils import read_json_file, write_json_atomic
 from .jobs import Job, list_jobs, load_job, safe_job_dir
@@ -183,47 +185,73 @@ class JobRoutes:
         payload["files"] = job_files(job.job_dir)
         self._json(payload)
 
+    def _route_get_job_cuts(self, matched: RouteMatch, _query: str) -> None:
+        job_dir = self._safe_job_dir(matched.params.get("job_name", ""))
+        if job_dir is None:
+            return
+        if not (job_dir / "job.json").is_file():
+            self._json({"error": "job not found"}, status=404)
+            return
+        try:
+            with job_save_lock(job_dir):
+                snapshot = read_cuts_snapshot(job_dir)
+        except (OSError, ValueError):
+            self._json(_cuts_snapshot_unavailable(), status=503)
+            return
+        self._json({"cuts": snapshot.cuts, "cuts_version": snapshot.version})
+
     def _route_update_job_cuts(self, matched: RouteMatch, _query: str) -> None:
         settings = self.api_context.settings
         job = self._load_job_for_mutation(matched.params.get("job_name", ""))
         if job is None:
             return
-        if not job_is_terminal(job):
-            self._json(
-                {"error": f"job is already {job.status}; wait for it to finish before editing cuts"},
-                status=409,
-            )
-            return
         payload = self._read_json()
         if payload is None:
             return
+        expected = payload.get("expected_version")
+        if not is_cuts_version(expected):
+            self._json(
+                structured_error("cuts_version_required", "Load the current cuts before saving edits."),
+                status=428,
+            )
+            return
         key = _held_transcript_key(job)
         with _transcript_apply_lock(key):
-            # Decide again under the job's save lock, which transcript saves and Approve's commit share:
-            # a transcript save being applied finishes first, and Approve refuses to commit while this save
-            # runs or after it changed the files its gate checked (the cuts save generation).
             job = load_job(job.job_dir / "job.json") or job
-            if not job_is_terminal(job):
-                self._json(
-                    {"error": f"job is already {job.status}; wait for it to finish before editing cuts"},
-                    status=409,
-                )
-                return
             settled = _settle_earlier_saves(settings, job)
             if settled == "pending":
                 self._json(_save_not_settled_error(), status=503)
                 return
             if settled == "settled":
                 job = load_job(job.job_dir / "job.json") or job
+            try:
+                require_cuts_version(job.job_dir, expected)
+            except CutsVersionConflict as conflict:
+                error = structured_error(
+                    "cuts_version_conflict",
+                    "The cuts changed after you opened this draft. Reload the saved cuts before editing again.",
+                )
+                self._json({**error, "cuts_version": conflict.current_version}, status=409)
+                return
+            except (OSError, ValueError):
+                self._json(_cuts_snapshot_unavailable(), status=503)
+                return
+            if not job_is_terminal(job):
+                self._json(
+                    {"error": f"job is already {job.status}; wait for it to finish before editing cuts"},
+                    status=409,
+                )
+                return
             _begin_cuts_save(key)
             try:
                 cuts, revision = apply_cuts_save(settings, job, payload.get("clips", []))
+                saved_version = read_cuts_snapshot(job.job_dir).version
             except Exception as exc:
                 self._json({"error": str(exc)}, status=400)
                 return
             finally:
                 _end_cuts_save(key)
-        self._json({"job": self._job_payload(job), "cuts": cuts, "revision": revision})
+        self._json({"job": self._job_payload(job), "cuts": cuts, "revision": revision, "cuts_version": saved_version})
 
     def _route_update_job_transcript(self, matched: RouteMatch, _query: str) -> None:
         settings = self.api_context.settings
@@ -656,6 +684,10 @@ def _restore_job_fields(job: Job, previous: tuple[Any, Any, Any]) -> bool:
     return True
 
 
+def _cuts_snapshot_unavailable() -> dict[str, Any]:
+    return structured_error("cuts_snapshot_unavailable", "The saved cuts could not be read.", retryable=True)
+
+
 def _rerun_not_queued(*, restored: bool) -> dict[str, Any]:
     message = "The rerun could not be queued; nothing was changed. Try again."
     if not restored:
@@ -1056,68 +1088,14 @@ _transcript_save_generations: dict[str, int] = {}
 _cuts_save_generations: dict[str, int] = {}
 _cuts_saves_applying: set[str] = set()
 _held_transcripts_lock = threading.Lock()
-_SAVE_LOCKS_FOLDER = "job-save-locks"  # beside the library database, outside the jobs folder
-
-
-class _JobSaveLock:
-    """A job's save lock: a thread lock within this API process, then an OS file lock (CrossProcessFileLock in
-    job-save-locks/ beside the jobs folder, dropped by the kernel if the process ends) shared with every other API
-    process on the same jobs folder. A change to the job and the decisions it rests on never interleave with another
-    one, in this process or in another."""
-
-    def __init__(self, job_dir: Path) -> None:
-        self._thread_lock = threading.Lock()
-        self._path = job_dir.parent.parent / _SAVE_LOCKS_FOLDER / f"{job_dir.name}.lock"
-        self._file_lock: CrossProcessFileLock | None = None
-
-    def acquire(self, blocking: bool = True) -> bool:
-        if not self._thread_lock.acquire(blocking):
-            return False
-        file_lock = CrossProcessFileLock(self._path, poll_interval_seconds=0.05)
-        try:
-            file_lock.acquire(max_wait_seconds=None if blocking else 0)
-        except ResourceWaitTimeout:
-            self._thread_lock.release()
-            return False
-        except BaseException:
-            self._thread_lock.release()
-            raise
-        self._file_lock = file_lock
-        return True
-
-    def release(self) -> None:
-        file_lock, self._file_lock = self._file_lock, None
-        try:
-            if file_lock is not None:
-                file_lock.release()
-        finally:
-            self._thread_lock.release()
-
-    def locked(self) -> bool:
-        """Held by a thread of this process (another process's hold shows only when acquiring)."""
-        return self._thread_lock.locked()
-
-    def __enter__(self) -> "_JobSaveLock":
-        self.acquire()
-        return self
-
-    def __exit__(self, *_exc: Any) -> None:
-        self.release()
-
-
-_transcript_apply_locks: dict[str, _JobSaveLock] = {}
 
 
 def _held_transcript_key(job: Job) -> str:
     return str(job.job_dir.resolve())
 
 
-def _transcript_apply_lock(key: str) -> _JobSaveLock:
-    with _held_transcripts_lock:
-        lock = _transcript_apply_locks.get(key)
-        if lock is None:
-            lock = _transcript_apply_locks[key] = _JobSaveLock(Path(key))
-        return lock
+def _transcript_apply_lock(key: str) -> JobSaveLock:
+    return job_save_lock(Path(key))
 
 
 def _clear_transcript_save_state(key: str) -> None:

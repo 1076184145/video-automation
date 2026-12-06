@@ -76,6 +76,7 @@ CORE_ROUTER = Router((
     Route("POST", "/recordings/delete", "delete_recording"),
     Route("POST", "/jobs/{job_name}/approve", "approve_job"),
     Route("POST", "/jobs/{job_name}/cancel", "cancel_job"),
+    Route("GET", "/jobs/{job_name}/cuts", "get_job_cuts"),
     Route("POST", "/jobs/{job_name}/cuts", "update_job_cuts"),
     Route("POST", "/jobs/{job_name}/transcript", "update_job_transcript"),
     Route("POST", "/jobs/{job_name}/clip-feedback", "save_clip_feedback"),

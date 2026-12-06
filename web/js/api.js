@@ -147,11 +147,14 @@ export const API = {
   async approveJob(name) {
     return requestJson(`/jobs/${encodeURIComponent(name)}/approve`, { method: "POST" });
   },
-  async updateCuts(name, clips) {
+  async getCutsSnapshot(name, options) {
+    return requestJson(`/jobs/${encodeURIComponent(name)}/cuts`, options);
+  },
+  async updateCuts(name, clips, expectedVersion) {
     return requestJson(`/jobs/${encodeURIComponent(name)}/cuts`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clips })
+      body: JSON.stringify({ clips, expected_version: expectedVersion })
     });
   },
   async updateTranscript(name, segments) {

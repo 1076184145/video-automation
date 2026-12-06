@@ -36,7 +36,7 @@ export function renderClips(cuts, feedback) {
         <button class="button compact-button danger" id="batch-delete-clips" type="button">${t("job.batch_delete")}</button>
       </div>
       <button class="button primary clip-toolbar-save" id="save-cuts" type="button">${t("job.save_cuts")}</button>
-      <div id="clip-editor-message"></div>
+      <div id="clip-editor-message" role="status"></div>
     </div>
     <div class="clip-editor-horizontal-control">
       <span class="clip-editor-scroll-hint">${t("job.horizontal_scroll")} →</span>
@@ -89,11 +89,11 @@ function clipFeedbackMap(feedback) {
   return map;
 }
 
-export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = () => {}) {
+export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = () => {}, getCutsVersion = () => null) {
   let draggedRow = null;
   let lastSelectedIndex = -1;
   let inputSnapshot = null;
-  const draft = createDraftSaver(jobName, "cuts", () => collectEditedClips(root));
+  const draft = createDraftSaver(jobName, "cuts", () => collectEditedClips(root), 250, getCutsVersion);
   const draftSaver = { ...draft, schedule() { draft.schedule(); syncKeptTranscript(root); } };
   const history = createClipHistory(root, () => {
     const damageMessage = root.querySelector("#damage-range-message");
@@ -199,21 +199,56 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
       setEditing(true);
       draftSaver.schedule();
       setClipMessage(t("job.batch_delete_done").replace("{count}", String(rows.length)));
+    } else if (e.target.id === "reload-latest-cuts") {
+      const confirmed = await confirmAction(t("job.cuts_version_discard_confirm"), {
+        title: t("job.cuts_version_reload"),
+        confirmLabel: t("job.cuts_version_reload"),
+      });
+      if (!confirmed) return;
+      draftSaver.cancel();
+      clearReviewDraft(jobName, "cuts");
+      await reload();
     } else if (e.target.id === "save-cuts") {
       const button = e.target;
+      const expectedVersion = getCutsVersion();
       setButtonLoading(button, true, t("common.loading"));
       try {
         const clips = collectEditedClips(root);
-        await API.updateCuts(jobName, clips);
+        draftSaver.flush();
+        await API.updateCuts(jobName, clips, expectedVersion);
+        let changedDuringSave = true;
+        try {
+          changedDuringSave = JSON.stringify(collectEditedClips(root)) !== JSON.stringify(clips);
+        } catch {
+          // An in-progress invalid field still belongs to the current local edit.
+        }
+        if (changedDuringSave) {
+          showToast(t("job.cuts_version_changed_during_save"), "warning");
+          return;
+        }
         draftSaver.cancel();
         clearReviewDraft(jobName, "cuts");
-        await API.rerunStage(jobName, "render_review");
+        try {
+          await API.rerunStage(jobName, "render_review");
+        } catch {
+          showToast(t("job.cuts_version_preview_failed"), "warning");
+          await reload();
+          return;
+        }
         setClipMessage(t("job.save_cuts_preview"));
         showToast(t("job.save_cuts_preview"), "success");
         await reload();
       } catch (error) {
-        setClipMessage(`${t("job.save_cuts_failed")}${escapeHtml(error.message)}`, true);
-        showToast(`${t("job.save_cuts_failed")}${error.message}`, "error");
+        const code = error.payload?.error?.code;
+        if (code === "cuts_version_conflict" || code === "cuts_version_required") {
+          const message = t(code === "cuts_version_conflict" ? "job.cuts_version_conflict" : "job.cuts_version_required");
+          setClipMessage(`${escapeHtml(message)} <button type="button" id="reload-latest-cuts" class="button compact-button">${escapeHtml(t("job.cuts_version_reload"))}</button>`, true);
+          showToast(message, "error");
+        } else {
+          const message = `${t("job.save_cuts_failed")}${error.message}`;
+          setClipMessage(escapeHtml(message), true);
+          showToast(message, "error");
+        }
       } finally {
         setButtonLoading(button, false);
       }
