@@ -1173,7 +1173,7 @@ Object.assign(en, {
 });
 
 Object.assign(en, {
-  "job.cuts_version_conflict": "The cuts changed after you opened this draft. This window’s draft is still here.",
+  "job.cuts_version_conflict": "The saved cuts no longer match the version this draft is based on. This window’s draft is kept.",
   "job.cuts_version_required": "This draft has no saved base version. Load the latest cuts before saving.",
   "job.cuts_version_reload": "Load latest cuts",
   "job.cuts_version_discard_confirm": "Discard the draft in this window and load the latest saved cuts?",

@@ -19,7 +19,7 @@ import { restoreNativeVideoControls } from "./preview-player.js";
 import {
   formatPreviewSeconds, mappingAtOutput, matchingCutRows, readPreviewTimeline, renderOccurrenceButtons, sourceOccurrences
 } from "./preview-time-map.js";
-import { clearReviewDraft, loadReviewDraft, transcriptDraftConfirmed } from "./review-drafts.js";
+import { clearReviewDraft, isCutsVersion, loadReviewDraft, rebaseCutsDraft, transcriptDraftConfirmed } from "./review-drafts.js";
 import { bindRevisionHistory } from "./revision-history.js";
 import { renderTimeline } from "./timeline.js";
 import { showToast } from "./toast.js";
@@ -76,6 +76,16 @@ export async function renderJobDetail(match, { signal } = {}) {
     isEditingClips = editing;
     if (editing) disableCutLinks();
   };
+
+  // A confirmed save moved the saved cuts from `from` to `to` without changing the clips this window's editor
+  // builds on (a transcript save, or this window's own clip save). Only an editor based on `from` follows it;
+  // any other base keeps its value, so a genuine concurrent change still gets 409 and keeps the draft.
+  const moveCutsBase = (from, to) => {
+    if (!isCutsVersion(from) || !isCutsVersion(to) || from === to) return;
+    rebaseCutsDraft(name, from, to);
+    if (cutsEditorVersion === from) cutsEditorVersion = to;
+  };
+  const followTranscriptSave = (result) => moveCutsBase(result?.prior_cuts_version, result?.cuts_version);
 
   const markEditing = (event) => {
     if (event.target?.closest?.(".clip-editor, .clip-toolbar")) {
@@ -528,6 +538,8 @@ export async function renderJobDetail(match, { signal } = {}) {
       if (!isCurrent()) return null;
 
       let cuts = cutsSnapshot.cuts;
+      // A transcript save the server held (202) and has now applied: follow it like a direct save.
+      if (job.transcript_save?.state === "applied") followTranscriptSave(job.transcript_save);
       const cutsDraft = loadReviewDraft(name, "cuts");
       if (cutsDraft) {
         cuts = { ...(cuts || {}), clips: cutsDraft.data };
@@ -561,7 +573,7 @@ export async function renderJobDetail(match, { signal } = {}) {
           bindDetailResizer(app),
           bindReviewActions(app, name, () => load(true)),
           bindJobActions(app, name, () => load(true)),
-          bindRevisionHistory(app, name, () => load(true), () => cutsEditorVersion),
+          bindRevisionHistory(app, name, () => load(true), () => cutsEditorVersion, followTranscriptSave),
           bindClipEditor(app, name, () => {
             isEditingClips = false;
             return load(true);
@@ -571,7 +583,7 @@ export async function renderJobDetail(match, { signal } = {}) {
             return load(true);
           }, (editing) => {
             isEditingTranscript = editing;
-          }, seekSourcePosition),
+          }, seekSourcePosition, followTranscriptSave),
           bindCoverActions(app, name, () => load(true)),
           bindEnhancementActions(app, name, () => load(true), seekPreview),
           bindDownloadActions(app)

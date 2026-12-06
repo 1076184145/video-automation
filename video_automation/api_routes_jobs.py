@@ -28,7 +28,13 @@ from .api_job_utils import (
 )
 from .api_system import schedule_tombstone_cleanup
 from .cuts import update_cuts_from_editor
-from .cuts_version import CutsVersionConflict, is_cuts_version, read_cuts_snapshot, require_cuts_version
+from .cuts_version import (
+    MISSING_CUTS_VERSION,
+    CutsVersionConflict,
+    is_cuts_version,
+    read_cuts_snapshot,
+    require_cuts_version,
+)
 from .job_save_lock import JobSaveLock, job_save_lock
 from .events import deferred_events
 from .io_utils import read_json_file, write_json_atomic
@@ -249,7 +255,7 @@ class JobRoutes:
             except CutsVersionConflict as conflict:
                 error = structured_error(
                     "cuts_version_conflict",
-                    "The cuts changed after you opened this draft. Reload the saved cuts before editing again.",
+                    "The saved cuts no longer match the version this edit is based on. Nothing was saved.",
                 )
                 self._json({**error, "cuts_version": conflict.current_version}, status=409)
                 return
@@ -475,7 +481,9 @@ class JobRoutes:
             # files are restored, its caller gets the error, and a held edit stays queued for the applier.
             _bump_transcript_save_generation(key)
             try:
-                transcript, revision = apply_transcript_save(settings, job, segments)
+                transcript, revision, cuts_versions = _apply_transcript_save_with_cuts_versions(
+                    settings, job, segments
+                )
             except Exception as exc:
                 if not transcript_save_is_held(job):
                     _record_transcript_save_outcome(key, {"state": "failed", "error": str(exc)})
@@ -486,7 +494,7 @@ class JobRoutes:
             _clear_transcript_save_state(key)
             _forget_held_transcript(settings, job.job_dir.name)
         self._json(
-            {"job": self._job_payload(job), "transcript": transcript, "revision": revision}
+            {"job": self._job_payload(job), "transcript": transcript, "revision": revision, **cuts_versions}
         )
 
     def _transcript_save_mode(self, job: Job) -> str:
@@ -853,7 +861,7 @@ def _ai_cut_draft_conflict(conflict: CutsVersionConflict) -> dict[str, Any]:
     return {
         **structured_error(
             "cuts_version_conflict",
-            "The cuts changed after you opened this draft. Reload the saved cuts before requesting a draft.",
+            "The saved cuts no longer match the version this request is based on. No suggestions were made.",
         ),
         "cuts_version": conflict.current_version,
     }
@@ -998,6 +1006,31 @@ def _job_runtime_for(api_context: Any, job: Job) -> dict[str, Any]:
         library_database_path(settings)
     ).list_for_job(job.job_dir.name, limit=1)
     return job_runtime_state(job.status, queue_item, pipeline_runs)
+
+
+def _cuts_version_or_none(job_dir: Path) -> str | None:
+    try:
+        return read_cuts_snapshot(job_dir).version
+    except (OSError, ValueError):
+        return None
+
+
+def _apply_transcript_save_with_cuts_versions(
+    settings: Any, job: Job, segments: Any
+) -> tuple[dict[str, Any], Any, dict[str, str]]:
+    """apply_transcript_save, plus the cuts versions just before and after it.
+
+    A transcript save rewrites cuts.json (new transcript text, same clips), which changes its version. The caller
+    holds the job's save lock, and every cuts.json writer takes it, so nothing else changed cuts.json between the
+    two reads: a clip draft based on ``prior_cuts_version`` is still valid on ``cuts_version``, and the client may
+    move it there. Any other draft keeps its base and gets 409 at its next save. Both are omitted if either read
+    fails or the job has no cuts.json."""
+    prior = _cuts_version_or_none(job.job_dir)
+    transcript, revision = apply_transcript_save(settings, job, segments)
+    after = _cuts_version_or_none(job.job_dir)
+    if prior in {None, MISSING_CUTS_VERSION} or after in {None, MISSING_CUTS_VERSION}:
+        return transcript, revision, {}
+    return transcript, revision, {"prior_cuts_version": prior, "cuts_version": after}
 
 
 def apply_transcript_save(settings: Any, job: Job, segments: Any) -> tuple[dict[str, Any], Any]:
@@ -1588,8 +1621,10 @@ def _apply_held_transcript_when_idle(api_context: Any, job_dir: Any, key: str) -
                 held["state"] = "applying"
                 _transcript_save_generations[key] = _transcript_save_generations.get(key, 0) + 1
             try:
-                apply_transcript_save(api_context.settings, job, held["segments"])
-                outcome = {"state": "applied", "error": None}
+                _transcript, _revision, cuts_versions = _apply_transcript_save_with_cuts_versions(
+                    api_context.settings, job, held["segments"]
+                )
+                outcome = {"state": "applied", "error": None, **cuts_versions}
                 # The stored copy goes first: once "applied" is reported, a restart cannot resume this edit
                 # (if this delete fails, the edit's new revision makes the copy superseded at the next start).
                 _forget_held_transcript(api_context.settings, job_dir.name, hold_id)

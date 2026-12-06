@@ -1176,7 +1176,7 @@ Object.assign(zh, {
 });
 
 Object.assign(zh, {
-  "job.cuts_version_conflict": "剪辑已被其他窗口或自动任务更新，本窗口的草稿仍保留。",
+  "job.cuts_version_conflict": "已保存的剪辑与本草稿所依据的版本不一致，本窗口的草稿仍保留。",
   "job.cuts_version_required": "这份草稿缺少剪辑版本。请先载入最新剪辑再编辑。",
   "job.cuts_version_reload": "载入最新剪辑",
   "job.cuts_version_discard_confirm": "放弃本窗口的草稿并载入已保存的最新剪辑？",

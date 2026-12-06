@@ -53,10 +53,47 @@ function parseDraft(raw, jobName, kind) {
   return draft;
 }
 
+const CUTS_VERSION_RE = /^[0-9a-f]{64}$/;
+
+export function isCutsVersion(value) {
+  return typeof value === "string" && CUTS_VERSION_RE.test(value);
+}
+
+// Confirmed moves of a job's saved cuts from one version to the next that this window may follow: a transcript
+// save that only rewrote the clips' transcript text, or this window's own clip save. A cuts draft built on `from`
+// is just as valid on `to`, so a draft written later with the old base (by a draft-saver timer scheduled before
+// the move, say) is filed under the newest base. Kept in this window's memory only, per job.
+const cutsBaseMoves = new Map();
+
+function currentCutsBase(jobName, baseVersion) {
+  const moves = cutsBaseMoves.get(jobName);
+  let base = baseVersion;
+  for (let step = 0; moves && step < 64 && moves.has(base); step += 1) base = moves.get(base);
+  return base;
+}
+
+/**
+ * Move this window's cuts draft for `jobName` from `fromVersion` to `toVersion`, and remember the move for drafts
+ * written later. Call only after the server confirmed that `toVersion` followed `fromVersion` with no other change
+ * in between. A draft on any other base is left as it is (its next save gets 409). Returns true if a stored draft
+ * was moved.
+ */
+export function rebaseCutsDraft(jobName, fromVersion, toVersion, storage = undefined) {
+  if (!isCutsVersion(fromVersion) || !isCutsVersion(toVersion) || fromVersion === toVersion) return false;
+  if (!cutsBaseMoves.has(jobName)) cutsBaseMoves.set(jobName, new Map());
+  cutsBaseMoves.get(jobName).set(fromVersion, toVersion);
+  const key = storageKey(jobName, "cuts");
+  const store = resolveStorage("cuts", storage);
+  const draft = parseDraft(safeGet(store, key), jobName, "cuts");
+  if (!draft || !Array.isArray(draft.data) || draft.base_version !== fromVersion) return false;
+  return safeSet(store, key, JSON.stringify({ ...draft, base_version: currentCutsBase(jobName, toVersion) }));
+}
+
 export function saveReviewDraft(jobName, kind, data, storage = undefined, baseVersion = null) {
   const key = storageKey(jobName, kind);
   const store = resolveStorage(kind, storage);
   const explicit = storage != null;
+  if (isCuts(kind) && baseVersion != null) baseVersion = currentCutsBase(jobName, baseVersion);
 
   if (isCuts(kind) && !explicit && baseVersion == null) {
     const existing = parseDraft(safeGet(store, key), jobName, kind);
@@ -93,7 +130,11 @@ export function loadReviewDraft(jobName, kind, storage = undefined) {
 
   const draft = parseDraft(raw, jobName, kind);
   if (!draft || !Array.isArray(draft.data)) return null;
-  // Returned untouched: an unversioned legacy draft keeps having no base_version.
+  // An unversioned legacy draft keeps having no base_version; a versioned one follows confirmed moves only.
+  if (isCuts(kind) && draft.base_version != null) {
+    const base = currentCutsBase(jobName, draft.base_version);
+    if (base !== draft.base_version) return { ...draft, base_version: base };
+  }
   return draft;
 }
 

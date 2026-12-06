@@ -72,7 +72,7 @@ function transcriptBackendLabel(transcript) {
   return `<span class="badge optional">${escapeHtml(backend)}</span>${details.length ? ` <span class="muted">${details.join(" · ")}</span>` : ""}`;
 }
 
-export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPreview = () => {}) {
+export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPreview = () => {}, onTranscriptSaved = () => {}) {
   initializeTranscriptState(root);
   const binding = { jobName };
   boundTranscriptJobs.set(root, binding);
@@ -107,6 +107,9 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
         }
         return;
       }
+      // Saved (200): the response names the cuts versions just before and after this save, so an open clip
+      // draft built on the earlier one can follow it (it rewrote cuts.json with the same clips).
+      try { onTranscriptSaved(result); } catch { /* the transcript itself is saved */ }
       draftSaver.cancel();
       clearReviewDraft(jobName, "transcript");
       if (shownHere()) {
