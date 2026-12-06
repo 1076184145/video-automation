@@ -972,8 +972,10 @@ def _validate_ai_cut_draft(
         if not isinstance(reason, str):
             raise ValueError("Each drop needs a short reason.")
         reason = " ".join(reason.split())
-        if not reason or len(reason) > AI_CUT_DRAFT_MAX_REASON_CHARS:
-            raise ValueError(f"Each reason must be 1-{AI_CUT_DRAFT_MAX_REASON_CHARS} characters.")
+        if not reason:
+            raise ValueError("Each suggested drop needs a reason.")
+        if len(reason) > AI_CUT_DRAFT_MAX_REASON_CHARS:
+            reason = reason[:AI_CUT_DRAFT_MAX_REASON_CHARS - 1].rstrip() + "…"
         seen.add(index)
         validated.append({"index": index, "reason": reason})
     if active_indices and seen >= active_indices:
