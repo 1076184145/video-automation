@@ -577,7 +577,7 @@ export async function renderJobDetail(match, { signal } = {}) {
           bindClipEditor(app, name, () => {
             isEditingClips = false;
             return load(true);
-          }, setClipEditing, seekSourcePosition, () => cutsEditorVersion),
+          }, setClipEditing, seekSourcePosition, () => cutsEditorVersion, moveCutsBase),
           bindTranscriptEditor(app, name, () => {
             isEditingTranscript = false;
             return load(true);

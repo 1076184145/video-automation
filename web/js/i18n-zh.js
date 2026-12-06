@@ -1181,7 +1181,7 @@ Object.assign(zh, {
   "job.cuts_version_reload": "载入最新剪辑",
   "job.cuts_version_discard_confirm": "放弃本窗口的草稿并载入已保存的最新剪辑？",
   "job.cuts_version_reload_before_restore": "请先载入最新剪辑，再恢复历史版本。",
-  "job.cuts_version_changed_during_save": "已保存提交时的剪辑，本窗口仍保留保存期间的修改。",
+  "job.cuts_version_changed_during_save": "已保存提交时的剪辑。保存期间的修改尚未保存，请再次保存。",
   "job.cuts_version_preview_failed": "剪辑已保存，预览重建未能启动。"
 });
 

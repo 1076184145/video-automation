@@ -1178,7 +1178,7 @@ Object.assign(en, {
   "job.cuts_version_reload": "Load latest cuts",
   "job.cuts_version_discard_confirm": "Discard the draft in this window and load the latest saved cuts?",
   "job.cuts_version_reload_before_restore": "Load the latest cuts before restoring a revision.",
-  "job.cuts_version_changed_during_save": "The submitted cuts were saved. This window still contains edits made during the save.",
+  "job.cuts_version_changed_during_save": "The submitted cuts were saved. Edits made during the save are not saved yet; save again to keep them.",
   "job.cuts_version_preview_failed": "Cuts saved. Preview rendering could not be started."
 });
 

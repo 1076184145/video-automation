@@ -109,7 +109,7 @@ function clipFeedbackMap(feedback) {
   return map;
 }
 
-export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = () => {}, getCutsVersion = () => null) {
+export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = () => {}, getCutsVersion = () => null, onCutsSaved = () => {}) {
   let draggedRow = null;
   let aiProposal = null;
   function warnStaleAiProposal() {
@@ -246,7 +246,10 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
       try {
         const clips = collectEditedClips(root);
         draftSaver.flush();
-        await API.updateCuts(jobName, clips, expectedVersion);
+        const saved = await API.updateCuts(jobName, clips, expectedVersion);
+        // This window's own save: its editor is now based on the version it just saved, including any edits
+        // made while the save ran, so the next save does not conflict with this one.
+        try { onCutsSaved(expectedVersion, saved?.cuts_version); } catch { /* the cuts themselves are saved */ }
         let changedDuringSave = true;
         try {
           changedDuringSave = JSON.stringify(collectEditedClips(root)) !== JSON.stringify(clips);
@@ -254,6 +257,11 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
           // An in-progress invalid field still belongs to the current local edit.
         }
         if (changedDuringSave) {
+          // Later edits stay an unsaved draft on the saved version; no preview render starts for a cut the
+          // user is still changing.
+          try { draftSaver.flush(); } catch { /* an invalid field: the scheduled draft keeps the edits */ }
+          setEditing(true);
+          setClipMessage(escapeHtml(t("job.cuts_version_changed_during_save")));
           showToast(t("job.cuts_version_changed_during_save"), "warning");
           return;
         }
