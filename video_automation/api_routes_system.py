@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -54,6 +56,8 @@ SCREEN_CAPTURE_TIMEOUT_MAX_SECONDS = 3600.0
 # recording limit; the hard limit still applies.
 SCREEN_CAPTURE_FALLBACK_DURATION_SECONDS = 600.0
 SCREEN_CAPTURE_DETAIL_LIMIT = 200
+# Windows releases a stopped process's files a moment after it ends: retry removing them this long.
+SCREEN_CAPTURE_CLEANUP_RETRY_SECONDS = 5.0
 _CAPTURE_PATH_RE = re.compile(r"(?:[A-Za-z]:\\[^\s\"']+|/[^\s\"']+)")
 
 
@@ -402,7 +406,7 @@ class SystemRoutes:
             str(path),
         ]
         try:
-            result = run_command(command, timeout=SCREEN_CAPTURE_PROBE_TIMEOUT_SECONDS)
+            result = run_command(command, timeout=SCREEN_CAPTURE_PROBE_TIMEOUT_SECONDS, stop_process_tree=True)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise ScreenCaptureError("browser screen capture could not be inspected") from exc
         if result.returncode != 0:
@@ -419,7 +423,7 @@ class SystemRoutes:
 
     def _run_capture_ffmpeg(self, command: list[str], stage: str, timeout: float) -> None:
         try:
-            result = run_command(command, timeout=timeout)
+            result = run_command(command, timeout=timeout, stop_process_tree=True)
         except subprocess.TimeoutExpired as exc:
             raise ScreenCaptureError(
                 f"browser screen capture {stage} timed out after {math.ceil(timeout)} s"
@@ -443,11 +447,25 @@ class SystemRoutes:
 
     @staticmethod
     def _remove_capture_files(paths: list[Path]) -> None:
-        for path in paths:
-            try:
-                path.unlink(missing_ok=True)
-            except OSError:
-                pass
+        pending = list(paths)
+        deadline = time.monotonic() + SCREEN_CAPTURE_CLEANUP_RETRY_SECONDS
+        while pending:
+            locked: list[Path] = []
+            for path in pending:
+                try:
+                    path.unlink(missing_ok=True)
+                except PermissionError:
+                    locked.append(path)
+                except OSError:
+                    logging.getLogger(__name__).warning("Could not remove the capture file %s", path.name)
+            if not locked:
+                return
+            if time.monotonic() >= deadline:
+                for path in locked:
+                    logging.getLogger(__name__).warning("The capture file %s is still in use; not removed", path.name)
+                return
+            pending = locked
+            time.sleep(0.1)
 
     def _normalize_screen_capture(self, source: Path, cleanup_paths: list[Path]) -> Path:
         settings = self.api_context.settings
