@@ -282,7 +282,7 @@ def _validate_editor_clips(clips: list[dict[str, Any]], duration: float) -> list
             "reason": str(clip.get("reason") or "manual edit"),
             **_editor_subtitle_override(clip),
         })
-    return sorted(normalized, key=lambda item: item["start"])
+    return normalized
 
 
 def _editor_subtitle_override(clip: dict[str, Any]) -> dict[str, Any]:
