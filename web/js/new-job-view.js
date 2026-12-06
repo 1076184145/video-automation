@@ -85,6 +85,10 @@ export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsH
               <button class="button compact-button danger" id="screen-discard" type="button" aria-controls="screen-status" disabled>${t("new.screen_discard")}</button>
             </div>
             <p class="notice screen-capture-status" id="screen-status" role="status" aria-live="polite">${t("new.screen_idle")}</p>
+            <div class="clip-toolbar" id="screen-recovery" role="group" aria-label="${t("new.screen_recovery_label")}" hidden>
+              <button class="button primary" id="screen-retry" type="button" aria-controls="screen-status">${t("new.screen_retry")}</button>
+              <button class="button" id="screen-download" type="button">${t("new.screen_download")}</button>
+            </div>
           </div>
           <details class="new-job-disclosure source-tools" id="new-job-source-tools"${sourceToolsOpen}>
             <summary>

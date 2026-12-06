@@ -1497,6 +1497,8 @@ canvas.timeline.is-panning { cursor: grabbing; }
 .upload-progress-head strong { color: var(--accent-text); font-family: var(--font-mono); }
 
 .batch-box { display: grid; gap: 10px; }
+/* Screen capture: the import recovery row (Retry, Download original) shows only after a failed import. */
+.screen-capture .clip-toolbar[hidden] { display: none; }
 .batch-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text-primary); }
 .batch-list { display: grid; gap: 8px; max-height: 220px; overflow: auto; padding-right: 4px; }
 .batch-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-md); }

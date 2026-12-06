@@ -263,10 +263,19 @@ function bindScreenCapture(state) {
   const useButton = document.getElementById("screen-use");
   const discardButton = document.getElementById("screen-discard");
   const status = document.getElementById("screen-status");
-  if (!container || !startButton || !stopButton || !useButton || !discardButton || !status) return;
+  const recovery = document.getElementById("screen-recovery");
+  const retryButton = document.getElementById("screen-retry");
+  const downloadButton = document.getElementById("screen-download");
+  if (!container || !startButton || !stopButton || !useButton || !discardButton || !status
+    || !recovery || !retryButton || !downloadButton) return;
 
   let phase = "idle";
   let errorStatus = false;
+  let importing = false;
+  let importFailed = false;
+  let downloadName = "";
+  let downloadUrl = "";
+  let revokeTimer = null;
   let audioNote = false;
   let micNote = false;
   const alive = () => !state.disposed && !state.signal.aborted && status.isConnected;
@@ -277,13 +286,23 @@ function bindScreenCapture(state) {
     status.classList.toggle("error", isError);
     status.classList.toggle("notice", !isError);
   };
+  // After a failed or timed-out import the recording is still in this page's memory: offer to import it
+  // again or to save the original WebM. Hidden again once it is imported, discarded or replaced.
+  const syncRecovery = () => {
+    const show = importFailed && phase === "ready";
+    recovery.hidden = !show;
+    retryButton.disabled = !show || importing;
+    downloadButton.disabled = !show || importing;
+  };
   const setPhase = (next) => {
     if (!alive()) return;
     phase = next;
+    if (next !== "ready") importFailed = false;
     startButton.disabled = next !== "idle";
     stopButton.disabled = next !== "recording";
-    useButton.disabled = next !== "ready";
-    discardButton.disabled = next !== "ready" && next !== "recording" && next !== "requesting";
+    useButton.disabled = next !== "ready" || importing;
+    discardButton.disabled = (next !== "ready" && next !== "recording" && next !== "requesting") || importing;
+    syncRecovery();
     container.setAttribute("aria-busy", next === "recording" || next === "requesting" || next === "stopping" ? "true" : "false");
   };
   const formatTime = (ms) => {
@@ -314,6 +333,7 @@ function bindScreenCapture(state) {
       } else if (next === "stopping") {
         setStatus(t("new.screen_stopping"));
       } else if (next === "ready") {
+        downloadName = `screen-recording-${new Date().toISOString().replace(/[:.]/g, "-")}.webm`;
         const size = formatBytes(detail?.size || 0);
         const note = `${audioNote ? ` ${t("new.screen_audio_note")}` : ""}${micNoteText()}`;
         setStatus(`${t("new.screen_ready").replace("{size}", size)}${capNote(detail?.reason)}${note}`);
@@ -370,16 +390,30 @@ function bindScreenCapture(state) {
   };
   const onStop = () => { if (alive()) recorder.stop("manual"); };
   const onUse = async () => {
-    if (!alive() || phase !== "ready" || useButton.disabled) return;
+    if (!alive() || phase !== "ready" || importing) return;
     const blob = recorder.getBlob();
     if (!blob) return;
     const filename = "screen-recording-" + Date.now() + "-" + crypto.randomUUID().slice(0, 8) + ".webm";
     const file = new File([blob], filename, { type: blob.type || "video/webm" });
-    useButton.disabled = true;
-    discardButton.disabled = true;
+    importing = true;
+    errorStatus = false;
+    setPhase("ready");
+    setStatus(t("new.screen_importing"));
+    let failure = null;
+    let imported = false;
     try {
-      const imported = await uploadRecordings([file], state, { screenCapture: true });
-      if (!alive() || !imported) return;
+      imported = await uploadRecordings([file], state, {
+        screenCapture: true,
+        onFailure: (error) => { failure = error; },
+      });
+    } catch (error) {
+      failure = error;
+    } finally {
+      importing = false;
+    }
+    if (!alive()) return;
+    if (imported) {
+      importFailed = false;
       recorder.consume();
       const profile = document.getElementById("workflow-profile");
       const review = document.getElementById("new-job-form")?.elements.render_review;
@@ -387,20 +421,52 @@ function bindScreenCapture(state) {
         review.checked = true;
         updateWizardSummary(state);
       }
-    } finally {
-      if (alive() && phase === "ready") setPhase("ready");
+      return;
     }
+    if (phase !== "ready" || !recorder.getBlob()) return;
+    importFailed = true;
+    errorStatus = true;
+    setPhase("ready");
+    const reason = String(failure?.message || "").trim().replace(/[.。!！?？\s]+$/u, "");
+    const failed = reason ? t("new.screen_import_failed_reason").replace("{reason}", reason) : t("new.screen_import_failed");
+    setStatus(`${failed} ${t("new.screen_import_kept")}`, true);
   };
-  const onDiscard = () => { if (alive()) recorder.discard(); };
+  const onDownload = () => {
+    if (!alive() || phase !== "ready" || importing) return;
+    const blob = recorder.getBlob();
+    if (!blob) return;
+    // A recording can be hundreds of MB, and the browser reads the blob after click() returns: revoke a link
+    // only once its download has had time to start.
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    clearTimeout(revokeTimer);
+    downloadUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = downloadUrl;
+    link.download = downloadName || "screen-recording.webm";
+    link.click();
+    const url = downloadUrl;
+    revokeTimer = setTimeout(() => {
+      URL.revokeObjectURL(url);
+      if (downloadUrl === url) downloadUrl = "";
+    }, 60000);
+  };
+  const onDiscard = () => { if (alive() && !importing) recorder.discard(); };
   startButton.addEventListener("click", onStart);
   stopButton.addEventListener("click", onStop);
   useButton.addEventListener("click", onUse);
+  retryButton.addEventListener("click", onUse);
+  downloadButton.addEventListener("click", onDownload);
   discardButton.addEventListener("click", onDiscard);
   return () => {
     startButton.removeEventListener("click", onStart);
     stopButton.removeEventListener("click", onStop);
     useButton.removeEventListener("click", onUse);
+    retryButton.removeEventListener("click", onUse);
+    downloadButton.removeEventListener("click", onDownload);
     discardButton.removeEventListener("click", onDiscard);
+    clearTimeout(revokeTimer);
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    downloadUrl = "";
     recorder.dispose();
     if (state.screenRecorder === recorder) state.screenRecorder = null;
   };
@@ -514,6 +580,7 @@ async function uploadRecordings(files, state, options = {}) {
     uploadController.abort();
     if (isAbortError(error, state.signal) || state.disposed) return;
     setUploadMessage(`${t("new.upload_failed")}${escapeHtml(error.message)}`, true);
+    options.onFailure?.(error);
   } finally {
     state.signal.removeEventListener("abort", abortUploads);
     state.uploadInProgress = false;

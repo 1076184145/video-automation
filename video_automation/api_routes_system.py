@@ -42,13 +42,34 @@ TERMINAL_STATUSES = frozenset({"needs_review", "done", "failed", "canceled"})
 
 # Both tools are invoked with fixed argument lists derived only from the uploaded temporary file.
 SCREEN_CAPTURE_PROBE_TIMEOUT_SECONDS = 60
-SCREEN_CAPTURE_FFMPEG_TIMEOUT_SECONDS = 300
+# Normalization decodes and re-encodes every frame (libvpx-vp9, realtime, cpu-used 6). On a 20-thread desktop a
+# synthetic 1080p recording took about 0.41x its length and 2160p about 1.37x: roughly 0.2 s per megapixel per
+# recorded second. The budget allows four times that for slower machines and busier screens, plus a fixed allowance
+# for start-up and probes, and stays within the minimum and the hard limit.
+SCREEN_CAPTURE_TIMEOUT_BASE_SECONDS = 60.0
+SCREEN_CAPTURE_TIMEOUT_SECONDS_PER_MEGAPIXEL_SECOND = 0.8
+SCREEN_CAPTURE_TIMEOUT_MIN_SECONDS = 120.0
+SCREEN_CAPTURE_TIMEOUT_MAX_SECONDS = 3600.0
+# Browser recordings often have no duration in their header. Without one, assume twice the in-app five-minute
+# recording limit; the hard limit still applies.
+SCREEN_CAPTURE_FALLBACK_DURATION_SECONDS = 600.0
 SCREEN_CAPTURE_DETAIL_LIMIT = 200
 _CAPTURE_PATH_RE = re.compile(r"(?:[A-Za-z]:\\[^\s\"']+|/[^\s\"']+)")
 
 
 class ScreenCaptureError(ValueError):
     """A safe, user-facing rejection of an opted-in browser screen capture."""
+
+
+def screen_capture_timeout_seconds(width: int, height: int, duration: float | None) -> float:
+    """The time one ffmpeg pass over a capture of this size and length may take before it is stopped."""
+    if duration is None or not math.isfinite(duration) or duration <= 0:
+        duration = SCREEN_CAPTURE_FALLBACK_DURATION_SECONDS
+    megapixels = max(int(width), 2) * max(int(height), 2) / 1_000_000
+    budget = SCREEN_CAPTURE_TIMEOUT_BASE_SECONDS + (
+        SCREEN_CAPTURE_TIMEOUT_SECONDS_PER_MEGAPIXEL_SECOND * megapixels * duration
+    )
+    return min(SCREEN_CAPTURE_TIMEOUT_MAX_SECONDS, max(SCREEN_CAPTURE_TIMEOUT_MIN_SECONDS, budget))
 
 
 def _capture_error_detail(stderr: str) -> str:
@@ -396,10 +417,14 @@ class SystemRoutes:
             raise ScreenCaptureError("browser screen capture probe returned invalid data")
         return info
 
-    def _run_capture_ffmpeg(self, command: list[str], stage: str) -> None:
+    def _run_capture_ffmpeg(self, command: list[str], stage: str, timeout: float) -> None:
         try:
-            result = run_command(command, timeout=SCREEN_CAPTURE_FFMPEG_TIMEOUT_SECONDS)
-        except (OSError, subprocess.TimeoutExpired) as exc:
+            result = run_command(command, timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise ScreenCaptureError(
+                f"browser screen capture {stage} timed out after {math.ceil(timeout)} s"
+            ) from exc
+        except OSError as exc:
             raise ScreenCaptureError(f"browser screen capture {stage} could not be completed") from exc
         if result.returncode != 0:
             detail = _capture_error_detail(result.stderr)
@@ -437,6 +462,7 @@ class SystemRoutes:
         width += width % 2
         height += height % 2
         has_audio = bool(_capture_streams(source_info, "audio"))
+        timeout = screen_capture_timeout_seconds(width, height, _capture_duration_seconds(source_info))
 
         # A browser tab can resize while recording. Use one canvas for all decoded frames
         # so later trim and concat filters see a single size and aspect ratio.
@@ -454,7 +480,7 @@ class SystemRoutes:
         if has_audio:
             command.extend(["-map", "0:a:0", "-c:a", "copy"])
         command.extend(["-f", "webm", str(remuxed)])
-        self._run_capture_ffmpeg(command, "normalization")
+        self._run_capture_ffmpeg(command, "normalization", timeout)
 
         duration = _capture_duration_seconds(self._probe_capture_file(remuxed))
         if duration is None:
@@ -474,7 +500,9 @@ class SystemRoutes:
                 "-t", f"{duration:.6f}",
                 "-f", "webm", str(final),
             ]
-            self._run_capture_ffmpeg(command, "silent audio insertion")
+            self._run_capture_ffmpeg(
+                command, "silent audio insertion", screen_capture_timeout_seconds(width, height, duration)
+            )
 
         final_info = self._probe_capture_file(final)
         if not _capture_streams(final_info, "video"):
