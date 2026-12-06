@@ -12,6 +12,7 @@ import {
   updateUploadProgress,
 } from "./new-job-view.js";
 import { removeWithMotion } from "./motion.js";
+import { createScreenRecorder } from "./screen-recording.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { basename, escapeHtml, jobName } from "./utils.js";
 
@@ -47,6 +48,8 @@ export async function renderNewJob(_match, { signal } = {}) {
     disposed: false,
     uploadInProgress: false,
     recordingLoadVersion: 0,
+    screenRecorder: null,
+    screenCleanup: null,
     signal: controller.signal,
   };
   const app = document.getElementById("app");
@@ -79,6 +82,7 @@ export async function renderNewJob(_match, { signal } = {}) {
   bindWizardRail();
   bindNewJobDisclosures();
   bindUploadDropzone(state);
+  state.screenCleanup = bindScreenCapture(state);
   renderBatchList(state);
   selectProjectFromHash(state);
   updateWizardSummary(state);
@@ -89,12 +93,26 @@ export async function renderNewJob(_match, { signal } = {}) {
     }
   };
   document.addEventListener("visibilitychange", handleVisibility);
+  const handlePageHide = () => {
+    state.screenCleanup?.();
+    state.screenCleanup = null;
+  };
+  const handlePageShow = (event) => {
+    if (!event.persisted || state.disposed || state.signal.aborted) return;
+    state.screenCleanup = bindScreenCapture(state);
+  };
+  window.addEventListener("pagehide", handlePageHide);
+  window.addEventListener("pageshow", handlePageShow);
   return () => {
     state.disposed = true;
     state.recordingLoadVersion += 1;
+    state.screenCleanup?.();
+    state.screenCleanup = null;
     controller.abort();
     signal?.removeEventListener("abort", abortSession);
     document.removeEventListener("visibilitychange", handleVisibility);
+    window.removeEventListener("pagehide", handlePageHide);
+    window.removeEventListener("pageshow", handlePageShow);
   };
 }
 
@@ -238,6 +256,145 @@ function bindUploadDropzone(state) {
   });
 }
 
+function bindScreenCapture(state) {
+  const container = document.getElementById("screen-capture");
+  const startButton = document.getElementById("screen-start");
+  const stopButton = document.getElementById("screen-stop");
+  const useButton = document.getElementById("screen-use");
+  const discardButton = document.getElementById("screen-discard");
+  const status = document.getElementById("screen-status");
+  if (!container || !startButton || !stopButton || !useButton || !discardButton || !status) return;
+
+  let phase = "idle";
+  let errorStatus = false;
+  let audioNote = false;
+  const alive = () => !state.disposed && !state.signal.aborted && status.isConnected;
+
+  const setStatus = (message, isError = false) => {
+    if (!alive()) return;
+    status.textContent = message;
+    status.classList.toggle("error", isError);
+    status.classList.toggle("notice", !isError);
+  };
+  const setPhase = (next) => {
+    if (!alive()) return;
+    phase = next;
+    startButton.disabled = next !== "idle";
+    stopButton.disabled = next !== "recording";
+    useButton.disabled = next !== "ready";
+    discardButton.disabled = next !== "ready" && next !== "recording" && next !== "requesting";
+    container.setAttribute("aria-busy", next === "recording" || next === "requesting" || next === "stopping" ? "true" : "false");
+  };
+  const formatTime = (ms) => {
+    const seconds = Math.max(0, Math.floor(ms / 1000));
+    return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+  };
+  const capNote = (reason) => {
+    if (reason === "duration_cap") return ` ${t("new.screen_duration_cap")}`;
+    if (reason === "size_cap") return ` ${t("new.screen_size_cap")}`;
+    if (reason === "source_ended") return ` ${t("new.screen_source_ended")}`;
+    return "";
+  };
+
+  const recorder = createScreenRecorder({
+    onPhase: (next, detail) => {
+      if (!alive()) return;
+      setPhase(next);
+      if (next === "requesting") {
+        errorStatus = false;
+        audioNote = false;
+        setStatus(t("new.screen_requesting"));
+      } else if (next === "recording") {
+        setStatus(t("new.screen_recording").replace("{time}", formatTime(0)));
+      } else if (next === "stopping") {
+        setStatus(t("new.screen_stopping"));
+      } else if (next === "ready") {
+        const size = formatBytes(detail?.size || 0);
+        const note = audioNote ? ` ${t("new.screen_audio_note")}` : "";
+        setStatus(`${t("new.screen_ready").replace("{size}", size)}${capNote(detail?.reason)}${note}`);
+      } else if (next === "idle" && !errorStatus) {
+        setStatus(t("new.screen_idle"));
+      }
+    },
+    onProgress: (elapsed, bytes) => {
+      if (!alive()) return;
+      setStatus(`${t("new.screen_recording").replace("{time}", formatTime(elapsed))} · ${formatBytes(bytes)}`);
+    },
+    onError: (code, error) => {
+      if (!alive()) return;
+      if (code === "no_display_audio") {
+        audioNote = true;
+        return;
+      }
+      const key = {
+        denied: "new.screen_denied",
+        cancelled: "new.screen_cancelled",
+        unavailable: "new.screen_unavailable",
+        unsupported: "new.screen_unsupported",
+        empty: "new.screen_empty",
+        failed: "new.screen_failed",
+      }[code];
+      // Keep the browser error itself; neither its name nor the user's data is dropped.
+      state.screenError = error || null;
+      errorStatus = true;
+      const detail = error?.name ? ` (${error.name})` : "";
+      setStatus(`${t(key || "new.screen_failed")}${detail}`, true);
+    },
+  });
+  state.screenRecorder = recorder;
+  setPhase("idle");
+  setStatus(t("new.screen_idle"));
+
+  const onStart = () => {
+    if (!alive() || phase !== "idle") return;
+    errorStatus = false;
+    state.screenError = null;
+    // getDisplayMedia must be reached in the same user gesture.
+    void recorder.start().catch((error) => {
+      if (!alive()) return;
+      state.screenError = error;
+      errorStatus = true;
+      setStatus(`${t("new.screen_failed")}${error?.name ? ` (${error.name})` : ""}`, true);
+    });
+  };
+  const onStop = () => { if (alive()) recorder.stop("manual"); };
+  const onUse = async () => {
+    if (!alive() || phase !== "ready" || useButton.disabled) return;
+    const blob = recorder.getBlob();
+    if (!blob) return;
+    const filename = "screen-recording-" + Date.now() + "-" + crypto.randomUUID().slice(0, 8) + ".webm";
+    const file = new File([blob], filename, { type: blob.type || "video/webm" });
+    useButton.disabled = true;
+    discardButton.disabled = true;
+    try {
+      const imported = await uploadRecordings([file], state, { screenCapture: true });
+      if (!alive() || !imported) return;
+      recorder.consume();
+      const profile = document.getElementById("workflow-profile");
+      const review = document.getElementById("new-job-form")?.elements.render_review;
+      if (profile?.value === "" && review) {
+        review.checked = true;
+        updateWizardSummary(state);
+      }
+    } finally {
+      if (alive() && phase === "ready") setPhase("ready");
+    }
+  };
+  const onDiscard = () => { if (alive()) recorder.discard(); };
+  startButton.addEventListener("click", onStart);
+  stopButton.addEventListener("click", onStop);
+  useButton.addEventListener("click", onUse);
+  discardButton.addEventListener("click", onDiscard);
+  return () => {
+    startButton.removeEventListener("click", onStart);
+    stopButton.removeEventListener("click", onStop);
+    useButton.removeEventListener("click", onUse);
+    discardButton.removeEventListener("click", onDiscard);
+    recorder.dispose();
+    if (state.screenRecorder === recorder) state.screenRecorder = null;
+  };
+}
+
 async function uploadRecordings(files, state, options = {}) {
   const dropzone = document.getElementById("upload-dropzone");
   if (!dropzone || state.disposed || state.signal.aborted) return;
@@ -322,7 +479,7 @@ async function uploadRecordings(files, state, options = {}) {
         if (state.disposed) return;
         progress.set(index, percent);
         renderProgress(false);
-      }, { signal: uploadController.signal });
+      }, { signal: uploadController.signal, screenCapture: options.screenCapture });
       if (state.disposed || uploadController.signal.aborted) return;
       if (payload.path) {
         uploaded.push(payload.path);
@@ -341,6 +498,7 @@ async function uploadRecordings(files, state, options = {}) {
     if (state.disposed || state.signal.aborted) return;
     setUploadMessage(`${t("new.upload_done")} ${totalAdded} ${t("new.batch_files")}`);
     await loadRecordings(state);
+    return totalAdded > 0;
   } catch (error) {
     uploadController.abort();
     if (isAbortError(error, state.signal) || state.disposed) return;

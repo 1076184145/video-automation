@@ -3,16 +3,36 @@ import { excludeDamagedRange } from "./damaged-range.js";
 import { syncKeptTranscript } from "./transcript-editor.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { formatClipTimeInput, parseClipTime } from "./clip-time.js";
-import { t } from "./i18n.js";
+import { renderAiDisclosure } from "./ai-disclosure.js";
+import { providerErrorMessageKey } from "./provider-errors.js";
+import { localizedErrorMessage, t } from "./i18n.js";
 import { animateContentRefresh, removeWithMotion } from "./motion.js";
 import { clearReviewDraft, createDraftSaver } from "./review-drafts.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { escapeHtml, formatTime } from "./utils.js";
-export function renderClips(cuts, feedback) {
+export function renderClips(cuts, feedback, llmStatus = { configured: true }) {
   const clips = cuts?.clips || [];
   if (!clips.length) return `<div class="empty">${t("job.no_clips")}</div>`;
   const feedbackByClip = clipFeedbackMap(feedback);
   return `
+    <details class="ai-cut-draft-editor">
+      <summary>${t("job.ai_cut_draft_title")}</summary>
+      <p class="muted">${t("job.ai_cut_draft_hint")}</p>
+      ${llmStatus.configured
+        ? (llmStatus.local
+          ? `<div class="notice ai-disclosure">${t("ai.local_text")}</div>`
+          : renderAiDisclosure("text"))
+        : `<div class="notice warning">${escapeHtml(t(llmStatus.messageKey || "ai.error.llm_model_missing"))}</div>`}
+      <label class="field" for="ai-cut-draft-instruction">${t("job.ai_cut_draft_instruction")}
+        <textarea id="ai-cut-draft-instruction" maxlength="500" rows="2"></textarea>
+      </label>
+      <div class="clip-toolbar">
+        <button class="button compact-button" id="generate-ai-cut-draft" type="button" ${llmStatus.configured ? "" : "disabled"}>${t("job.ai_cut_draft_generate")}</button>
+        <button class="button compact-button" id="load-ai-cut-draft" type="button" disabled>${t("job.ai_cut_draft_load")}</button>
+        <div id="ai-cut-draft-message" role="status" aria-live="polite"></div>
+      </div>
+      <div id="ai-cut-draft-result"></div>
+    </details>
     <details class="damaged-range-editor">
       <summary>${t("job.damage_range")}</summary>
       <p class="muted">${t("job.damage_help")}</p>
@@ -91,10 +111,21 @@ function clipFeedbackMap(feedback) {
 
 export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = () => {}, getCutsVersion = () => null) {
   let draggedRow = null;
+  let aiProposal = null;
+  function warnStaleAiProposal() {
+    if (!aiProposal) return;
+    const load = root.querySelector("#load-ai-cut-draft");
+    if (aiBaselineMatchesRows(root, aiProposal.baseline)) {
+      if (load) load.disabled = !Array.isArray(aiProposal.suggestions) || aiProposal.suggestions.length === 0;
+      return;
+    }
+    if (load) load.disabled = true;
+    showAiCutDraftMessage(root, t("job.ai_cut_draft_stale"), true);
+  }
   let lastSelectedIndex = -1;
   let inputSnapshot = null;
   const draft = createDraftSaver(jobName, "cuts", () => collectEditedClips(root), 250, getCutsVersion);
-  const draftSaver = { ...draft, schedule() { draft.schedule(); syncKeptTranscript(root); } };
+  const draftSaver = { ...draft, schedule() { draft.schedule(); syncKeptTranscript(root); warnStaleAiProposal(); } };
   const history = createClipHistory(root, () => {
     const damageMessage = root.querySelector("#damage-range-message");
     if (damageMessage) damageMessage.textContent = "";
@@ -227,6 +258,9 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
           return;
         }
         draftSaver.cancel();
+        aiProposal = null;
+        const appliedLoad = root.querySelector("#load-ai-cut-draft");
+        if (appliedLoad) appliedLoad.disabled = true;
         clearReviewDraft(jobName, "cuts");
         try {
           await API.rerunStage(jobName, "render_review");
@@ -239,6 +273,7 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
         showToast(t("job.save_cuts_preview"), "success");
         await reload();
       } catch (error) {
+        aiProposal = null;
         const code = error.payload?.error?.code;
         if (code === "cuts_version_conflict" || code === "cuts_version_required") {
           const message = t(code === "cuts_version_conflict" ? "job.cuts_version_conflict" : "job.cuts_version_required");
@@ -252,6 +287,74 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
       } finally {
         setButtonLoading(button, false);
       }
+    } else if (e.target.id === "generate-ai-cut-draft") {
+      const button = e.target;
+      const expectedVersion = getCutsVersion();
+      if (!expectedVersion) {
+        showAiCutDraftMessage(root, t("job.ai_cut_draft_requires_version"), true);
+        return;
+      }
+      const instruction = root.querySelector("#ai-cut-draft-instruction")?.value || "";
+      aiProposal = null;
+      clearAiCutDraftUi(root);
+      setButtonLoading(button, true, t("common.loading"));
+      try {
+        const proposal = await API.generateAiCutDraft(jobName, {
+          expected_version: expectedVersion,
+          instruction
+        });
+        if (!button.isConnected || getCutsVersion() !== expectedVersion) return;
+        aiProposal = proposal;
+        renderAiCutDraftResult(root, proposal);
+        warnStaleAiProposal();
+        if (aiBaselineMatchesRows(root, proposal.baseline)) {
+          showAiCutDraftMessage(root, t("job.ai_cut_draft_generated"));
+        } else {
+          showAiCutDraftMessage(root, t("job.ai_cut_draft_stale"), true);
+          const load = root.querySelector("#load-ai-cut-draft");
+          if (load) load.disabled = true;
+        }
+      } catch (error) {
+        const code = error.payload?.error?.code;
+        if (code === "cuts_version_conflict" || code === "cuts_version_required") {
+          const message = t(code === "cuts_version_conflict" ? "job.cuts_version_conflict" : "job.cuts_version_required");
+          const box = root.querySelector("#ai-cut-draft-message");
+          if (box) box.innerHTML = `<div class="error">${escapeHtml(message)} <button type="button" id="reload-latest-cuts" class="button compact-button">${escapeHtml(t("job.cuts_version_reload"))}</button></div>`;
+          showToast(message, "error");
+        } else {
+          const message = aiCutDraftErrorMessage(error);
+          showAiCutDraftMessage(root, message, true);
+          showToast(message, "error");
+        }
+      } finally {
+        setButtonLoading(button, false);
+      }
+    } else if (e.target.id === "load-ai-cut-draft") {
+      if (!aiProposal) return;
+      if (getCutsVersion() !== aiProposal.cuts_version || !aiBaselineMatchesRows(root, aiProposal.baseline)) {
+        showAiCutDraftMessage(root, t("job.ai_cut_draft_stale"), true);
+        showToast(t("job.ai_cut_draft_stale"), "warning");
+        return;
+      }
+      const rows = Array.from(root.querySelectorAll("[data-clip-row]"));
+      const indices = [...new Set((aiProposal.suggestions || []).map((item) => Number(item.index)))]
+        .filter((index) => Number.isInteger(index) && index >= 0 && index < rows.length)
+        .sort((a, b) => b - a);
+      if (!indices.length) {
+        showToast(t("job.ai_cut_draft_no_suggestions"), "warning");
+        return;
+      }
+      aiProposal = null;
+      history.push();
+      for (const index of indices) {
+        rows[index].querySelector('[data-field="keep"]').checked = false;
+      }
+      refreshClipRowNumbers(root);
+      setEditing(true);
+      draftSaver.schedule();
+      const loaded = t("job.ai_cut_draft_loaded").replace("{count}", String(indices.length));
+      showAiCutDraftMessage(root, loaded);
+      showToast(loaded, "success");
     } else if (e.target.closest("[data-remove-clip]")) {
       history.push();
       setEditing(true);
@@ -563,6 +666,62 @@ function collectEditedSubtitle(row) {
     subtitle_text: value,
     subtitle_override: true
   };
+}
+function showAiCutDraftMessage(root, message, isError = false) {
+  const box = root.querySelector("#ai-cut-draft-message");
+  if (!box) return;
+  box.innerHTML = `<div class="${isError ? "error" : "notice"}">${escapeHtml(message)}</div>`;
+}
+
+function clearAiCutDraftUi(root) {
+  showAiCutDraftMessage(root, "");
+  const result = root.querySelector("#ai-cut-draft-result");
+  if (result) result.innerHTML = "";
+  const load = root.querySelector("#load-ai-cut-draft");
+  if (load) load.disabled = true;
+}
+
+function aiCutDraftErrorMessage(error) {
+  const code = error.payload?.error?.code || "";
+  const providerKey = providerErrorMessageKey(error.message, code);
+  if (providerKey && t(providerKey) !== providerKey) return t(providerKey);
+  return localizedErrorMessage(error, `${t("job.ai_cut_draft_failed")}${error.message}`);
+}
+
+function aiBaselineMatchesRows(root, baseline) {
+  if (!Array.isArray(baseline)) return false;
+  const rows = Array.from(root.querySelectorAll("[data-clip-row]"));
+  if (rows.length !== baseline.length) return false;
+  const close = (actual, expected) => {
+    const number = Number(expected);
+    return Number.isFinite(actual) && Number.isFinite(number) && Math.abs(actual - number) < 0.0011;
+  };
+  return baseline.every((item, index) => {
+    if (!item || item.index !== index) return false;
+    const row = rows[index];
+    const keep = row.querySelector('[data-field="keep"]')?.checked !== false;
+    const start = parseClipTime(row.querySelector('[data-field="start"]')?.value);
+    const end = parseClipTime(row.querySelector('[data-field="end"]')?.value);
+    return item.keep === keep && close(start, item.start) && close(end, item.end);
+  });
+}
+
+function renderAiCutDraftResult(root, proposal) {
+  const box = root.querySelector("#ai-cut-draft-result");
+  if (!box) return;
+  if (!Array.isArray(proposal?.suggestions) || proposal.insufficient_evidence) {
+    box.innerHTML = `<p class="muted">${escapeHtml(t("job.ai_cut_draft_no_evidence"))}</p>`;
+    return;
+  }
+  const suggestions = proposal.suggestions;
+  const counts = t("job.ai_cut_draft_counts")
+    .replace("{candidates}", String(proposal.candidate_count ?? 0))
+    .replace("{suggestions}", String(suggestions.length))
+    .replace("{remaining}", String(proposal.remaining_count ?? 0));
+  const items = suggestions.length
+    ? `<ul>${suggestions.map((item) => `<li>#${Number(item.index) + 1} (${formatTime(item.start)}–${formatTime(item.end)}): ${escapeHtml(item.reason || "")}</li>`).join("")}</ul>`
+    : `<p class="muted">${escapeHtml(t("job.ai_cut_draft_no_suggestions"))}</p>`;
+  box.innerHTML = `<p class="muted">${escapeHtml(counts)}</p>${items}`;
 }
 
 export function setClipMessage(message, isError = false) {

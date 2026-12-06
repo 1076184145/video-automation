@@ -6,7 +6,7 @@ import { renderJobDetailTabs } from "./detail-tabs.js";
 import { syncCutAuditionAudio } from "./cut-audition.js";
 import { renderCutEvidence } from "./cut-evidence.js";
 import { renderTimelineLegend, setPreviewOrientation } from "./detail-layout.js";
-import { renderEnhancements } from "./enhancement-panel.js";
+import { llmConfigurationStatus, renderEnhancements } from "./enhancement-panel.js";
 import { errorHintHtml } from "./error-hints.js";
 import { t } from "./i18n.js";
 import { animateContentRefresh } from "./motion.js";
@@ -301,7 +301,7 @@ export function updateJobDetailView(
   }
 
   if (!isEditingClips) {
-    safeRenderHtml("section-clips", () => renderClips(cuts, payload.feedback));
+    safeRenderHtml("section-clips", () => renderClips(cuts, payload.feedback, llmConfigurationStatus(payload.health?.settings || {})));
   }
   syncKeptTranscript(document);
 
