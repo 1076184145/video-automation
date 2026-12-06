@@ -62,6 +62,32 @@ def read_cuts_snapshot(job_dir: Path) -> CutsSnapshot:
     return CutsSnapshot(cuts=parsed, version=hashlib.sha256(raw).hexdigest())
 
 
+def read_cuts_file_version(job_dir: Path) -> str:
+    """The version of cuts.json's exact bytes, without parsing them.
+
+    For a valid file this equals ``read_cuts_snapshot(job_dir).version``. An empty or corrupt file still has a
+    stable version, so a replacement can be checked against the bytes it was planned to replace.
+    """
+    try:
+        raw = (job_dir / "cuts.json").read_bytes()
+    except FileNotFoundError:
+        return MISSING_CUTS_VERSION
+    return hashlib.sha256(raw).hexdigest()
+
+
+@contextmanager
+def cut_replace_if_unchanged(job_dir: Path, expected_file_version: str) -> Iterator[None]:
+    """Hold the shared job lock while checking that cuts.json still has the bytes read at the start, then
+    yield for the caller's atomic write. Unlike ``cut_write_if_current`` this also accepts a file that does not
+    parse, so a forced replan can replace an empty or corrupt cuts.json. Raises CutsVersionConflict if the
+    bytes changed. Do not use from code that already holds ``job_save_lock(job_dir)``."""
+    with job_save_lock(job_dir):
+        current = read_cuts_file_version(job_dir)
+        if current != expected_file_version:
+            raise CutsVersionConflict(expected_file_version, current)
+        yield
+
+
 def require_cuts_version(job_dir: Path, expected_version: str) -> CutsSnapshot:
     """Verify ``expected_version`` against disk. The caller must already hold the job lock."""
     if not is_cuts_version(expected_version):

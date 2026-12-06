@@ -6,7 +6,13 @@ from typing import Any
 
 from . import native_cuts
 from .config import Settings
-from .cuts_version import CutsVersionConflict, cut_write_if_current, read_cuts_snapshot, stamp_cuts_revision
+from .cuts_version import (
+    CutsVersionConflict,
+    cut_replace_if_unchanged,
+    read_cuts_file_version,
+    read_cuts_snapshot,
+    stamp_cuts_revision,
+)
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 
 logger = logging.getLogger(__name__)
@@ -113,9 +119,17 @@ def generate_cuts(
     min_clip_seconds: float = 2.0,
     merge_gap_seconds: float = 1.5,
 ) -> dict[str, Any]:
-    snapshot = read_cuts_snapshot(job_dir)
-    if snapshot.cuts is not None and (job_dir / "cuts.md").exists() and not force:
-        return snapshot.cuts
+    # The exact bytes found now are what this plan may replace. An empty or corrupt cuts.json is kept unless
+    # the replan was explicitly forced (a stage rerun always is); a plain run must not overwrite it silently.
+    base_file_version = read_cuts_file_version(job_dir)
+    try:
+        cached = read_cuts_snapshot(job_dir).cuts
+    except ValueError as exc:
+        if not force:
+            raise ValueError(f"{exc}. Rerun cut planning to regenerate cuts.json.") from exc
+        cached = None
+    if cached is not None and (job_dir / "cuts.md").exists() and not force:
+        return cached
 
     silence_payload = _read_json(job_dir / "silence.json")
     freeze_payload = _read_json(job_dir / "freeze.json")
@@ -196,7 +210,9 @@ def generate_cuts(
         ],
     }
     try:
-        with cut_write_if_current(job_dir, snapshot.version):
+        # Replace only the bytes this plan started from; newer cuts written meanwhile (a save, a restore,
+        # another plan) win. read_cuts_snapshot raises ValueError if those newer bytes are not valid cuts.
+        with cut_replace_if_unchanged(job_dir, base_file_version):
             write_cuts_payload(job_dir, payload)
     except CutsVersionConflict:
         current = read_cuts_snapshot(job_dir).cuts
