@@ -427,22 +427,34 @@ class SystemRoutes:
     def _normalize_screen_capture(self, source: Path, cleanup_paths: list[Path]) -> Path:
         settings = self.api_context.settings
         source_info = self._probe_capture_file(source)
-        if not _capture_streams(source_info, "video"):
+        video_streams = _capture_streams(source_info, "video")
+        if not video_streams:
             raise ScreenCaptureError("browser screen capture has no video track")
+        width = video_streams[0].get("width")
+        height = video_streams[0].get("height")
+        if type(width) is not int or type(height) is not int or not (2 <= width <= 7680 and 2 <= height <= 4320):
+            raise ScreenCaptureError("browser screen capture dimensions are unsupported")
+        width += width % 2
+        height += height % 2
         has_audio = bool(_capture_streams(source_info, "audio"))
 
-        # The browser often omits the Matroska Duration element. A stream-copy remux derives it
-        # from packet timestamps and writes it into the container without touching real tracks.
+        # A browser tab can resize while recording. Use one canvas for all decoded frames
+        # so later trim and concat filters see a single size and aspect ratio.
+        canvas = (
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
+        )
         remuxed = self._new_capture_temp(source, cleanup_paths)
         command = [
             str(settings.ffmpeg_path), "-hide_banner", "-loglevel", "error", "-y",
             "-f", "webm", "-i", str(source),
-            "-map", "0:v:0", "-c:v", "copy",
+            "-map", "0:v:0", "-vf", canvas, "-c:v", "libvpx-vp9",
+            "-deadline", "realtime", "-cpu-used", "6", "-crf", "20", "-b:v", "0", "-row-mt", "1",
         ]
         if has_audio:
             command.extend(["-map", "0:a:0", "-c:a", "copy"])
         command.extend(["-f", "webm", str(remuxed)])
-        self._run_capture_ffmpeg(command, "remux")
+        self._run_capture_ffmpeg(command, "normalization")
 
         duration = _capture_duration_seconds(self._probe_capture_file(remuxed))
         if duration is None:
