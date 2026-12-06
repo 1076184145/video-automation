@@ -78,6 +78,7 @@ export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsH
               <small>${t("new.screen_note")}</small>
             </div>
             <div class="clip-toolbar" role="group" aria-label="${t("new.screen_controls_label")}">
+              <label class="check"><input type="checkbox" id="screen-mic" /> ${t("new.screen_mic_label")}</label>
               <button class="button primary" id="screen-start" type="button" aria-controls="screen-status">${t("new.screen_start")}</button>
               <button class="button" id="screen-stop" type="button" aria-controls="screen-status" disabled>${t("new.screen_stop")}</button>
               <button class="button" id="screen-use" type="button" aria-controls="screen-status" disabled>${t("new.screen_use")}</button>

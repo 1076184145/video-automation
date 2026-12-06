@@ -202,6 +202,8 @@ export const zh = {
   "new.screen_empty": "录制结束但没有数据，请重试。",
   "new.screen_failed": "录制失败：",
   "new.screen_audio_note": "浏览器未包含音频；实际采集内容由共享选择器决定。",
+  "new.screen_mic_label": "添加麦克风旁白",
+  "new.screen_mic_note": "麦克风旁白未能启动（权限被拒绝或没有可用麦克风），屏幕录制将继续但不包含麦克风声音。",
   "new.whisper_language": "转写语言",
   "new.language_chinese": "中文",
   "new.language_english": "英文",

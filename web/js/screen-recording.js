@@ -52,6 +52,10 @@ export function createScreenRecorder(callbacks = {}) {
   let blob = null;
   let stopReason = "manual";
   let lastError = null;
+  // Audio sources are kept alive while mixing; releaseAudio() is the single
+  // teardown point for every path that ends a session.
+  let audioSources = [];
+  let audioContext = null;
 
   function emit(nextPhase, detail) {
     if (disposed) return;
@@ -82,6 +86,55 @@ export function createScreenRecorder(callbacks = {}) {
     if (!media) return;
     for (const track of media.getTracks()) {
       try { track.stop(); } catch { /* already stopped */ }
+    }
+  }
+
+  function releaseAudio() {
+    for (const track of audioSources) {
+      try { track.stop(); } catch { /* already stopped */ }
+    }
+    audioSources = [];
+    closeMixer();
+  }
+
+  function closeMixer() {
+    if (audioContext) {
+      const context = audioContext;
+      audioContext = null;
+      try {
+        const closing = context.close();
+        if (closing && typeof closing.catch === "function") closing.catch(noop);
+      } catch { /* already closed */ }
+    }
+  }
+
+  // One audio track in, whatever the source count: the recorder/normalizer
+  // keeps working without needing to know how many sources were combined.
+  function routeAudio(displayAudio, micAudio) {
+    if (!displayAudio && !micAudio) return null;
+    if (!displayAudio || !micAudio) return displayAudio || micAudio;
+    try {
+      const AudioContextCtor = globalThis.AudioContext || globalThis.webkitAudioContext;
+      if (!AudioContextCtor) throw new Error("Web Audio is not available");
+      const context = new AudioContextCtor();
+      audioContext = context;
+      const destination = context.createMediaStreamDestination();
+      const displaySource = context.createMediaStreamSource(new MediaStream([displayAudio]));
+      const micSource = context.createMediaStreamSource(new MediaStream([micAudio]));
+      displaySource.connect(destination);
+      micSource.connect(destination);
+      if (context.state === "suspended" && typeof context.resume === "function") {
+        try { void context.resume().catch(noop); } catch { /* ignore */ }
+      }
+      const mixed = destination.stream.getAudioTracks()[0];
+      if (!mixed) throw new Error("The audio mixer did not create a track");
+      return mixed;
+    } catch (error) {
+      // Continue with system audio if mixing is unavailable.
+      closeMixer();
+      micAudio.stop();
+      onError("mic_unavailable", error);
+      return displayAudio;
     }
   }
 
@@ -123,6 +176,7 @@ export function createScreenRecorder(callbacks = {}) {
     clearTimer();
     detachTrackListener();
     stopAllTracks(stream);
+    releaseAudio();
     resetRecorderHandlers();
     recorder = null;
     stream = null;
@@ -151,6 +205,7 @@ export function createScreenRecorder(callbacks = {}) {
     if (phase === "requesting") {
       stopRequested = true;
       stopReason = reason;
+      stopAllTracks(stream);
       return;
     }
     if (phase !== "recording" || !recorder || recorder.state === "inactive") return;
@@ -163,8 +218,9 @@ export function createScreenRecorder(callbacks = {}) {
     }
   }
 
-  async function start() {
+  async function start(options = {}) {
     if (disposed || phase !== "idle") return false;
+    const micRequested = Boolean(options.microphone);
     emit("requesting");
     const mediaDevices = globalThis.navigator?.mediaDevices;
     if (!mediaDevices?.getDisplayMedia || typeof MediaRecorder === "undefined") {
@@ -186,6 +242,8 @@ export function createScreenRecorder(callbacks = {}) {
       const code = error?.name === "NotAllowedError" ? "denied"
         : error?.name === "AbortError" ? "cancelled"
           : error?.name === "NotFoundError" ? "unavailable" : "failed";
+      stopRequested = false;
+      discardRequested = false;
       fail(code, error);
       emit("idle");
       return false;
@@ -193,6 +251,7 @@ export function createScreenRecorder(callbacks = {}) {
 
     if (disposed || stopRequested) {
       stopAllTracks(displayStream);
+      releaseAudio();
       stopRequested = false;
       discardRequested = false;
       emit("idle");
@@ -203,21 +262,73 @@ export function createScreenRecorder(callbacks = {}) {
     const video = displayStream.getVideoTracks()[0] || null;
     if (!selectedType || !video) {
       stopAllTracks(displayStream);
+      releaseAudio();
       fail("unsupported", new Error("No supported WebM video recorder is available"));
       emit("idle");
       return false;
     }
-    if (!displayStream.getAudioTracks().length) onError("no_display_audio", null);
 
+    // Keep the selected display reachable while microphone permission is pending.
     stream = displayStream;
+    videoTrack = video;
+    videoTrack.addEventListener("ended", handleTrackEnded);
+    const displayAudio = displayStream.getAudioTracks()[0] || null;
+    if (displayAudio) audioSources.push(displayAudio);
+
+    let micAudio = null;
+    if (micRequested && mediaDevices.getUserMedia) {
+      let micStream;
+      try {
+        // getUserMedia runs after the display choice, so getDisplayMedia keeps
+        // its user gesture. A failure here never aborts the screen recording.
+        micStream = await mediaDevices.getUserMedia({ audio: true });
+      } catch (error) {
+        onError("mic_unavailable", error);
+      }
+      if (micStream) {
+        if (disposed || stopRequested) {
+          // Cancelled while the permission prompt was open: drop late tracks.
+          stopAllTracks(micStream);
+        } else {
+          micAudio = micStream.getAudioTracks()[0] || null;
+          for (const track of micStream.getTracks()) {
+            if (track.kind === "audio") audioSources.push(track);
+            else { try { track.stop(); } catch { /* ignore */ } }
+          }
+          if (!micAudio) onError("mic_unavailable", new Error("No microphone audio track was granted"));
+        }
+      }
+    } else if (micRequested) {
+      onError("mic_unavailable", new Error("Microphone capture is not supported in this browser"));
+    }
+
+    if (disposed || stopRequested || video.readyState === "ended") {
+      detachTrackListener();
+      stopAllTracks(displayStream);
+      stream = null;
+      releaseAudio();
+      stopRequested = false;
+      discardRequested = false;
+      emit("idle");
+      return false;
+    }
+
+    if (!displayAudio && !micAudio) onError("no_display_audio", null);
+    const audioTrack = routeAudio(displayAudio, micAudio);
+    // Keep the original stream when the display track is used as-is; only
+    // build a new stream when the recorder needs a different audio track.
+    stream = audioTrack && audioTrack !== displayAudio
+      ? new MediaStream([video, audioTrack])
+      : displayStream;
     videoTrack = video;
     mimeType = selectedType;
     try {
       recorder = new MediaRecorder(stream, { mimeType: selectedType });
     } catch (error) {
       stopAllTracks(stream);
+      releaseAudio();
       stream = null;
-      videoTrack = null;
+      detachTrackListener();
       mimeType = "";
       fail("unsupported", error);
       emit("idle");
@@ -229,7 +340,6 @@ export function createScreenRecorder(callbacks = {}) {
       stop("failed");
     };
     recorder.onstop = finalize;
-    videoTrack.addEventListener("ended", handleTrackEnded);
 
     try {
       recorder.start(SCREEN_RECORDING_LIMITS.chunkMs);
@@ -237,6 +347,7 @@ export function createScreenRecorder(callbacks = {}) {
       detachTrackListener();
       resetRecorderHandlers();
       stopAllTracks(stream);
+      releaseAudio();
       stream = null;
       recorder = null;
       mimeType = "";
@@ -262,8 +373,8 @@ export function createScreenRecorder(callbacks = {}) {
   function discard() {
     if (disposed) return;
     if (phase === "requesting") {
-      stopRequested = true;
       discardRequested = true;
+      stop("discard");
       return;
     }
     if (phase === "recording" || phase === "stopping") {
@@ -290,6 +401,7 @@ export function createScreenRecorder(callbacks = {}) {
       }
     }
     stopAllTracks(stream);
+    releaseAudio();
     stopRequested = false;
     discardRequested = false;
     recorder = null;

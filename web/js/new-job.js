@@ -268,6 +268,7 @@ function bindScreenCapture(state) {
   let phase = "idle";
   let errorStatus = false;
   let audioNote = false;
+  let micNote = false;
   const alive = () => !state.disposed && !state.signal.aborted && status.isConnected;
 
   const setStatus = (message, isError = false) => {
@@ -295,6 +296,9 @@ function bindScreenCapture(state) {
     if (reason === "source_ended") return ` ${t("new.screen_source_ended")}`;
     return "";
   };
+  // A denied/unavailable microphone is a note, not a recording failure: it is
+  // shown when recording begins and again on the ready status.
+  const micNoteText = () => (micNote ? ` ${t("new.screen_mic_note")}` : "");
 
   const recorder = createScreenRecorder({
     onPhase: (next, detail) => {
@@ -303,14 +307,15 @@ function bindScreenCapture(state) {
       if (next === "requesting") {
         errorStatus = false;
         audioNote = false;
+        micNote = false;
         setStatus(t("new.screen_requesting"));
       } else if (next === "recording") {
-        setStatus(t("new.screen_recording").replace("{time}", formatTime(0)));
+        setStatus(`${t("new.screen_recording").replace("{time}", formatTime(0))}${micNoteText()}`);
       } else if (next === "stopping") {
         setStatus(t("new.screen_stopping"));
       } else if (next === "ready") {
         const size = formatBytes(detail?.size || 0);
-        const note = audioNote ? ` ${t("new.screen_audio_note")}` : "";
+        const note = `${audioNote ? ` ${t("new.screen_audio_note")}` : ""}${micNoteText()}`;
         setStatus(`${t("new.screen_ready").replace("{size}", size)}${capNote(detail?.reason)}${note}`);
       } else if (next === "idle" && !errorStatus) {
         setStatus(t("new.screen_idle"));
@@ -318,12 +323,16 @@ function bindScreenCapture(state) {
     },
     onProgress: (elapsed, bytes) => {
       if (!alive()) return;
-      setStatus(`${t("new.screen_recording").replace("{time}", formatTime(elapsed))} · ${formatBytes(bytes)}`);
+      setStatus(`${t("new.screen_recording").replace("{time}", formatTime(elapsed))} · ${formatBytes(bytes)}${micNoteText()}`);
     },
     onError: (code, error) => {
       if (!alive()) return;
       if (code === "no_display_audio") {
         audioNote = true;
+        return;
+      }
+      if (code === "mic_unavailable") {
+        micNote = true;
         return;
       }
       const key = {
@@ -349,8 +358,10 @@ function bindScreenCapture(state) {
     if (!alive() || phase !== "idle") return;
     errorStatus = false;
     state.screenError = null;
-    // getDisplayMedia must be reached in the same user gesture.
-    void recorder.start().catch((error) => {
+    // getDisplayMedia must be reached in the same user gesture; the mic option
+    // is only read here and requested later, after the display choice.
+    const microphone = Boolean(document.getElementById("screen-mic")?.checked);
+    void recorder.start({ microphone }).catch((error) => {
       if (!alive()) return;
       state.screenError = error;
       errorStatus = true;

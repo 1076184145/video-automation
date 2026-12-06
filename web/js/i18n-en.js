@@ -203,6 +203,8 @@ export const en = {
   "new.screen_empty": "The recording ended without any data. Try again.",
   "new.screen_failed": "Recording failed: ",
   "new.screen_audio_note": "The browser did not include audio; sharing controls what is captured.",
+  "new.screen_mic_label": "Add microphone narration",
+  "new.screen_mic_note": "Microphone narration could not start (permission denied or no microphone available); the screen recording continues without it.",
   "new.upload_progress": "Upload progress",
   "new.profile": "Workflow Profile",
   "new.profile_quick_label": "Quick platform profiles",
