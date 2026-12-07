@@ -98,7 +98,7 @@ def _parse_capture_seconds(value: Any) -> float | None:
         if len(parts) != 3:
             return None
         try:
-            number = sum(float(part) * multiplier for part, multiplier in zip(parts, (3600, 60, 1)))
+            number = sum(float(part) * multiplier for part, multiplier in zip(parts, (3600, 60, 1), strict=True))
         except ValueError:
             return None
     else:
