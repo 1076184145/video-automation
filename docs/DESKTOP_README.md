@@ -40,6 +40,15 @@ This installs:
 
 The optional `audiowaveform.exe` tool can also be placed in `tools\bin`.
 
+## Check processing speed
+
+Open **Health** before your first job. CPU transcription can take longer than the video, and the first use of a model may download its weights. GPU acceleration is configured separately for speech transcription and video encoding.
+
+- If the Standard bundle reports a missing transcription backend, choose **External CLI** under **Transcription backend** and set **Whisper CLI executable** to an existing OpenAI Whisper `whisper.exe`.
+  If the dependency notice blocks startup, create or edit `.env` beside the application. Set `WHISPER_BACKEND=cli` and `WHISPER_BIN=C:\path\to\whisper.exe` using the actual executable path, then reopen the app.
+  In the Python environment that installed that `whisper.exe`, run `python -c "import torch; print(torch.cuda.is_available())"`. `True` means that PyTorch can use CUDA.
+- **Video encoding.** With a supported NVIDIA GPU and FFmpeg build, choose `h264_nvenc` under **Video encoder** in **Settings** and confirm the NVENC check passes in **Health**.
+
 ## Configuration
 
 Use the in-app Settings page for common paths and API keys. You can also edit `.env` next to the executable.
