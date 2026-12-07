@@ -5,6 +5,7 @@
 #endif
 #define MyAppPublisher "Video Automation"
 #define MyAppExeName "VideoAutomationStandard.exe"
+#define MyFinishedLabel "Setup has installed [name].%n%nOpen Health before your first job. CPU transcription can take longer than the video. See README_DESKTOP.md for GPU setup.%n%n首次处理前请打开「健康检查」。CPU 转写耗时可能超过视频时长，GPU 设置见 README_DESKTOP.md。"
 #define MySourceDir "..\dist\VideoAutomationStandard"
 #if !FileExists(AddBackslash(SourcePath) + MySourceDir + "\README_DESKTOP.md")
   #error The bundle has no README_DESKTOP.md. Build with tools\build_installer.ps1, which renders the guide first.
@@ -33,6 +34,10 @@ SetupLogging=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Messages]
+FinishedLabel={#MyFinishedLabel}
+FinishedLabelNoIcons={#MyFinishedLabel}
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked

@@ -25,6 +25,8 @@ Turn a long local recording into a reviewed short video with transcript, subtitl
 
 The basic workflow does not require an API key. The responsive workspace supports light/dark themes, compact review filters, and separate batch-add and deletion controls in New Job.
 
+CPU transcription can take longer than the video, and the first use of a model may download its weights. Open **Health** before your first job and check the GPU settings for transcription and encoding. [Windows GPU setup guide](docs/DESKTOP_README.md#check-processing-speed)
+
 ### Run from source
 
 Requirements:
