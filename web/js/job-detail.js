@@ -574,7 +574,8 @@ export async function renderJobDetail(match, { signal } = {}) {
           bindReviewActions(app, name, () => load(true)),
           bindJobActions(app, name, () => load(true)),
           bindRevisionHistory(app, name, () => load(true), () => cutsEditorVersion, followTranscriptSave),
-          // keepClipEdits: the rows hold unsaved edits made after a save, so the reload must not replace them.
+          // keepClipEdits: the rows hold unsaved edits made after a save, or a drag or delete is still running on
+          // them, so the reload must not replace them.
           bindClipEditor(app, name, ({ keepClipEdits = false } = {}) => {
             if (!keepClipEdits) isEditingClips = false;
             return load(true);

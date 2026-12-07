@@ -7,7 +7,7 @@ import { renderAiDisclosure } from "./ai-disclosure.js";
 import { providerErrorMessageKey } from "./provider-errors.js";
 import { localizedErrorMessage, t } from "./i18n.js";
 import { animateContentRefresh, removeWithMotion } from "./motion.js";
-import { clearReviewDraft, createDraftSaver } from "./review-drafts.js";
+import { clearReviewDraft, createDraftSaver, loadReviewDraft } from "./review-drafts.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { escapeHtml, formatTime } from "./utils.js";
 export function renderClips(cuts, feedback, llmStatus = { configured: true }) {
@@ -124,8 +124,38 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
   }
   let lastSelectedIndex = -1;
   let inputSnapshot = null;
+  // A drag, or a delete waiting for its confirmation or removal animation, works on the rows across events and
+  // awaits, so it freezes them from its start: the clips count as being edited (a page reload then keeps the
+  // rows), and a reload this editor starts while one runs keeps them too.
+  let rowOperations = 0;
+  // A dragged row that left the page gets no dragend here; it no longer holds the rows.
+  const rowOperationRunning = () => Boolean(draggedRow?.isConnected) || rowOperations > 0;
+  const holdRowsDuring = async (operation) => {
+    rowOperations += 1;
+    setEditing(true);
+    try {
+      return await operation();
+    } finally {
+      rowOperations -= 1;
+    }
+  };
+  // Set when the page closes this editor. A save, drag or delete still running then finishes without touching
+  // the rows, the message or the draft: the page may show another view (or another job) by then, and reading its
+  // rows would store them as this job's draft. Closing the editor stores the rows it had (draftSaver.dispose).
+  let disposed = false;
   const draft = createDraftSaver(jobName, "cuts", () => collectEditedClips(root), 250, getCutsVersion);
-  const draftSaver = { ...draft, schedule() { draft.schedule(); syncKeptTranscript(root); warnStaleAiProposal(); } };
+  const draftSaver = {
+    ...draft,
+    schedule() {
+      if (disposed) return;
+      draft.schedule();
+      syncKeptTranscript(root);
+      warnStaleAiProposal();
+    },
+    flush() {
+      if (!disposed) draft.flush();
+    },
+  };
   const history = createClipHistory(root, () => {
     const damageMessage = root.querySelector("#damage-range-message");
     if (damageMessage) damageMessage.textContent = "";
@@ -218,18 +248,21 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
     } else if (e.target.id === "batch-delete-clips") {
       const rows = selectedClipRows(root);
       if (!rows.length) return showToast(t("job.no_selected_clips"), "warning");
-      const confirmed = await confirmAction(t("job.batch_delete_confirm").replace("{count}", String(rows.length)), {
-        title: t("job.batch_delete"),
-        confirmLabel: t("common.delete"),
-        cancelLabel: t("common.cancel"),
+      await holdRowsDuring(async () => {
+        const confirmed = await confirmAction(t("job.batch_delete_confirm").replace("{count}", String(rows.length)), {
+          title: t("job.batch_delete"),
+          confirmLabel: t("common.delete"),
+          cancelLabel: t("common.cancel"),
+        });
+        if (!confirmed || disposed) return;
+        history.push();
+        await Promise.all(rows.map((row) => removeWithMotion(row, { collapse: false })));
+        if (disposed) return;
+        refreshClipRowNumbers(root);
+        setEditing(true);
+        draftSaver.schedule();
+        setClipMessage(t("job.batch_delete_done").replace("{count}", String(rows.length)));
       });
-      if (!confirmed) return;
-      history.push();
-      await Promise.all(rows.map((row) => removeWithMotion(row, { collapse: false })));
-      refreshClipRowNumbers(root);
-      setEditing(true);
-      draftSaver.schedule();
-      setClipMessage(t("job.batch_delete_done").replace("{count}", String(rows.length)));
     } else if (e.target.id === "reload-latest-cuts") {
       const confirmed = await confirmAction(t("job.cuts_version_discard_confirm"), {
         title: t("job.cuts_version_reload"),
@@ -255,7 +288,7 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
         // version: written to the draft at once (the draft timer may not have fired yet), kept in the rows while
         // the page reloads, and named in the message.
         const keepLaterEdits = () => {
-          if (!rowsDifferFrom(root, submitted)) return false;
+          if (disposed || !rowsDifferFrom(root, submitted)) return false;
           try { draftSaver.flush(); } catch { /* an in-progress invalid value: the rows keep it */ }
           setEditing(true);
           setClipMessage(escapeHtml(t("job.cuts_version_changed_during_save")));
@@ -266,9 +299,12 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
           showToast(t("job.cuts_version_changed_during_save"), "warning");
           return;
         }
+        // A page closed during the save stored its rows as the draft: later edits in it are kept the same way.
+        const closedDraft = disposed ? loadReviewDraft(jobName, "cuts") : null;
+        if (closedDraft && JSON.stringify(closedDraft.data) !== submitted) return;
         draftSaver.cancel();
         aiProposal = null;
-        const appliedLoad = root.querySelector("#load-ai-cut-draft");
+        const appliedLoad = disposed ? null : root.querySelector("#load-ai-cut-draft");
         if (appliedLoad) appliedLoad.disabled = true;
         clearReviewDraft(jobName, "cuts");
         let previewStarted = true;
@@ -283,10 +319,11 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
           await reload({ keepClipEdits: true });
           return;
         }
-        if (previewStarted) setClipMessage(previewMessage);
+        if (previewStarted && !disposed) setClipMessage(previewMessage);
         showToast(previewMessage, previewStarted ? "success" : "warning");
         const rows = root.querySelector("#clip-editor-body");
-        await reload();
+        // A drag or delete still running keeps its rows through the reload; it marks its edit when it ends.
+        await reload({ keepClipEdits: rowOperationRunning() });
         // The reload replaces the rows only if nothing was edited while it ran; rows it kept may hold such edits.
         if (root.querySelector("#clip-editor-body") === rows && keepLaterEdits()) {
           showToast(t("job.cuts_version_changed_during_save"), "warning");
@@ -296,11 +333,11 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
         const code = error.payload?.error?.code;
         if (code === "cuts_version_conflict" || code === "cuts_version_required") {
           const message = t(code === "cuts_version_conflict" ? "job.cuts_version_conflict" : "job.cuts_version_required");
-          setClipMessage(`${escapeHtml(message)} <button type="button" id="reload-latest-cuts" class="button compact-button">${escapeHtml(t("job.cuts_version_reload"))}</button>`, true);
+          if (!disposed) setClipMessage(`${escapeHtml(message)} <button type="button" id="reload-latest-cuts" class="button compact-button">${escapeHtml(t("job.cuts_version_reload"))}</button>`, true);
           showToast(message, "error");
         } else {
           const message = `${t("job.save_cuts_failed")}${error.message}`;
-          setClipMessage(escapeHtml(message), true);
+          if (!disposed) setClipMessage(escapeHtml(message), true);
           showToast(message, "error");
         }
       } finally {
@@ -375,11 +412,14 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
       showAiCutDraftMessage(root, loaded);
       showToast(loaded, "success");
     } else if (e.target.closest("[data-remove-clip]")) {
+      const row = e.target.closest("[data-clip-row]");
       history.push();
-      setEditing(true);
-      await removeWithMotion(e.target.closest("[data-clip-row]"), { collapse: false });
-      refreshClipRowNumbers(root);
-      draftSaver.schedule();
+      await holdRowsDuring(async () => {
+        await removeWithMotion(row, { collapse: false });
+        if (disposed) return;
+        refreshClipRowNumbers(root);
+        draftSaver.schedule();
+      });
     }
   };
   const dragStart = (event) => {
@@ -390,6 +430,7 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
     }
     history.push();
     draggedRow = row;
+    setEditing(true); // from the start of the drag: dragover moves rows before dragend marks the edit
     row.classList.add("dragging");
     event.dataTransfer.effectAllowed = "move";
     event.dataTransfer.setData("text/plain", "");
@@ -468,7 +509,8 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
     root.removeEventListener("drop", drop);
     root.removeEventListener("dragend", dragEnd);
     disposeHorizontalScroll();
-    draftSaver.dispose();
+    disposed = true;
+    draftSaver.dispose(); // stores a pending draft from this editor's rows, still on the page
   };
 }
 
