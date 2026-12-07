@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
@@ -10,6 +11,9 @@ from typing import Any
 from .config import Settings
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .profanity import apply_replacements, censor_text
+from .timeline_mapping import frame_number, project_frame_spans, timeline_spans
+from .timeline_mapping import kept_clips as _kept_clips
+from .timeline_mapping import remap_segments as _remap_segments_to_clips
 
 CLIP_EXPORT_LIMIT = 100
 
@@ -89,12 +93,13 @@ def _export_premiere(
     fps = _fps(media_manifest)
     width = _manifest_dimension(media_manifest, "width") or 1920
     height = _manifest_dimension(media_manifest, "height") or 1080
-    duration = _duration_for_source(job_dir, media_manifest, source, timeline_clips)
+    duration = _duration_for_source(media_manifest, source, timeline_clips)
 
     if force or not timeline_path.exists():
-        _write_fcp7_xml(timeline_path, source, source_mode, timeline_clips, fps=fps, width=width, height=height, duration=duration)
+        _write_fcp7_xml(timeline_path, source, timeline_clips, fps=fps, width=width, height=height, duration=duration)
     if force or not subtitles_path.exists():
-        _write_clipped_srt(settings, job_dir, subtitles_path, timeline_clips if source_mode == "original" else [{"start": 0.0, "end": duration, "duration": duration}])
+        # The rendered fallback already contains the edits, but the transcript uses original time.
+        _write_clipped_srt(settings, job_dir, subtitles_path, clips)
     if force or not readme_path.exists():
         write_text_atomic(readme_path, _premiere_readme(source, source_mode))
 
@@ -167,7 +172,6 @@ def _export_jianying(
 def _write_fcp7_xml(
     output_path: Path,
     source: Path,
-    source_mode: str,
     clips: list[dict[str, float]],
     *,
     fps: float,
@@ -176,8 +180,9 @@ def _write_fcp7_xml(
     duration: float,
 ) -> None:
     timebase, ntsc = _timebase(fps)
-    source_duration_frames = _frames(duration, timebase)
-    timeline_duration_frames = sum(_frames(float(clip["duration"]), timebase) for clip in clips)
+    frames = project_frame_spans(timeline_spans(clips), timebase, ntsc, duration)
+    source_duration_frames = max(1, frame_number(duration, timebase, ntsc))
+    timeline_duration_frames = frames[-1][1] if frames else 0
     xmeml = ET.Element("xmeml", {"version": "4"})
     sequence = ET.SubElement(xmeml, "sequence", {"id": "sequence-1"})
     ET.SubElement(sequence, "name").text = f"{source.stem} - Video Automation"
@@ -189,11 +194,7 @@ def _write_fcp7_xml(
     audio = ET.SubElement(media, "audio")
     audio_track = ET.SubElement(audio, "track")
 
-    cursor = 0
-    for index, clip in enumerate(clips, start=1):
-        clip_frames = _frames(float(clip["duration"]), timebase)
-        in_frame = _frames(float(clip["start"]), timebase) if source_mode == "original" else 0
-        out_frame = in_frame + clip_frames
+    for index, (start_frame, end_frame, in_frame, out_frame) in enumerate(frames, start=1):
         video_id = f"clipitem-v{index}"
         audio_id = f"clipitem-a{index}"
         _clipitem(
@@ -201,8 +202,8 @@ def _write_fcp7_xml(
             video_id,
             source,
             index,
-            cursor,
-            cursor + clip_frames,
+            start_frame,
+            end_frame,
             in_frame,
             out_frame,
             source_duration_frames,
@@ -219,8 +220,8 @@ def _write_fcp7_xml(
             audio_id,
             source,
             index,
-            cursor,
-            cursor + clip_frames,
+            start_frame,
+            end_frame,
             in_frame,
             out_frame,
             source_duration_frames,
@@ -232,7 +233,6 @@ def _write_fcp7_xml(
             linked_id=video_id,
             full_file_definition=False,
         )
-        cursor += clip_frames
 
     tree = ET.ElementTree(xmeml)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -332,32 +332,6 @@ def _transcript_segments(transcript: dict[str, Any]) -> list[dict[str, Any]]:
     return segments
 
 
-def _remap_segments_to_clips(segments: list[dict[str, Any]], clips: list[dict[str, float]]) -> list[dict[str, Any]]:
-    remapped = []
-    offset = 0.0
-    for clip in clips:
-        clip_start = float(clip["start"])
-        clip_end = float(clip["end"])
-        if clip.get("subtitle_override"):
-            text = str(clip.get("subtitle_text") or "").strip()
-            if text:
-                remapped.append({"start": round(offset, 3), "end": round(offset + float(clip["duration"]), 3), "text": text})
-            offset += float(clip["duration"])
-            continue
-        for segment in segments:
-            overlap_start = max(float(segment["start"]), clip_start)
-            overlap_end = min(float(segment["end"]), clip_end)
-            if overlap_end <= overlap_start:
-                continue
-            remapped.append({
-                "start": round(offset + (overlap_start - clip_start), 3),
-                "end": round(offset + (overlap_end - clip_start), 3),
-                "text": segment["text"],
-            })
-        offset += float(clip["duration"])
-    return remapped
-
-
 def _copy_segment(settings: Settings, source: Path, output: Path, start: float, duration: float) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     result = subprocess.run([
@@ -390,8 +364,8 @@ def _premiere_source_and_clips(job_dir: Path, manifest: dict[str, Any], clips: l
     if fallback is None:
         raise RuntimeError("source media is missing and final.mp4/review.mp4 is not available")
     duration = _duration_for_rendered(job_dir, fallback)
-    if duration <= 0:
-        duration = sum(float(clip.get("duration") or 0.0) for clip in clips)
+    if not math.isfinite(duration) or duration <= 0:
+        duration = timeline_spans(clips)[-1].output_end
     return fallback, "rendered_fallback", [{"start": 0.0, "end": duration, "duration": duration, "keep": True}]
 
 
@@ -410,11 +384,16 @@ def _preferred_rendered_video(job_dir: Path) -> Path | None:
     return None
 
 
-def _duration_for_source(job_dir: Path, manifest: dict[str, Any], source: Path, clips: list[dict[str, float]]) -> float:
+def _duration_for_source(manifest: dict[str, Any], source: Path, clips: list[dict[str, float]]) -> float:
     original = _original_source(manifest)
     if original and source.resolve() == original.resolve():
-        return float(manifest.get("duration_seconds") or max((clip["end"] for clip in clips), default=0.0))
-    return _duration_for_rendered(job_dir, source)
+        try:
+            duration = float(manifest.get("duration_seconds") or 0)
+        except (TypeError, ValueError, OverflowError):
+            duration = 0.0
+        if math.isfinite(duration) and duration > 0:
+            return duration
+    return max((clip["end"] for clip in clips), default=0.0)
 
 
 def _duration_for_rendered(job_dir: Path, source: Path) -> float:
@@ -426,26 +405,6 @@ def _duration_for_rendered(job_dir: Path, source: Path) -> float:
             except (TypeError, ValueError):
                 pass
     return 0.0
-
-
-def _kept_clips(cuts: dict[str, Any]) -> list[dict[str, float]]:
-    clips = []
-    for raw in cuts.get("clips", []):
-        if not isinstance(raw, dict) or not raw.get("keep", True):
-            continue
-        try:
-            start = float(raw["start"])
-            end = float(raw["end"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if end <= start:
-            continue
-        clip = dict(raw)
-        clip["start"] = round(start, 3)
-        clip["end"] = round(end, 3)
-        clip["duration"] = round(end - start, 3)
-        clips.append(clip)
-    return sorted(clips, key=lambda item: item["start"])
 
 
 def _normalize_targets(targets: list[str] | None) -> list[str]:
@@ -500,19 +459,15 @@ def _fps(manifest: dict[str, Any]) -> float:
         value = float(manifest.get("fps") or 30.0)
     except (TypeError, ValueError):
         return 30.0
-    return value if value > 0 else 30.0
+    return value if math.isfinite(value) and value > 0 else 30.0
 
 
 def _timebase(fps: float) -> tuple[int, bool]:
     ntsc_rates = {23.976: 24, 29.97: 30, 59.94: 60}
     for ntsc_fps, timebase in ntsc_rates.items():
-        if abs(fps - ntsc_fps) < 0.05:
+        if abs(fps - ntsc_fps) < 0.005:
             return timebase, True
     return max(1, int(round(fps))), False
-
-
-def _frames(seconds: float, timebase: int) -> int:
-    return max(1, int(round(max(0.0, seconds) * timebase)))
 
 
 def _rate(parent: ET.Element, timebase: int, ntsc: bool) -> None:

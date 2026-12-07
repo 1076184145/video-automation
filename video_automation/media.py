@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import wave
@@ -41,7 +42,17 @@ DECODE_ERROR_PATTERNS = (
 )
 
 
-def run_command(args: list[str], *, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
+def run_command(
+    args: list[str], *, timeout: float | None = None, stop_process_tree: bool = False
+) -> subprocess.CompletedProcess[str]:
+    """Run a command and capture bounded output.
+
+    With ``stop_process_tree``, a timeout (or an interruption) stops the command's whole process tree, not only the
+    process started here. A launcher such as a Chocolatey shim runs the real ffmpeg as a child: stopping just the
+    launcher would leave that child running, still holding its input and output files.
+    """
+    if stop_process_tree:
+        return _run_command_stopping_tree(args, timeout)
     with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
         try:
             result = subprocess.run(
@@ -60,6 +71,53 @@ def run_command(args: list[str], *, timeout: int | None = None) -> subprocess.Co
             _read_bounded_output(stdout_file),
             _read_bounded_output(stderr_file),
         )
+
+
+def _run_command_stopping_tree(args: list[str], timeout: float | None) -> subprocess.CompletedProcess[str]:
+    with tempfile.TemporaryFile() as stdout_file, tempfile.TemporaryFile() as stderr_file:
+        # POSIX: a new session makes the command the leader of a process group that can be stopped as a whole.
+        # Windows: taskkill /T follows the child processes while the launcher is still alive.
+        options: dict[str, Any] = {} if os.name == "nt" else {"start_new_session": True}
+        process = subprocess.Popen(args, stdout=stdout_file, stderr=stderr_file, **options)
+        try:
+            returncode = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired as exc:
+            _stop_process_tree(process)
+            exc.stdout = _read_bounded_output(stdout_file)
+            exc.stderr = _read_bounded_output(stderr_file)
+            raise
+        except BaseException:
+            _stop_process_tree(process)
+            raise
+        return subprocess.CompletedProcess(
+            args,
+            returncode,
+            _read_bounded_output(stdout_file),
+            _read_bounded_output(stderr_file),
+        )
+
+
+def _stop_process_tree(process: subprocess.Popen[bytes]) -> None:
+    if process.poll() is None:
+        if os.name == "nt":
+            try:
+                subprocess.run(
+                    ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=30,
+                    check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                logger.warning("Could not stop the process tree of %s", process.pid)
+        else:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+    if process.poll() is None:
+        process.kill()
+    process.wait()
 
 
 def _read_bounded_output(handle) -> str:  # type: ignore[no-untyped-def]

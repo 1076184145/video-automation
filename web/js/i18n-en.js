@@ -181,6 +181,37 @@ export const en = {
   "new.batch_limit_hint": "Up to {count} files",
   "new.upload_too_many": "Browser upload accepts up to {count} files at once. Paste local paths or split the batch for large sets.",
   "new.upload_too_large": "This upload totals {size}, above the {limit} limit. Use local path import or split the batch.",
+  "new.screen_title": "Record this screen",
+  "new.screen_note": "Capture a window or screen in the browser. The clip stays local until you choose Use recording.",
+  "new.screen_controls_label": "Screen recording controls",
+  "new.screen_start": "Start recording",
+  "new.screen_stop": "Stop recording",
+  "new.screen_use": "Use recording",
+  "new.screen_discard": "Discard recording",
+  "new.screen_idle": "No screen recording yet.",
+  "new.screen_requesting": "Choose a screen or window in the browser picker…",
+  "new.screen_recording": "Recording… {time}",
+  "new.screen_stopping": "Finishing the recording…",
+  "new.screen_ready": "Recording ready ({size}). Nothing is uploaded until you choose Use recording.",
+  "new.screen_duration_cap": "Recording stopped at the time limit.",
+  "new.screen_size_cap": "Recording stopped at the size limit.",
+  "new.screen_source_ended": "Sharing ended in the browser.",
+  "new.screen_denied": "Screen sharing was denied. No recording was made; you can try again.",
+  "new.screen_cancelled": "Screen sharing was cancelled. No recording was made.",
+  "new.screen_unavailable": "No screen or window was available to share.",
+  "new.screen_unsupported": "This browser cannot record WebM video. Try a current Chrome, Edge, or Firefox.",
+  "new.screen_empty": "The recording ended without any data. Try again.",
+  "new.screen_failed": "Recording failed: ",
+  "new.screen_importing": "Importing the recording. A long or high-resolution recording can take several minutes to prepare.",
+  "new.screen_import_failed": "The recording could not be imported.",
+  "new.screen_import_failed_reason": "The recording could not be imported: {reason}.",
+  "new.screen_import_kept": "The original recording is still on this page until you leave it: retry the import or download the original WebM.",
+  "new.screen_recovery_label": "Recording import recovery",
+  "new.screen_retry": "Retry import",
+  "new.screen_download": "Download original WebM",
+  "new.screen_audio_note": "The browser did not include audio; sharing controls what is captured.",
+  "new.screen_mic_label": "Add microphone narration",
+  "new.screen_mic_note": "Microphone narration could not start (permission denied or no microphone available); the screen recording continues without it.",
   "new.upload_progress": "Upload progress",
   "new.profile": "Workflow Profile",
   "new.profile_quick_label": "Quick platform profiles",
@@ -317,6 +348,21 @@ export const en = {
   "job.save_cuts_ok": "Clips saved. Old previews were invalidated; rerun preview or final render.",
   "job.save_cuts_preview": "Clips saved. Preview render has started automatically.",
   "job.save_cuts_failed": "Save clips failed: ",
+  "job.ai_cut_draft_title": "AI rough-cut review",
+  "job.ai_cut_draft_hint": "Review the saved kept clips using bounded transcript text. Suggestions only drop clips; nothing is saved until you press Save Clips.",
+  "job.ai_cut_draft_instruction": "Optional instruction (up to 500 characters)",
+  "job.ai_cut_draft_generate": "Generate suggestions",
+  "job.ai_cut_draft_load": "Load suggestions into editor",
+  "job.ai_cut_draft_counts": "{candidates} candidates · {suggestions} drop suggestions · {remaining} kept",
+  "job.ai_cut_draft_no_suggestions": "No clips were suggested for removal.",
+  "job.ai_cut_draft_no_evidence": "Not enough transcript evidence to suggest changes. No clips were changed.",
+  "job.ai_cut_draft_generated": "Suggestions ready. Review them and load them into the editor if they fit; save clips to apply.",
+  "job.ai_cut_draft_loaded": "Loaded {count} drop suggestions. One undo restores the previous edit.",
+  "job.ai_cut_draft_stale": "Your local edits no longer match the saved baseline for these suggestions. They were not applied.",
+  "job.ai_cut_draft_requires_version": "Load the saved cuts before generating suggestions.",
+  "job.ai_cut_draft_failed": "Could not generate suggestions: ",
+  "error.ai_cut_draft_invalid": "The AI response was invalid. No clips were changed.",
+  "error.ai_cut_draft_instruction_invalid": "The instruction must be text of at most 500 characters.",
   "job.rerun_started": "Stage rerun started.",
   "job.rerun_failed": "Rerun failed: ",
   "job.no_preview": "No preview video yet",
@@ -1090,6 +1136,57 @@ Object.assign(en, {
   "settings.option.local": "Local Hugging Face",
   "settings.option.nf4": "NF4 4-bit (recommended)",
   "settings.recommendation.reason.local_ai": "The selected provider runs on this machine and does not require an API key."
+});
+
+Object.assign(en, {
+  "cut_evidence.title": "Cut evidence",
+  "cut_evidence.empty": "There are no cut joins to review.",
+  "cut_evidence.join": "Join",
+  "cut_evidence.side.left": "Left source time",
+  "cut_evidence.side.right": "Right source time",
+  "cut_evidence.words.none": "No nearby timed words.",
+  "cut_evidence.word.straddles": "Straddles this edge",
+  "cut_evidence.silence.unknown": "Silence detection is unavailable.",
+  "cut_evidence.silence.outside": "No detected silence at this edge.",
+  "cut_evidence.silence.inside": "Inside a detected silent interval",
+  "cut_evidence.wave.peak": "Local waveform peak",
+  "cut_evidence.words.unavailable": "Word-level timing is unavailable."
+});
+
+Object.assign(en, {
+  "cut_audition.left": "Play left source audio",
+  "cut_audition.right": "Play right source audio",
+  "cut_audition.unavailable": "Source audio unavailable for this interval",
+  "cut_audition.stop": "Stop audition",
+  "cut_audition.error": "Could not play source audio",
+  "cut_audition.pending": "Loading source audio…",
+  "cut_audition.playingLeft": "Playing left source audio",
+  "cut_audition.playingRight": "Playing right source audio",
+  "cut_audition.stopped": "Audition stopped",
+  "cut_audition.done": "Audition finished",
+  "cut_audition.mismatch": "Source audio duration does not match the job file"
+});
+
+Object.assign(en, {
+  "preview_map.cut_shortcut_unavailable": "Render the current cuts to use editing shortcuts at the preview playhead.",
+  "preview_map.output": "Edited",
+  "preview_map.source": "Source",
+  "preview_map.occurrence": "Clip {index}",
+  "preview_map.source_seconds": "Source time (seconds)",
+  "preview_map.find": "Find in edited video",
+  "preview_map.unavailable": "Render the preview again to enable source and edited time mapping.",
+  "preview_map.no_occurrence": "This source position is absent from the edited video.",
+  "preview_map.stale_cuts": "The cuts shown here differ from the rendered video. Render the current cuts to link these boundaries."
+});
+
+Object.assign(en, {
+  "job.cuts_version_conflict": "The saved cuts no longer match the version this draft is based on. This window’s draft is kept.",
+  "job.cuts_version_required": "This draft has no saved base version. Load the latest cuts before saving.",
+  "job.cuts_version_reload": "Load latest cuts",
+  "job.cuts_version_discard_confirm": "Discard the draft in this window and load the latest saved cuts?",
+  "job.cuts_version_reload_before_restore": "Load the latest cuts before restoring a revision.",
+  "job.cuts_version_changed_during_save": "The submitted cuts were saved. Edits made during the save are not saved yet; save again to keep them.",
+  "job.cuts_version_preview_failed": "Cuts saved. Preview rendering could not be started."
 });
 
 export default en;

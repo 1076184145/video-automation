@@ -385,7 +385,10 @@ def process_job(
                     resource_wait_callback=on_wait,
                     resource_acquired_callback=on_acquired,
                     control_callback=control_callback,
-                    refresh_web_preview=False,
+                    # A review-only rerun skips the separate web preview stage.
+                    refresh_web_preview=(
+                        not expand_selected_dependencies and stage_selection == {"render_review"}
+                    ),
                 ),
             )
 

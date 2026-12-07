@@ -28,7 +28,9 @@ from .clip_state import (
     RefinementAttempt,
 )
 from .config import Settings
+from .cuts_version import CutsVersionConflict, read_cuts_snapshot
 from .io_utils import read_json_file
+from .job_save_lock import job_save_lock
 from .task_queue import QueueControlRequested
 
 
@@ -43,9 +45,12 @@ def refine_clip_boundaries(
     control_callback: Callable[[], str | None] | None = None,
 ) -> dict[str, Any]:
     """Run a bounded deterministic Think-Act-Observe loop over clip windows."""
-    cuts = read_json_file(job_dir / "cuts.json")
-    transcript = read_json_file(job_dir / "transcript.json")
-    if not isinstance(cuts, dict):
+    with job_save_lock(job_dir):
+        snapshot = read_cuts_snapshot(job_dir)
+        transcript = read_json_file(job_dir / "transcript.json")
+        existing = _load_state(job_dir / "clip_refinement.json", snapshot.version)
+    cuts = snapshot.cuts
+    if cuts is None:
         raise RuntimeError("cuts.json is missing or invalid")
     if not isinstance(transcript, dict):
         transcript = {}
@@ -75,7 +80,6 @@ def refine_clip_boundaries(
         },
     )
     windows_fingerprint = clip_windows_fingerprint(original_windows)
-    existing = _load_state(job_dir / "clip_refinement.json")
     if (
         not force
         and existing is not None
@@ -169,7 +173,10 @@ def refine_clip_boundaries(
         seen.add(output_fingerprint)
         state.current_windows = output_windows
         state.changed = state.current_windows != state.original_windows
-        persist_refinement_state(job_dir, state)
+        try:
+            persist_refinement_state(job_dir, state, expected_version=snapshot.version)
+        except CutsVersionConflict as conflict:
+            return _stale_refinement(conflict)
 
     if state.final_report is None:
         state.final_report = _evaluate(
@@ -194,8 +201,19 @@ def refine_clip_boundaries(
         cuts,
     )
     state.changed = state.current_windows != state.original_windows
-    commit_refined_cuts(job_dir, cuts, state)
+    try:
+        commit_refined_cuts(job_dir, cuts, state, expected_version=snapshot.version)
+    except CutsVersionConflict as conflict:
+        return _stale_refinement(conflict)
     return state.to_dict()
+
+
+def _stale_refinement(conflict: CutsVersionConflict) -> dict[str, Any]:
+    return {
+        "status": "needs_review",
+        "stop_reason": "cuts_version_conflict",
+        "cuts_version": conflict.current_version,
+    }
 
 
 def _evaluate(
@@ -254,9 +272,11 @@ def _check_control(
         raise QueueControlRequested(action)
 
 
-def _load_state(path: Path) -> ClipRefinementState | None:
+def _load_state(path: Path, cuts_version: str) -> ClipRefinementState | None:
     payload = read_json_file(path)
     if not isinstance(payload, dict):
+        return None
+    if payload.get("status") == "running" and payload.get("base_cuts_version") != cuts_version:
         return None
     try:
         return ClipRefinementState.from_dict(payload)

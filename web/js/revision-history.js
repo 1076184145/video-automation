@@ -22,10 +22,11 @@ export function renderRevisionHistory(revisions = []) {
     </div>`;
 }
 
-export function bindRevisionHistory(root, jobName, reload) {
+export function bindRevisionHistory(root, jobName, reload, getCutsVersion = () => null, onTranscriptSaved = () => {}) {
   const handler = async (event) => {
     const button = event.target?.closest?.("[data-restore-revision]");
     if (!button) return;
+    const expectedCutsVersion = getCutsVersion();
     const confirmed = await confirmAction(t("revisions.restore_confirm"), {
       title: t("revisions.restore"),
       confirmLabel: t("revisions.restore"),
@@ -37,15 +38,23 @@ export function bindRevisionHistory(root, jobName, reload) {
     try {
       const revision = await API.getRevision(jobName, button.dataset.restoreRevision);
       if (revision.kind === "transcript") {
-        await API.updateTranscript(jobName, revision.payload?.segments || []);
+        const result = await API.updateTranscript(jobName, revision.payload?.segments || []);
+        // A restored transcript is a transcript save: a clip draft follows it only once it is saved (not 202).
+        if (!result?.pending) {
+          try { onTranscriptSaved(result); } catch { /* the transcript itself is restored */ }
+        }
       } else if (revision.kind === "cuts") {
-        await API.updateCuts(jobName, revision.payload?.clips || []);
+        await API.updateCuts(jobName, revision.payload?.clips || [], expectedCutsVersion);
       }
       clearReviewDraft(jobName, revision.kind);
       showToast(t("revisions.restored"), "success");
       await reload();
     } catch (error) {
-      showToast(`${t("revisions.restore_failed")} ${error.message}`, "error");
+      const code = error.payload?.error?.code;
+      const message = code === "cuts_version_conflict" || code === "cuts_version_required"
+        ? t("job.cuts_version_reload_before_restore")
+        : `${t("revisions.restore_failed")} ${error.message}`;
+      showToast(message, "error");
     } finally {
       setButtonLoading(button, false);
     }

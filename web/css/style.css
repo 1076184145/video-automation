@@ -818,6 +818,24 @@ body.is-resizing-detail {
 
 /* Timeline */
 .timeline-wrap { position: relative; }
+/* Cut evidence */
+.cut-evidence-panel { margin-top: 16px; }
+.cut-evidence-item { margin-bottom: 8px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.cut-evidence-item > summary { padding: 10px 14px; cursor: pointer; font-weight: 600; }
+.cut-evidence-item > summary:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+.cut-evidence-join { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 12px; padding: 0 14px 14px; }
+.cut-evidence-side { padding: 10px 12px; border-radius: var(--radius-md); background: var(--bg-hover); overflow-wrap: anywhere; }
+.cut-evidence-side h4 { margin: 0 0 8px; }
+.cut-evidence-side p { margin: 6px 0 0; }
+.cut-evidence-words { margin: 0; padding-inline-start: 1.2em; }
+.cut-audition-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 10px; }
+.cut-evidence-side [data-cut-audition-side] { margin-bottom: 8px; }
+.preview-location { margin-top: 12px; }
+.preview-clock, .preview-location-form, .preview-occurrences { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.preview-clock { font-variant-numeric: tabular-nums; }
+.preview-location-form, .preview-occurrences:not(:empty) { margin: 8px 0; }
+.preview-location-form input { width: 8rem; }
+.preview-location [hidden] { display: none; }
 .section-head.compact { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
 .section-head.compact h2 { margin: 0; }
 .timeline-controls { display: inline-flex; align-items: center; gap: 10px; color: var(--text-muted); font-size: 13px; }
@@ -1479,6 +1497,8 @@ canvas.timeline.is-panning { cursor: grabbing; }
 .upload-progress-head strong { color: var(--accent-text); font-family: var(--font-mono); }
 
 .batch-box { display: grid; gap: 10px; }
+/* Screen capture: the import recovery row (Retry, Download original) shows only after a failed import. */
+.screen-capture .clip-toolbar[hidden] { display: none; }
 .batch-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text-primary); }
 .batch-list { display: grid; gap: 8px; max-height: 220px; overflow: auto; padding-right: 4px; }
 .batch-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-md); }

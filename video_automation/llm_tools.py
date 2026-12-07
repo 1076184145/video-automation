@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
+from .cuts_version import CutsVersionConflict, cut_write_if_current, read_cuts_snapshot, stamp_cuts_revision
 from .io_utils import read_json_file, write_json_atomic
 from .llm_output import (
     StructuredOutputError,
@@ -188,6 +189,10 @@ def generate_highlights(settings: Settings, job_dir: Path, *, force: bool = Fals
         if cached is not None:
             return cached
     attempt_path = job_dir / "highlights_attempt.json"
+    try:
+        expected_cuts_version = read_cuts_snapshot(job_dir).version
+    except (OSError, ValueError):
+        expected_cuts_version = None
     started_at = datetime.now().isoformat(timespec="seconds")
     attempt = {
         "status": "running",
@@ -218,9 +223,19 @@ def generate_highlights(settings: Settings, job_dir: Path, *, force: bool = Fals
         "generated_at": datetime.now().isoformat(timespec="seconds"),
     })
     write_json_atomic(output_path, payload)
-    _attach_highlights_to_cuts(job_dir, payload)
+    cuts_update = {}
+    if expected_cuts_version is not None:
+        try:
+            _attach_highlights_to_cuts(job_dir, payload, expected_cuts_version=expected_cuts_version)
+        except CutsVersionConflict:
+            cuts_update["cuts_update_skipped"] = "cuts_version_conflict"
+        except (OSError, ValueError):
+            cuts_update["cuts_update_skipped"] = "cuts_snapshot_unavailable"
+    else:
+        cuts_update["cuts_update_skipped"] = "cuts_snapshot_unavailable"
     write_json_atomic(attempt_path, {
         **attempt,
+        **cuts_update,
         "status": "done",
         "completed_at": datetime.now().isoformat(timespec="seconds"),
         "highlight_count": len(payload.get("highlights") or []),
@@ -1136,37 +1151,41 @@ def _highlights_schema() -> dict[str, Any]:
     }
 
 
-def _attach_highlights_to_cuts(job_dir: Path, highlights: dict[str, Any]) -> None:
-    cuts_path = job_dir / "cuts.json"
-    cuts = read_json_file(cuts_path)
-    if not cuts:
-        return
-    semantic = highlights.get("highlights", [])
-    if not isinstance(semantic, list):
-        return
-    clips = []
-    for clip in cuts.get("clips", []):
-        value = dict(clip)
-        matches = _semantic_matches_for_clip(value, semantic)
-        semantic_score = max((float(item.get("score") or 0.0) for item in matches), default=0.0)
-        structure_score = float(value.get("content_score") or 0.0)
-        value["semantic_score"] = round(semantic_score, 1)
-        value["semantic_reasons"] = [str(item.get("reason") or "").strip() for item in matches if str(item.get("reason") or "").strip()][:3]
-        value["semantic_recommended_use"] = [str(item.get("recommended_use") or "").strip() for item in matches if str(item.get("recommended_use") or "").strip()][:3]
-        value["final_score"] = round(structure_score * 0.4 + semantic_score * 0.6, 1)
-        value["recommendation"] = "strong_keep" if value["final_score"] >= 70 else "review" if value["final_score"] >= 42 else "trim_candidate"
-        clips.append(value)
-    ranked = sorted(clips, key=lambda item: float(item.get("final_score") or 0), reverse=True)
-    ranks = {id(item): index for index, item in enumerate(ranked, start=1)}
-    for item in clips:
-        item["final_rank"] = ranks[id(item)]
-    cuts["clips"] = clips
-    cuts["semantic_highlights"] = semantic
-    cuts["content_scoring"] = {
-        "method": "0.4*structure_score+0.6*semantic_score",
-        "note": "Final scores rank clips for review; they do not auto-delete or reorder media.",
-    }
-    write_json_atomic(cuts_path, cuts)
+def _attach_highlights_to_cuts(
+    job_dir: Path, highlights: dict[str, Any], *, expected_cuts_version: str
+) -> None:
+    with cut_write_if_current(job_dir, expected_cuts_version) as snapshot:
+        cuts_path = job_dir / "cuts.json"
+        cuts = snapshot.cuts
+        if not cuts:
+            return
+        semantic = highlights.get("highlights", [])
+        if not isinstance(semantic, list):
+            return
+        clips = []
+        for clip in cuts.get("clips", []):
+            value = dict(clip)
+            matches = _semantic_matches_for_clip(value, semantic)
+            semantic_score = max((float(item.get("score") or 0.0) for item in matches), default=0.0)
+            structure_score = float(value.get("content_score") or 0.0)
+            value["semantic_score"] = round(semantic_score, 1)
+            value["semantic_reasons"] = [str(item.get("reason") or "").strip() for item in matches if str(item.get("reason") or "").strip()][:3]
+            value["semantic_recommended_use"] = [str(item.get("recommended_use") or "").strip() for item in matches if str(item.get("recommended_use") or "").strip()][:3]
+            value["final_score"] = round(structure_score * 0.4 + semantic_score * 0.6, 1)
+            value["recommendation"] = "strong_keep" if value["final_score"] >= 70 else "review" if value["final_score"] >= 42 else "trim_candidate"
+            clips.append(value)
+        ranked = sorted(clips, key=lambda item: float(item.get("final_score") or 0), reverse=True)
+        ranks = {id(item): index for index, item in enumerate(ranked, start=1)}
+        for item in clips:
+            item["final_rank"] = ranks[id(item)]
+        cuts["clips"] = clips
+        cuts["semantic_highlights"] = semantic
+        cuts["content_scoring"] = {
+            "method": "0.4*structure_score+0.6*semantic_score",
+            "note": "Final scores rank clips for review; they do not auto-delete or reorder media.",
+        }
+        stamp_cuts_revision(cuts)
+        write_json_atomic(cuts_path, cuts)
 
 
 def _semantic_matches_for_clip(clip: dict[str, Any], highlights: list[Any]) -> list[dict[str, Any]]:

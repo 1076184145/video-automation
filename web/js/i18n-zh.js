@@ -180,6 +180,37 @@ export const zh = {
   "new.batch_limit_hint": "最多 {count} 个文件",
   "new.upload_too_many": "一次浏览器上传最多 {count} 个文件。大量本地文件建议直接粘贴路径或分批拖入。",
   "new.upload_too_large": "本次上传总大小 {size} 超过上限 {limit}。请改用本地路径导入或分批处理。",
+  "new.screen_title": "录制当前屏幕",
+  "new.screen_note": "在浏览器中选择窗口或屏幕录制；录制结果先保留在本地，点“使用录制”才会导入为任务素材。",
+  "new.screen_controls_label": "屏幕录制控制",
+  "new.screen_start": "开始录制",
+  "new.screen_stop": "停止录制",
+  "new.screen_use": "使用录制",
+  "new.screen_discard": "丢弃录制",
+  "new.screen_idle": "暂无屏幕录制。",
+  "new.screen_requesting": "请在浏览器选择器中选择要分享的屏幕或窗口…",
+  "new.screen_recording": "正在录制… {time}",
+  "new.screen_stopping": "正在完成录制…",
+  "new.screen_ready": "录制完成（{size}）。点“使用录制”前不会上传。",
+  "new.screen_duration_cap": "已达到时长上限，录制自动停止。",
+  "new.screen_size_cap": "已达到大小上限，录制自动停止。",
+  "new.screen_source_ended": "浏览器中的共享已结束。",
+  "new.screen_denied": "屏幕共享被拒绝，未产生录制文件，可重试。",
+  "new.screen_cancelled": "已取消屏幕共享，未产生录制文件。",
+  "new.screen_unavailable": "没有可共享的屏幕或窗口。",
+  "new.screen_unsupported": "当前浏览器无法录制 WebM 视频，请使用新版 Chrome、Edge 或 Firefox。",
+  "new.screen_empty": "录制结束但没有数据，请重试。",
+  "new.screen_failed": "录制失败：",
+  "new.screen_importing": "正在导入录制。时长较长或分辨率较高的录制可能需要几分钟准备。",
+  "new.screen_import_failed": "录制未能导入。",
+  "new.screen_import_failed_reason": "录制未能导入：{reason}。",
+  "new.screen_import_kept": "原始录制在离开本页前仍保留：可以重试导入，或下载原始 WebM。",
+  "new.screen_recovery_label": "录制导入恢复",
+  "new.screen_retry": "重试导入",
+  "new.screen_download": "下载原始 WebM",
+  "new.screen_audio_note": "浏览器未包含音频；实际采集内容由共享选择器决定。",
+  "new.screen_mic_label": "添加麦克风旁白",
+  "new.screen_mic_note": "麦克风旁白未能启动（权限被拒绝或没有可用麦克风），屏幕录制将继续但不包含麦克风声音。",
   "new.whisper_language": "转写语言",
   "new.language_chinese": "中文",
   "new.language_english": "英文",
@@ -292,6 +323,21 @@ export const zh = {
   "job.horizontal_scroll": "横向滚动",
   "job.save_cuts_ok": "剪辑点已保存，旧预览已失效，请重跑生成预览或最终视频。",
   "job.save_cuts_failed": "保存剪辑点失败：",
+  "job.ai_cut_draft_title": "AI 粗剪审阅",
+  "job.ai_cut_draft_hint": "仅用有限的转写文本审阅已保存的保留片段。建议只会标记删除片段；点击保存剪辑点前不会写入任何文件。",
+  "job.ai_cut_draft_instruction": "可选编辑要求（最多 500 字）",
+  "job.ai_cut_draft_generate": "生成建议",
+  "job.ai_cut_draft_load": "载入建议到编辑器",
+  "job.ai_cut_draft_counts": "{candidates} 个候选 · {suggestions} 条删除建议 · 保留 {remaining} 段",
+  "job.ai_cut_draft_no_suggestions": "没有建议删除的片段。",
+  "job.ai_cut_draft_no_evidence": "转写证据不足，未给出修改建议；没有改动任何片段。",
+  "job.ai_cut_draft_generated": "建议已生成。请先核对；载入后仍需保存剪辑点才会生效。",
+  "job.ai_cut_draft_loaded": "已载入 {count} 条删除建议。点击一次撤销即可恢复原编辑。",
+  "job.ai_cut_draft_stale": "本地编辑已与这些建议所依据的保存版本不一致，建议未被应用。",
+  "job.ai_cut_draft_requires_version": "请先载入已保存的剪辑点，再生成建议。",
+  "job.ai_cut_draft_failed": "生成建议失败：",
+  "error.ai_cut_draft_invalid": "AI 返回的结果无效，未改动任何片段。",
+  "error.ai_cut_draft_instruction_invalid": "编辑要求必须是文本，且不超过 500 字。",
   "job.rerun_started": "阶段已开始重跑。",
   "job.rerun_failed": "重跑失败：",
   "job.no_preview": "暂无可预览视频",
@@ -1093,6 +1139,57 @@ Object.assign(zh, {
   "settings.option.local": "本地 Hugging Face",
   "settings.option.nf4": "NF4 四比特（推荐）",
   "settings.recommendation.reason.local_ai": "所选服务商在本机运行，不需要 API Key。"
+});
+
+Object.assign(zh, {
+  "cut_evidence.title": "剪口证据",
+  "cut_evidence.empty": "没有可审核的剪口。",
+  "cut_evidence.join": "剪口",
+  "cut_evidence.side.left": "原片保留段结束",
+  "cut_evidence.side.right": "原片下一保留段开始",
+  "cut_evidence.words.none": "附近没有带词级时间的词。",
+  "cut_evidence.word.straddles": "跨越剪口",
+  "cut_evidence.silence.unknown": "缺少停顿检测结果。",
+  "cut_evidence.silence.outside": "此剪口未检测到停顿。",
+  "cut_evidence.silence.inside": "剪口位于已检测停顿内",
+  "cut_evidence.wave.peak": "局部波形峰值",
+  "cut_evidence.words.unavailable": "缺少词级时间。"
+});
+
+Object.assign(zh, {
+  "cut_audition.left": "试听左侧原音",
+  "cut_audition.right": "试听右侧原音",
+  "cut_audition.unavailable": "当前没有可用于回听这段的原片音频。",
+  "cut_audition.stop": "停止回听",
+  "cut_audition.error": "无法试听原音",
+  "cut_audition.pending": "正在加载原音…",
+  "cut_audition.playingLeft": "正在试听左侧原音",
+  "cut_audition.playingRight": "正在试听右侧原音",
+  "cut_audition.stopped": "试听已停止",
+  "cut_audition.done": "试听结束",
+  "cut_audition.mismatch": "音频时长与原片差异过大，无法按原片时间回听。"
+});
+
+Object.assign(zh, {
+  "preview_map.cut_shortcut_unavailable": "重新生成当前剪辑的预览后，可用播放头设置剪点。",
+  "preview_map.output": "成片",
+  "preview_map.source": "原片",
+  "preview_map.occurrence": "第 {index} 段",
+  "preview_map.source_seconds": "原片时间（秒）",
+  "preview_map.find": "查找成片位置",
+  "preview_map.unavailable": "重新生成预览后，可查看原片和成片的对应位置。",
+  "preview_map.no_occurrence": "这个原片位置未出现在成片里。",
+  "preview_map.stale_cuts": "当前剪口与已渲染的预览不同。重新生成预览后可定位这些剪口。"
+});
+
+Object.assign(zh, {
+  "job.cuts_version_conflict": "已保存的剪辑与本草稿所依据的版本不一致，本窗口的草稿仍保留。",
+  "job.cuts_version_required": "这份草稿缺少剪辑版本。请先载入最新剪辑再编辑。",
+  "job.cuts_version_reload": "载入最新剪辑",
+  "job.cuts_version_discard_confirm": "放弃本窗口的草稿并载入已保存的最新剪辑？",
+  "job.cuts_version_reload_before_restore": "请先载入最新剪辑，再恢复历史版本。",
+  "job.cuts_version_changed_during_save": "已保存提交时的剪辑。保存期间的修改尚未保存，请再次保存。",
+  "job.cuts_version_preview_failed": "剪辑已保存，预览重建未能启动。"
 });
 
 export default zh;

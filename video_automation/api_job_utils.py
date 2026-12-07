@@ -169,6 +169,7 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
             "path": str(path),
             "size_bytes": stat.st_size,
             "modified_at": int(stat.st_mtime),
+            "modified_at_ns": str(stat.st_mtime_ns),
         })
     return files
 

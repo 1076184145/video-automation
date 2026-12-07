@@ -3,8 +3,10 @@ import { renderCovers } from "./cover-panel.js";
 import { renderClips } from "./clip-editor.js";
 import { renderDownloadsSection } from "./download-section.js";
 import { renderJobDetailTabs } from "./detail-tabs.js";
+import { syncCutAuditionAudio } from "./cut-audition.js";
+import { renderCutEvidence } from "./cut-evidence.js";
 import { renderTimelineLegend, setPreviewOrientation } from "./detail-layout.js";
-import { renderEnhancements } from "./enhancement-panel.js";
+import { llmConfigurationStatus, renderEnhancements } from "./enhancement-panel.js";
 import { errorHintHtml } from "./error-hints.js";
 import { t } from "./i18n.js";
 import { animateContentRefresh } from "./motion.js";
@@ -47,6 +49,19 @@ export function renderJobDetailShell() {
         <section class="panel">
           <h2>${t("job.preview")}</h2>
           <div id="section-preview"></div>
+          <div class="preview-location" data-preview-location hidden>
+            <div class="preview-clock">
+              <span>${t("preview_map.output")} <strong data-preview-output-position>—</strong></span>
+              <span>${t("preview_map.source")} <strong data-preview-source-position>—</strong></span>
+              <span data-preview-occurrence></span>
+            </div>
+            <p class="muted" data-preview-map-status hidden></p>
+            <form class="preview-location-form" data-preview-source-form hidden>
+              <label>${t("preview_map.source_seconds")} <input type="number" min="0" step="0.001" required inputmode="decimal" data-preview-source-input></label>
+              <button type="submit" class="button compact-button">${t("preview_map.find")}</button>
+            </form>
+            <div class="preview-occurrences" data-preview-source-results aria-live="polite"></div>
+          </div>
         </section>
         <section class="panel timeline-wrap">
           <div class="section-head compact">
@@ -58,6 +73,15 @@ export function renderJobDetailShell() {
           </div>
           ${renderTimelineLegend()}
           <canvas class="timeline" role="img" aria-label="${t("timeline.aria")}"></canvas>
+        </section>
+        <section class="panel cut-evidence-panel" aria-labelledby="cut-evidence-title">
+          <h2 id="cut-evidence-title">${t("cut_evidence.title")}</h2>
+          <div class="cut-audition-controls">
+            <button type="button" class="button compact-button" data-cut-audition-stop disabled>${t("cut_audition.stop")}</button>
+            <span class="muted" role="status" data-cut-audition-status></span>
+          </div>
+          <audio preload="none" data-cut-audition-audio></audio>
+          <div id="section-cut-evidence"></div>
         </section>
         <section class="detail-grid resizable" id="detail-split">
           <div class="panel">
@@ -159,6 +183,8 @@ export function updateJobDetailView(
     isEditingClips = false,
     isEditingTranscript = false,
     bindPreview,
+    previewSpans = [],
+    cutRows = null,
   } = {},
 ) {
   payload = normalizeJobDetailPayload(payload);
@@ -201,7 +227,7 @@ export function updateJobDetailView(
 
   const preview = selectPreviewName(files);
   const previewFile = preview ? files.get(preview) : null;
-  const previewVersion = previewFile ? `${previewFile.size_bytes || 0}-${previewFile.modified_at || 0}` : "";
+  const previewVersion = previewFile ? `${previewFile.size_bytes || 0}-${previewFile.modified_at_ns || previewFile.modified_at || 0}` : "";
   const previewUrl = preview ? API.jobFileUrl(basename(job.job_dir), preview, false, previewVersion) : "";
 
   const previewContainer = document.getElementById("section-preview");
@@ -241,12 +267,41 @@ export function updateJobDetailView(
     }
   }
 
+  const auditionAudio = document.querySelector("[data-cut-audition-audio]");
+  const flac = files.get("audio_hq.flac");
+  const wav = files.get("audio.wav");
+  const auditionFile = flac?.size_bytes > 0 && auditionAudio?.canPlayType("audio/flac")
+    ? flac
+    : wav?.size_bytes > 0 ? wav : null;
+  const auditionUrl = auditionFile
+    ? API.jobFileUrl(basename(job.job_dir), auditionFile.name, false,
+        `${auditionFile.size_bytes}-${auditionFile.modified_at || 0}`)
+    : "";
+  if (auditionAudio) {
+    const auditionStatus = document.querySelector("[data-cut-audition-status]");
+    const changed = (auditionAudio.getAttribute("src") || "") !== auditionUrl;
+    syncCutAuditionAudio(auditionAudio, auditionUrl, {
+      expectedDuration: Number(manifest.duration_seconds || cuts.duration_seconds),
+      checkDuration: auditionFile?.name === "audio.wav",
+    });
+    if (auditionStatus && !auditionUrl) {
+      auditionStatus.textContent = t("cut_audition.unavailable");
+    } else if (auditionStatus && changed) {
+      auditionStatus.textContent = "";
+    }
+  }
+  safeRenderHtml("section-cut-evidence", () => renderCutEvidence(payload, {
+    auditionAvailable: Boolean(auditionUrl),
+    previewSpans: cutRows ? previewSpans : [],
+    stalePreview: previewSpans.length > 0 && cutRows === null,
+  }));
+
   if (!isEditingTranscript) {
     safeRenderHtml("section-transcript", () => renderTranscript(transcript));
   }
 
   if (!isEditingClips) {
-    safeRenderHtml("section-clips", () => renderClips(cuts, payload.feedback));
+    safeRenderHtml("section-clips", () => renderClips(cuts, payload.feedback, llmConfigurationStatus(payload.health?.settings || {})));
   }
   syncKeptTranscript(document);
 

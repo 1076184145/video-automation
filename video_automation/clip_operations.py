@@ -10,6 +10,7 @@ from .clip_state import (
     RefinementActionKind,
 )
 from .cuts import write_cuts_payload
+from .cuts_version import cut_write_if_current
 from .io_utils import write_json_atomic
 
 
@@ -21,6 +22,9 @@ DOWNSTREAM_CLIP_ARTIFACTS = (
     "final.mp4",
     "web_preview.json",
     "web_preview.mp4",
+    "review_timeline_map.json",
+    "final_timeline_map.json",
+    "web_preview_timeline_map.json",
 )
 
 
@@ -136,19 +140,27 @@ def merge_refined_windows(
     return updated
 
 
-def persist_refinement_state(job_dir: Path, state: ClipRefinementState) -> None:
-    write_json_atomic(job_dir / "clip_refinement.json", state.to_dict())
+def persist_refinement_state(job_dir: Path, state: ClipRefinementState, *, expected_version: str) -> None:
+    with cut_write_if_current(job_dir, expected_version):
+        write_json_atomic(
+            job_dir / "clip_refinement.json",
+            {**state.to_dict(), "base_cuts_version": expected_version},
+        )
 
 
 def commit_refined_cuts(
     job_dir: Path,
     payload: dict[str, Any],
     state: ClipRefinementState,
+    *,
+    expected_version: str,
 ) -> None:
-    if state.changed:
-        invalidate_downstream_clip_artifacts(job_dir)
-    write_cuts_payload(job_dir, merge_refined_windows(payload, state.current_windows, state))
-    persist_refinement_state(job_dir, state)
+    refined = merge_refined_windows(payload, state.current_windows, state)
+    with cut_write_if_current(job_dir, expected_version):
+        if state.changed:
+            invalidate_downstream_clip_artifacts(job_dir)
+        write_cuts_payload(job_dir, refined)
+        write_json_atomic(job_dir / "clip_refinement.json", state.to_dict())
 
 
 def invalidate_downstream_clip_artifacts(job_dir: Path) -> list[str]:

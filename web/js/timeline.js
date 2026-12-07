@@ -23,7 +23,8 @@ export function renderTimeline(canvas, data, options = {}) {
   drawSegments(ctx, width, view, data.clips || [], 72, 40, getCss("--timeline-keep"), t("timeline.keep"), marks);
   drawSegments(ctx, width, view, data.transcript || [], 128, 10, getCss("--timeline-transcript"), t("timeline.transcript"), marks);
   drawScenes(ctx, width, view, data.scenes || [], marks);
-  drawPlayhead(ctx, width, height, view, Number(options.currentTime ?? data.currentTime ?? 0));
+  const playhead = options.currentTime === null ? null : Number(options.currentTime ?? data.currentTime ?? 0);
+  if (Number.isFinite(playhead)) drawPlayhead(ctx, width, height, view, playhead);
   attachTimelineInteractions(canvas, marks, width, duration, view, options);
 }
 
@@ -212,7 +213,7 @@ function attachTimelineInteractions(canvas, marks, width, duration, view, option
     const y = event.clientY - rect.top;
     const found = findMark(lookupMarks, x, y);
     const seconds = found ? Number(found.start || 0) : fromX(x, width, view);
-    seekPreview(seconds);
+    (options.onSeek ?? seekPreview)(seconds);
   };
 }
 

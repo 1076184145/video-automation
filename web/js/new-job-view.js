@@ -72,6 +72,24 @@ export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsH
             </div>
           </div>
           <div class="batch-box" id="batch-box"></div>
+          <div class="screen-capture" id="screen-capture" aria-labelledby="screen-capture-title">
+            <div class="screen-capture-head">
+              <strong id="screen-capture-title">${t("new.screen_title")}</strong>
+              <small>${t("new.screen_note")}</small>
+            </div>
+            <div class="clip-toolbar" role="group" aria-label="${t("new.screen_controls_label")}">
+              <label class="check"><input type="checkbox" id="screen-mic" /> ${t("new.screen_mic_label")}</label>
+              <button class="button primary" id="screen-start" type="button" aria-controls="screen-status">${t("new.screen_start")}</button>
+              <button class="button" id="screen-stop" type="button" aria-controls="screen-status" disabled>${t("new.screen_stop")}</button>
+              <button class="button" id="screen-use" type="button" aria-controls="screen-status" disabled>${t("new.screen_use")}</button>
+              <button class="button compact-button danger" id="screen-discard" type="button" aria-controls="screen-status" disabled>${t("new.screen_discard")}</button>
+            </div>
+            <p class="notice screen-capture-status" id="screen-status" role="status" aria-live="polite">${t("new.screen_idle")}</p>
+            <div class="clip-toolbar" id="screen-recovery" role="group" aria-label="${t("new.screen_recovery_label")}" hidden>
+              <button class="button primary" id="screen-retry" type="button" aria-controls="screen-status">${t("new.screen_retry")}</button>
+              <button class="button" id="screen-download" type="button">${t("new.screen_download")}</button>
+            </div>
+          </div>
           <details class="new-job-disclosure source-tools" id="new-job-source-tools"${sourceToolsOpen}>
             <summary>
               <span>

@@ -124,6 +124,7 @@ export const API = {
   },
   async uploadRecording(file, onProgress, options) {
     const query = new URLSearchParams({ filename: file.name });
+    if (options?.screenCapture === true) query.set("screen_capture", "1");
     return uploadWithProgress(`/recordings/upload?${query.toString()}`, file, onProgress, options);
   },
   async getJobFile(name, filename, options) {
@@ -147,12 +148,18 @@ export const API = {
   async approveJob(name) {
     return requestJson(`/jobs/${encodeURIComponent(name)}/approve`, { method: "POST" });
   },
-  async updateCuts(name, clips) {
+  async getCutsSnapshot(name, options) {
+    return requestJson(`/jobs/${encodeURIComponent(name)}/cuts`, options);
+  },
+  async updateCuts(name, clips, expectedVersion) {
     return requestJson(`/jobs/${encodeURIComponent(name)}/cuts`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ clips })
+      body: JSON.stringify({ clips, expected_version: expectedVersion })
     });
+  },
+  async generateAiCutDraft(name, payload) {
+    return postJson(`/jobs/${encodeURIComponent(name)}/ai-cut-draft`, payload, 120000);
   },
   async updateTranscript(name, segments) {
     return requestJson(`/jobs/${encodeURIComponent(name)}/transcript`, {

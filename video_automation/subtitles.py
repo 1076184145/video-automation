@@ -7,6 +7,8 @@ from typing import Any
 from .config import Settings
 from .io_utils import read_json_file, write_text_atomic
 from .profanity import apply_replacements, censor_text
+from .timeline_mapping import kept_clips as _kept_clips
+from .timeline_mapping import remap_segments
 
 
 def generate_ass_subtitles(settings: Settings, job_dir: Path, *, force: bool = False) -> Path:
@@ -47,7 +49,7 @@ def segments_from_transcript(transcript: dict[str, Any]) -> list[dict[str, Any]]
 
 
 def kept_clips(cuts: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return sorted kept clip ranges from a cuts payload."""
+    """Return kept clip ranges in edited timeline order."""
     return _kept_clips(cuts)
 
 
@@ -243,25 +245,6 @@ def _ends_sentence(text: str) -> bool:
     return text.rstrip().endswith(("。", "！", "？", ".", "!", "?"))
 
 
-def _kept_clips(cuts: dict[str, Any]) -> list[dict[str, Any]]:
-    clips = []
-    for raw in cuts.get("clips", []):
-        if not isinstance(raw, dict) or not raw.get("keep", True):
-            continue
-        try:
-            start = float(raw["start"])
-            end = float(raw["end"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if end > start:
-            clip: dict[str, Any] = {"start": start, "end": end, "duration": end - start}
-            if raw.get("subtitle_override"):
-                clip["subtitle_override"] = True
-                clip["subtitle_text"] = str(raw.get("subtitle_text") or raw.get("transcript_text") or "").strip()
-            clips.append(clip)
-    return sorted(clips, key=lambda item: item["start"])
-
-
 def _prepare_subtitle_segments(settings: Settings, segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     prepared = []
     min_duration = max(0.0, float(settings.subtitle_min_duration_seconds))
@@ -306,36 +289,7 @@ def _looks_like_background_vocal(settings: Settings, start: float, end: float, t
 
 
 def _remap_segments_to_clips(segments: list[dict[str, Any]], clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    if not clips:
-        return segments
-    remapped = []
-    output_offset = 0.0
-    for clip in clips:
-        clip_start = clip["start"]
-        clip_end = clip["end"]
-        if clip.get("subtitle_override"):
-            text = str(clip.get("subtitle_text") or "").strip()
-            if text:
-                remapped.append({
-                    "start": round(output_offset, 3),
-                    "end": round(output_offset + clip["duration"], 3),
-                    "text": text,
-                })
-            output_offset += clip["duration"]
-            continue
-        for segment in segments:
-            overlap_start = max(float(segment["start"]), clip_start)
-            overlap_end = min(float(segment["end"]), clip_end)
-            if overlap_end <= overlap_start:
-                continue
-            remapped.append({
-                "start": round(output_offset + (overlap_start - clip_start), 3),
-                "end": round(output_offset + (overlap_end - clip_start), 3),
-                "text": segment["text"],
-                **{key: segment[key] for key in ("avg_probability", "word_count") if key in segment},
-            })
-        output_offset += clip["duration"]
-    return remapped
+    return remap_segments(segments, clips) if clips else segments
 
 
 def _ass_document(settings: Settings, segments: list[dict[str, Any]], play_res: tuple[int, int]) -> str:
