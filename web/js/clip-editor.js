@@ -250,18 +250,19 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
         // This window's own save: its editor is now based on the version it just saved, including any edits
         // made while the save ran, so the next save does not conflict with this one.
         try { onCutsSaved(expectedVersion, saved?.cuts_version); } catch { /* the cuts themselves are saved */ }
-        let changedDuringSave = true;
-        try {
-          changedDuringSave = JSON.stringify(collectEditedClips(root)) !== JSON.stringify(clips);
-        } catch {
-          // An in-progress invalid field still belongs to the current local edit.
-        }
-        if (changedDuringSave) {
-          // Later edits stay an unsaved draft on the saved version; no preview render starts for a cut the
-          // user is still changing.
-          try { draftSaver.flush(); } catch { /* an invalid field: the scheduled draft keeps the edits */ }
+        const submitted = JSON.stringify(clips);
+        // Edits made after submission, up to the end of the page reload below, stay unsaved changes on the saved
+        // version: written to the draft at once (the draft timer may not have fired yet), kept in the rows while
+        // the page reloads, and named in the message.
+        const keepLaterEdits = () => {
+          if (!rowsDifferFrom(root, submitted)) return false;
+          try { draftSaver.flush(); } catch { /* an in-progress invalid value: the rows keep it */ }
           setEditing(true);
           setClipMessage(escapeHtml(t("job.cuts_version_changed_during_save")));
+          return true;
+        };
+        if (keepLaterEdits()) {
+          // No preview render starts for a cut the user is still changing.
           showToast(t("job.cuts_version_changed_during_save"), "warning");
           return;
         }
@@ -270,16 +271,26 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
         const appliedLoad = root.querySelector("#load-ai-cut-draft");
         if (appliedLoad) appliedLoad.disabled = true;
         clearReviewDraft(jobName, "cuts");
+        let previewStarted = true;
         try {
           await API.rerunStage(jobName, "render_review");
         } catch {
-          showToast(t("job.cuts_version_preview_failed"), "warning");
-          await reload();
+          previewStarted = false;
+        }
+        const previewMessage = t(previewStarted ? "job.save_cuts_preview" : "job.cuts_version_preview_failed");
+        if (keepLaterEdits()) {
+          showToast(previewStarted ? t("job.cuts_version_changed_during_save") : previewMessage, "warning");
+          await reload({ keepClipEdits: true });
           return;
         }
-        setClipMessage(t("job.save_cuts_preview"));
-        showToast(t("job.save_cuts_preview"), "success");
+        if (previewStarted) setClipMessage(previewMessage);
+        showToast(previewMessage, previewStarted ? "success" : "warning");
+        const rows = root.querySelector("#clip-editor-body");
         await reload();
+        // The reload replaces the rows only if nothing was edited while it ran; rows it kept may hold such edits.
+        if (root.querySelector("#clip-editor-body") === rows && keepLaterEdits()) {
+          showToast(t("job.cuts_version_changed_during_save"), "warning");
+        }
       } catch (error) {
         aiProposal = null;
         const code = error.payload?.error?.code;
@@ -660,6 +671,16 @@ function collectEditedClips(root = document) {
       ...collectEditedSubtitle(row)
     };
   });
+}
+
+// True if the rows no longer hold the clips serialized in `submitted`, or hold a value that is not a valid clip
+// yet (an edit in progress).
+function rowsDifferFrom(root, submitted) {
+  try {
+    return JSON.stringify(collectEditedClips(root)) !== submitted;
+  } catch {
+    return true;
+  }
 }
 
 function collectEditedSubtitle(row) {
