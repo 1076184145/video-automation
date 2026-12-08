@@ -59,9 +59,11 @@ export function roughCutPayload(path, { freeze = true, scenes = true, scan = tru
 
 /**
  * Stage 3: the creator's own edit, kept 1:1 (no second pause or scene pass): fast transcription, 9:16 framing,
- * burned-in subtitles and one final vertical video.
+ * burned-in subtitles and one final vertical video. newVersion ("Bring back another edit") asks the server for a new
+ * finish job even when the edit was exported over the path of one it already finished; the first return of an edit
+ * keeps the server's reuse, so a double submit finds its job. Servers without force_new ignore it.
  */
-export function finishPayload(path, { flowId, parentJob, language = "" } = {}) {
+export function finishPayload(path, { flowId, parentJob, language = "", newVersion = false } = {}) {
   return {
     path,
     flow_id: flowId,
@@ -81,6 +83,7 @@ export function finishPayload(path, { flowId, parentJob, language = "" } = {}) {
     vertical: true,
     burn_subtitles: true,
     unattended_highlights: false,
+    ...(newVersion ? { force_new: true } : {}),
   };
 }
 

@@ -33,7 +33,14 @@ from .api_system import (
 from .config import Settings
 from .events import publish_event
 from .health import clear_health_cache, health_payload
-from .jobs import Job, create_job, flow_fields_from_payload, flow_job_payload, normalize_source_path
+from .jobs import (
+    Job,
+    create_job,
+    flow_fields_from_payload,
+    flow_job_payload,
+    job_creation_lock,
+    normalize_source_path,
+)
 from .profiles import job_encoder_override
 from .library_api import attach_job_context, automation_repository_for
 from .media import run_command
@@ -60,6 +67,13 @@ SCREEN_CAPTURE_DETAIL_LIMIT = 200
 # Windows releases a stopped process's files a moment after it ends: retry removing them this long.
 SCREEN_CAPTURE_CLEANUP_RETRY_SECONDS = 5.0
 _CAPTURE_PATH_RE = re.compile(r"(?:[A-Za-z]:\\[^\s\"']+|/[^\s\"']+)")
+
+
+def _force_new(payload: dict[str, Any]) -> bool:
+    """The optional force_new switch of a /process request (a JSON boolean)."""
+    if "force_new" in payload and type(payload["force_new"]) is not bool:
+        raise ValueError("force_new must be a JSON boolean")
+    return payload.get("force_new") is True
 
 
 class ScreenCaptureError(ValueError):
@@ -334,6 +348,7 @@ class SystemRoutes:
                 if flow:
                     flow_job_payload(item_payload)
                 job_encoder_override(item_payload.get("render_video_encoder"))
+                _force_new(item_payload)
             except ValueError as exc:
                 self._json({"error": f"item {batch_index}: {exc}"}, status=400)
                 return
@@ -373,7 +388,6 @@ class SystemRoutes:
         payload: dict[str, Any],
     ) -> tuple[Job, int, dict[str, Any] | None]:
         settings = self.api_context.settings
-        queue_repository = self.api_context.queue_repository
         source = payload.get("path") or payload.get("source_path")
         if not source:
             raise ValueError("missing path")
@@ -387,6 +401,23 @@ class SystemRoutes:
             raise ValueError("Unattended highlights require transcription")
         job_encoder_override(payload.get("render_video_encoder"))
         force = bool(payload.get("force", False))
+        # force_new: a new job even when this file has one in this mode ("Bring back another edit" of an MP4 exported
+        # over the same path); unlike force, it does not make the new job's pipeline recompute on a durable retry.
+        new_job = force or _force_new(payload)
+        # From "is there a job?" through queueing it, identical requests take turns: the second finds the first's job.
+        with job_creation_lock(settings.jobs_dir):
+            return self._create_and_queue_job(payload, source, flow, force=new_job)
+
+    def _create_and_queue_job(
+        self,
+        payload: dict[str, Any],
+        source: Any,
+        flow: dict[str, Any],
+        *,
+        force: bool,
+    ) -> tuple[Job, int, dict[str, Any] | None]:
+        settings = self.api_context.settings
+        queue_repository = self.api_context.queue_repository
         try:
             source_path = normalize_source_path(str(source))
             job_args = {
@@ -395,7 +426,8 @@ class SystemRoutes:
                 "batch_size": safe_int(payload.get("batch_size")),
                 **flow,
             }
-            # Reuse matches the file and its mode: the same stage of the same flow, or an unlinked (Full Auto) job.
+            # Reuse matches the file and its mode: the same stage of the same flow (and, for a finish, the same rough
+            # cut), or an unlinked (Full Auto) job.
             job = create_job(settings, source_path, force=force, **job_args)
         except OSError as exc:
             raise ValueError(str(exc)) from exc
@@ -406,6 +438,7 @@ class SystemRoutes:
             return job, 202, queue_repository.get_by_job(job.job_dir.name)
         job.set_status("queued")
         queued_payload = dict(payload)
+        queued_payload.pop("force_new", None)
         queued_payload["path"] = str(job.source_path)
         queued_payload["_runtime_settings_snapshot"] = snapshot_runtime_settings(settings)
         recipe_id = str(queued_payload.get("recipe_id") or "").strip()

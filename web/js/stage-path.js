@@ -785,7 +785,10 @@ export function bindStagePath(root, { getContext, reload, rerender: repaintStage
     setButtonLoading(button, true, t("common.loading"));
     ui.bring.error = "";
     try {
-      const next = await API.submitJob(finishPayload(path, { flowId: flow.id, parentJob: jobName(job), language: ui.bring.language }));
+      // After "Bring back another edit" this is a new version, even if it overwrote the finished edit's MP4.
+      const next = await API.submitJob(finishPayload(path, {
+        flowId: flow.id, parentJob: jobName(job), language: ui.bring.language, newVersion: Boolean(ui.forceBring),
+      }));
       ui.bring = createStageUiState().bring;
       location.hash = `#/jobs/${encodeURIComponent(jobName(next))}`;
     } catch (error) {

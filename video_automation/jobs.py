@@ -5,6 +5,8 @@ import logging
 import re
 import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -16,6 +18,7 @@ from .error_advisor import advise_error
 from .events import publish_event
 from .io_utils import write_json_atomic
 from .pipeline_spec import PIPELINE_STAGE_SPECS
+from .resources import CrossProcessFileLock
 
 
 TERMINAL_STATUSES = {"needs_review", "done", "failed", "canceled"}
@@ -248,17 +251,20 @@ def find_existing_job(
     *,
     flow_id: str | None = None,
     flow_stage: int | None = None,
+    parent_job: str | None = None,
 ) -> Job | None:
     """The newest job for this source file in the same mode.
 
-    A 3-stage flow job matches only the same stage of the same flow; a request without a flow link (Full Auto, the
-    CLI, older clients) matches only jobs without one. So a rough cut, a vertical finish and a Full Auto run of one
-    file never stand in for each other, and a retry finds its own job even when another flow used the file since.
+    A 3-stage flow job matches only the same stage of the same flow with the same parent (a finish of the rough cut
+    it came from); a request without a flow link (Full Auto, the CLI, older clients) matches only jobs without one.
+    So a rough cut, a vertical finish and a Full Auto run of one file never stand in for each other, a retry finds
+    its own job even when another flow used the file since, and an edit brought back for a regenerated rough cut
+    never gets the earlier rough cut's finish.
     """
     if not settings.jobs_dir.exists():
         return None
     source_text = str(source_path.resolve())
-    wanted = (flow_id, flow_stage) if flow_id else (None, None)
+    wanted = (flow_id, flow_stage, parent_job) if flow_id else (None, None, None)
     for state_path in sorted(settings.jobs_dir.glob("*/job.json"), reverse=True):
         if state_path.parent.name.startswith("."):
             continue
@@ -269,7 +275,7 @@ def find_existing_job(
         if not isinstance(data, dict) or data.get("source_path") != source_text:
             continue
         stored = stored_flow_fields(data)
-        if (stored["flow_id"], stored["flow_stage"]) == wanted:
+        if (stored["flow_id"], stored["flow_stage"], stored["parent_job"]) == wanted:
             return Job(
                 source_path=Path(data["source_path"]),
                 # Trust the state file location, not the serialized job_dir.
@@ -414,6 +420,38 @@ def find_resume_jobs(settings: Settings) -> list[Job]:
     return [job for job in list_jobs(settings) if job.status not in READY_STATUSES]
 
 
+# "Find this file's job in this mode, else create one" runs one at a time, so identical requests sent at the same
+# moment resolve to one job: a re-entrant lock for this process's threads (the API holds it on through queueing the
+# job), then an OS file lock beside the jobs folder for other processes on it (the CLI, a second API process). The
+# kernel drops the file lock if its process ends. It sits in job-save-locks/, whose job locks never start with ".".
+_CREATION_LOCK = threading.RLock()
+_creation_depth = 0
+_creation_file_lock: CrossProcessFileLock | None = None
+
+
+def job_creation_lock_path(jobs_dir: Path) -> Path:
+    return Path(jobs_dir).resolve().parent / "job-save-locks" / ".create-job.lock"
+
+
+@contextmanager
+def job_creation_lock(jobs_dir: Path) -> Iterator[None]:
+    global _creation_depth, _creation_file_lock
+    with _CREATION_LOCK:
+        if _creation_depth == 0:
+            file_lock = CrossProcessFileLock(job_creation_lock_path(jobs_dir), poll_interval_seconds=0.05)
+            file_lock.acquire()
+            _creation_file_lock = file_lock
+        _creation_depth += 1
+        try:
+            yield
+        finally:
+            _creation_depth -= 1
+            if _creation_depth == 0:
+                file_lock, _creation_file_lock = _creation_file_lock, None
+                if file_lock is not None:
+                    file_lock.release()
+
+
 def create_job(
     settings: Settings,
     source_path: Path | str,
@@ -427,22 +465,23 @@ def create_job(
     parent_job: str | None = None,
 ) -> Job:
     resolved = normalize_source_path(source_path).resolve()
-    if not force:
-        existing = find_existing_job(settings, resolved, flow_id=flow_id, flow_stage=flow_stage)
-        if existing:
-            return existing
-    job_dir = settings.jobs_dir / f"{utc_stamp()}-{safe_stem(resolved)}-{uuid.uuid4().hex}"
-    job = Job(
-        source_path=resolved,
-        job_dir=job_dir,
-        batch_id=batch_id,
-        batch_index=batch_index,
-        batch_size=batch_size,
-        flow_id=flow_id,
-        flow_stage=flow_stage,
-        parent_job=parent_job,
-    )
-    job.save()
+    with job_creation_lock(settings.jobs_dir):
+        if not force:
+            existing = find_existing_job(settings, resolved, flow_id=flow_id, flow_stage=flow_stage, parent_job=parent_job)
+            if existing:
+                return existing
+        job_dir = settings.jobs_dir / f"{utc_stamp()}-{safe_stem(resolved)}-{uuid.uuid4().hex}"
+        job = Job(
+            source_path=resolved,
+            job_dir=job_dir,
+            batch_id=batch_id,
+            batch_index=batch_index,
+            batch_size=batch_size,
+            flow_id=flow_id,
+            flow_stage=flow_stage,
+            parent_job=parent_job,
+        )
+        job.save()
     return job
 
 
