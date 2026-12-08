@@ -39,6 +39,10 @@ class InvalidJobTransition(RuntimeError):
 WINDOWS_ABSOLUTE_IN_QUOTES_RE = re.compile(r"""["']([A-Za-z]:[\\/][^"']+)["']""")
 MAX_PERSISTED_ERROR_BYTES = 16 * 1024
 ERROR_TRUNCATION_MARKER = "\n...[error truncated]"
+# A 3-stage video ("flow") links its stage jobs: the stage-1 rough cut and the stage-3 vertical finish made from
+# the creator's own edit share a flow_id, and the stage-3 job names its stage-1 job in parent_job.
+FLOW_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
+FLOW_STAGES = frozenset({1, 2, 3})
 
 
 def utc_stamp() -> str:
@@ -63,6 +67,9 @@ class Job:
     batch_id: str | None = None
     batch_index: int | None = None
     batch_size: int | None = None
+    flow_id: str | None = None
+    flow_stage: int | None = None
+    parent_job: str | None = None
     status: str = "pending"
     error: str | None = None
     error_advice: dict[str, Any] | None = None
@@ -91,6 +98,9 @@ class Job:
             "batch_id": self.batch_id,
             "batch_index": self.batch_index,
             "batch_size": self.batch_size,
+            "flow_id": self.flow_id,
+            "flow_stage": self.flow_stage,
+            "parent_job": self.parent_job,
             "status": self.status,
             "error": self.error,
             "error_advice": self.error_advice,
@@ -253,6 +263,7 @@ def find_existing_job(settings: Settings, source_path: Path) -> Job | None:
                 batch_id=data.get("batch_id"),
                 batch_index=data.get("batch_index"),
                 batch_size=data.get("batch_size"),
+                **stored_flow_fields(data),
                 status=data.get("status", "pending"),
                 error=data.get("error"),
                 error_advice=data.get("error_advice") if isinstance(data.get("error_advice"), dict) else None,
@@ -266,6 +277,50 @@ def find_existing_job(settings: Settings, source_path: Path) -> Job | None:
                 state_version=int(data.get("state_version") or 0),
             )
     return None
+
+
+def stored_flow_fields(data: dict[str, Any]) -> dict[str, Any]:
+    """The flow link of a saved job.json; a malformed value reads as no link."""
+    flow_id = data.get("flow_id")
+    flow_stage = data.get("flow_stage")
+    parent_job = data.get("parent_job")
+    if not isinstance(flow_id, str) or not FLOW_ID_RE.match(flow_id):
+        return {"flow_id": None, "flow_stage": None, "parent_job": None}
+    return {
+        "flow_id": flow_id,
+        "flow_stage": flow_stage if type(flow_stage) is int and flow_stage in FLOW_STAGES else None,
+        "parent_job": parent_job if isinstance(parent_job, str) and 0 < len(parent_job) <= 200 else None,
+    }
+
+
+def flow_fields_from_payload(jobs_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """Validate the optional flow link of a /process request.
+
+    Returns {} when the request carries none, else flow_id, flow_stage and parent_job. parent_job must name an
+    existing job of the same flow. Raises ValueError for anything malformed.
+    """
+    flow_id = payload.get("flow_id")
+    flow_stage = payload.get("flow_stage")
+    parent_job = payload.get("parent_job")
+    if flow_id in (None, "") and flow_stage is None and parent_job in (None, ""):
+        return {}
+    if not isinstance(flow_id, str) or not FLOW_ID_RE.match(flow_id):
+        raise ValueError("flow_id must be 1-80 letters, digits, '.', '_' or '-'")
+    if type(flow_stage) is not int or flow_stage not in FLOW_STAGES:
+        raise ValueError("flow_stage must be 1, 2 or 3")
+    if parent_job in (None, ""):
+        return {"flow_id": flow_id, "flow_stage": flow_stage, "parent_job": None}
+    if not isinstance(parent_job, str) or parent_job.startswith(".") or any(sep in parent_job for sep in "/\\"):
+        raise ValueError("parent_job must be a job name")
+    parent_dir = safe_job_dir(jobs_dir, parent_job)
+    if parent_dir is None or parent_dir == Path(jobs_dir).resolve():
+        raise ValueError("parent_job must be a job name")
+    parent = load_job(parent_dir / "job.json")
+    if parent is None:
+        raise ValueError(f"parent job not found: {parent_job}")
+    if parent.flow_id != flow_id:
+        raise ValueError("parent_job belongs to another flow")
+    return {"flow_id": flow_id, "flow_stage": flow_stage, "parent_job": parent_dir.name}
 
 
 def safe_job_dir(jobs_dir: Path, job_name: str) -> Path | None:
@@ -299,6 +354,7 @@ def load_job(state_path: Path) -> Job | None:
             batch_id=data.get("batch_id"),
             batch_index=data.get("batch_index"),
             batch_size=data.get("batch_size"),
+            **stored_flow_fields(data),
             status=data.get("status", "pending"),
             error=data.get("error"),
             error_advice=data.get("error_advice") if isinstance(data.get("error_advice"), dict) else None,
@@ -338,6 +394,9 @@ def create_job(
     batch_id: str | None = None,
     batch_index: int | None = None,
     batch_size: int | None = None,
+    flow_id: str | None = None,
+    flow_stage: int | None = None,
+    parent_job: str | None = None,
 ) -> Job:
     resolved = normalize_source_path(source_path).resolve()
     if not force:
@@ -351,6 +410,9 @@ def create_job(
         batch_id=batch_id,
         batch_index=batch_index,
         batch_size=batch_size,
+        flow_id=flow_id,
+        flow_stage=flow_stage,
+        parent_job=parent_job,
     )
     job.save()
     return job

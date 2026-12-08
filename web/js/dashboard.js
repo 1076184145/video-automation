@@ -1,48 +1,65 @@
 import { API, isAbortError } from "./api.js";
-import { bindQueuePanel, renderQueuePanel } from "./automation.js";
+import { shouldUpdateQueue } from "./automation.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { eventHub } from "./event-hub.js";
 import { errorHintHtml } from "./error-hints.js";
 import { icon } from "./icons.js";
+import { groupVideos, stageHref, videoPhase } from "./flow.js";
 import { t } from "./i18n.js";
-import { compareJobs, groupedBatches, MAX_RENDERED_JOBS, renderJobCard, renderJobCollection } from "./job-card.js";
+import { cardGroup, compareJobs, groupedBatches, MAX_RENDERED_JOBS, renderJobCard, renderJobCollection, renderStageTrack } from "./job-card.js";
 import { animateContentRefresh, removeWithMotion } from "./motion.js";
 import { showToast } from "./toast.js";
 import { emptyState, errorState, skeletonGrid } from "./ui-states.js";
-import { escapeHtml, fileMap, jobName, statusGroup } from "./utils.js";
+import { basename, escapeHtml, fileMap, jobName } from "./utils.js";
 
-// Dashboard controller: owns job/queue/health state, polling, SSE updates,
-// and section composition. Card markup lives in job-card.js; shared loading /
-// empty / error states live in ui-states.js.
+// Home controller: owns job/health state, polling, SSE updates and section composition (start cards, the
+// List/Board views). Card markup lives in job-card.js; shared loading / empty / error states live in
+// ui-states.js. The queue moved to the persistent activity bar (activity-bar.js). Library › Videos reuses this
+// controller in its "library" mode: every video, no start cards.
 
 export { MAX_RENDERED_JOBS };
 
 // How many recent finished jobs with a final video the review inbox shows uncollapsed.
 export const READY_TO_POST_LIMIT = 3;
 
+const VIEW_STORAGE_KEY = "videoAutomationHomeView";
 let filter = "all";
 let search = "";
 let lastJobsKey = "";
-let lastQueueKey = "";
+let view = readView();
+let mode = "home";
 
-export async function renderDashboard(_match, { signal } = {}) {
+function readView() {
+  try {
+    return globalThis.localStorage?.getItem(VIEW_STORAGE_KEY) === "board" ? "board" : "list";
+  } catch {
+    return "list";
+  }
+}
+
+export function renderDashboard(match, context = {}) {
+  return renderVideos("home", context);
+}
+
+export function renderVideoLibrary(match, context = {}) {
+  return renderVideos("library", context);
+}
+
+async function renderVideos(nextMode, { signal } = {}) {
   const app = document.getElementById("app");
   let eventUnsubscribers = [];
   let jobs = [];
   let projects = [];
-  let queue = { paused: false, items: [] };
   let disposed = false;
   let jobsLoadVersion = 0;
-  let queueLoadVersion = 0;
   let healthLoadVersion = 0;
   let jobsMutationVersion = 0;
-  let queueTimer = null;
   let jobsTimer = null;
   const deletedJobNames = new Set();
   const isActive = () => !disposed && !signal?.aborted;
   lastJobsKey = "";
+  mode = nextMode;
   app.innerHTML = pageShell();
-  const unbindQueue = bindQueuePanel(app, loadQueue);
   const unbindControls = bindControls(() => updateJobs(jobs, projects, { animate: true }));
   const unbindJobList = bindJobListActions(load);
   const unbindDelete = bindJobDelete(async (button, name) => {
@@ -101,22 +118,6 @@ export async function renderDashboard(_match, { signal } = {}) {
     }
   }
 
-  async function loadQueue() {
-    const version = ++queueLoadVersion;
-    try {
-      const nextQueue = await API.getQueue({ signal });
-      if (!isActive() || version !== queueLoadVersion) return;
-      queue = nextQueue;
-      updateQueue(queue);
-    } catch (error) {
-      if (!isActive() || version !== queueLoadVersion || isAbortError(error, signal)) return;
-      const target = document.getElementById("queue-panel");
-      if (target && !target.innerHTML.trim()) {
-        target.innerHTML = `<div class="error">${escapeHtml(error.message || t("common.error"))}</div>`;
-      }
-    }
-  }
-
   async function loadHealth() {
     const version = ++healthLoadVersion;
     try {
@@ -160,7 +161,6 @@ export async function renderDashboard(_match, { signal } = {}) {
   const handleVisibility = () => {
     if (document.visibilityState === "visible") {
       load();
-      loadQueue();
       loadHealth();
       startEvents();
     } else {
@@ -171,13 +171,8 @@ export async function renderDashboard(_match, { signal } = {}) {
 
   await load();
   if (!isActive()) return cleanupDashboard;
-  await loadQueue();
-  if (!isActive()) return cleanupDashboard;
   loadHealth();
   startEvents();
-  queueTimer = setInterval(() => {
-    if (document.visibilityState === "visible") loadQueue();
-  }, 2000);
   jobsTimer = setInterval(() => {
     if (document.visibilityState === "visible") load();
   }, 15000);
@@ -187,14 +182,11 @@ export async function renderDashboard(_match, { signal } = {}) {
     if (disposed) return;
     disposed = true;
     jobsLoadVersion += 1;
-    queueLoadVersion += 1;
     healthLoadVersion += 1;
     stopEvents();
     unbindDelete();
-    unbindQueue();
     unbindControls();
     unbindJobList();
-    clearInterval(queueTimer);
     clearInterval(jobsTimer);
     document.removeEventListener("visibilitychange", handleVisibility);
   }
@@ -249,12 +241,33 @@ export function mergeJobSnapshotsForTest(currentJobs, nextJobs, { preserveMissin
   return merged.sort(compareJobs);
 }
 
-function pageShell() {
+/** Start cards on Home: the 3-stage path (recommended), Full Auto, and the Recording Director slot. */
+export function renderStartCards() {
   return `
-    <section class="page-head">
+    <section class="home-start" aria-label="${t("home.start_label")}">
+      <a class="home-start-card primary" href="#/new">
+        <span class="home-start-top"><b>${t("home.start_stage_title")}</b><span class="badge optional">${t("home.recommended")}</span></span>
+        <span class="home-flow-mini" aria-hidden="true"><span class="s1">① ${t("stage.name_1")}</span><span class="arrow">→</span><span class="s2">② ${t("stage.name_2")}</span><span class="arrow">→</span><span class="s3">③ ${t("stage.name_3")}</span></span>
+        <span class="home-start-note">${t("home.start_stage_note")}</span>
+      </a>
+      <a class="home-start-card" href="#/new?path=auto">
+        <span class="home-start-top"><b>${t("home.start_auto_title")}</b>${icon("sparkle")}</span>
+        <span class="home-start-note">${t("home.start_auto_note")}</span>
+      </a>
+      <a class="home-start-card slot" href="#/director">
+        <span class="home-start-top"><b>${t("nav.director")}</b><span class="nav-soon">${t("nav.soon")}</span></span>
+        <span class="home-start-note">${t("home.start_director_note")}</span>
+      </a>
+    </section>`;
+}
+
+function pageShell() {
+  const library = mode === "library";
+  return `
+    <section class="page-head home-head">
       <div>
-        <h1 class="page-title">${t("nav.dashboard")}</h1>
-        <p class="page-subtitle">${t("app.subtitle")}</p>
+        <h1 class="page-title">${t(library ? "library.tab_videos" : "nav.home")}</h1>
+        <p class="page-subtitle">${t(library ? "library.videos_note" : "app.subtitle")}</p>
       </div>
       <div class="toolbar">
         <label class="search-field">
@@ -262,46 +275,25 @@ function pageShell() {
           ${icon("search")}
           <input class="search" id="search" type="search" aria-label="${t("dashboard.search")}" placeholder="${t("dashboard.search")}" value="${escapeHtml(search)}" />
         </label>
+        ${library ? "" : `
+        <div class="view-toggle" role="group" aria-label="${t("home.view_label")}">
+          <button type="button" data-home-view="list" aria-pressed="${view === "list"}" class="${view === "list" ? "on" : ""}">${icon("list")}<span>${t("home.view_list")}</span></button>
+          <button type="button" data-home-view="board" aria-pressed="${view === "board"}" class="${view === "board" ? "on" : ""}">${icon("board")}<span>${t("home.view_board")}</span></button>
+        </div>`}
         <a class="button primary" href="#/new">+ ${t("dashboard.new_job") || t("nav.new")}</a>
       </div>
     </section>
-    <div class="pill-row dashboard-filters">${["all", "processing", "review", "done", "failed"].map((item) => `
+    ${library ? "" : renderStartCards()}
+    <div class="pill-row dashboard-filters" ${!library && view === "board" ? "hidden" : ""}>${["all", "processing", "review", "done", "failed"].map((item) => `
       <button class="pill ${filter === item ? "active" : ""}" data-filter="${item}">${t(`status.${item}`)}</button>
     `).join("")}</div>
     <div id="health-banner"></div>
     <div id="dashboard-jobs">${skeletonGrid(4)}</div>
-    <div id="queue-panel"></div>
   `;
 }
 
-function updateQueue(queue) {
-  const target = document.getElementById("queue-panel");
-  if (!target) return;
-  const key = JSON.stringify(queue);
-  if (!shouldUpdateQueueForTest(lastQueueKey, key, Boolean(target.innerHTML.trim()))) return;
-  lastQueueKey = key;
-  const html = renderQueuePanel(queue);
-  const nextIds = new Set((queue.items || [])
-    .filter((item) => !["completed", "canceled"].includes(item.status))
-    .map((item) => String(item.id)));
-  const removedRows = Array.from(target.querySelectorAll("[data-queue-id]"))
-    .filter((row) => !nextIds.has(String(row.dataset.queueId || "")));
-  const commit = () => {
-    if (lastQueueKey !== key || !target.isConnected) return;
-    target.innerHTML = html;
-    // An empty queue collapses to one compact row; pause/resume stays available.
-    target.classList.toggle("is-empty", nextIds.size === 0);
-  };
-  if (!removedRows.length) {
-    commit();
-    return;
-  }
-  Promise.all(removedRows.map((row) => removeWithMotion(row))).then(commit);
-}
-
-export function shouldUpdateQueueForTest(previousKey, nextKey, hasContent) {
-  return previousKey !== nextKey || !hasContent;
-}
+// Kept for the queue rendering tests; the queue itself now lives in the activity bar.
+export const shouldUpdateQueueForTest = shouldUpdateQueue;
 
 function bindControls(update) {
   let searchTimer = null;
@@ -309,6 +301,22 @@ function bindControls(update) {
     button.addEventListener("click", () => {
       filter = button.dataset.filter;
       updateFilterButtons();
+      update();
+    });
+  });
+  document.querySelectorAll("[data-home-view]").forEach((button) => {
+    button.addEventListener("click", () => {
+      view = button.dataset.homeView === "board" ? "board" : "list";
+      try {
+        localStorage.setItem(VIEW_STORAGE_KEY, view);
+      } catch {}
+      document.querySelectorAll("[data-home-view]").forEach((item) => {
+        const on = item.dataset.homeView === view;
+        item.classList.toggle("on", on);
+        item.setAttribute("aria-pressed", String(on));
+      });
+      document.querySelector(".dashboard-filters")?.toggleAttribute("hidden", view === "board");
+      lastJobsKey = "";
       update();
     });
   });
@@ -356,12 +364,15 @@ function updateFilterButtons() {
 function updateJobs(jobs, projects = [], { animate = false } = {}) {
   const target = document.getElementById("dashboard-jobs");
   if (!target) return;
-  const key = `${filter}|${search}|${projects.map((project) => `${project.id}|${project.name}`).join("\n")}|${jobs.map((job) => `${job.job_dir}|${job.batch_id || ""}|${job.status}|${job.updated_at}|${job.state_version || 0}|${job.stage_progress ?? ""}|${job.project_id || ""}|${(job.files || []).length}`).join("\n")}`;
+  const key = `${mode}|${view}|${filter}|${search}|${projects.map((project) => `${project.id}|${project.name}`).join("\n")}|${jobs.map((job) => `${job.job_dir}|${job.batch_id || ""}|${job.status}|${job.updated_at}|${job.state_version || 0}|${job.stage_progress ?? ""}|${job.project_id || ""}|${(job.files || []).length}`).join("\n")}`;
   if (key === lastJobsKey) return;
   lastJobsKey = key;
-  target.innerHTML = renderDashboardJobsForTest(jobs, { filter, search, projects });
-  // Status filters only help once there is at least one job to filter.
-  document.querySelector(".dashboard-filters")?.toggleAttribute("hidden", jobs.length === 0);
+  const state = { filter, search, projects };
+  target.innerHTML = mode === "library"
+    ? renderVideoLibraryForTest(jobs, state)
+    : view === "board" ? renderBoardForTest(jobs, state) : renderDashboardJobsForTest(jobs, state);
+  // Status filters only help once there is at least one job to filter (and not on the board).
+  document.querySelector(".dashboard-filters")?.toggleAttribute("hidden", jobs.length === 0 || (mode === "home" && view === "board"));
   if (animate) animateContentRefresh(target);
 }
 
@@ -395,17 +406,34 @@ function dashboardHealthBanner(message, tone, accessibleMessage = message) {
   return `<div class="dashboard-health ${tone}" data-motion-item role="status" aria-label="${escapeHtml(accessibleMessage)}">
     <span class="dashboard-health-indicator" aria-hidden="true"></span>
     <span class="dashboard-health-copy" aria-hidden="true">${escapeHtml(message)}</span>
-    <a class="button compact-button" href="#/health">${t("nav.health")}</a>
+    <a class="button compact-button" href="#/settings/health">${t("nav.health")}</a>
   </div>`;
+}
+
+/**
+ * One entry per video: a 3-stage video (two linked jobs) shows as its current job, carrying the video's phase;
+ * a job without a flow link stays as it is.
+ */
+export function videoEntriesForTest(jobs) {
+  return groupVideos(jobs).map((video) => {
+    if (video.kind !== "flow") return video.current;
+    const phase = videoPhase(video);
+    return { ...phase.job, __phase: phase, __video: { rough: video.rough, finish: video.finish }, __title: video.rough ? basename(video.rough.source_path) : "" };
+  }).sort(compareJobs);
+}
+
+function matchesSearch(job, currentSearch) {
+  const text = `${job.source_path} ${job.job_dir} ${job.__title || ""}`.toLowerCase();
+  return text.includes(currentSearch.toLowerCase());
 }
 
 export function renderDashboardJobsForTest(jobs, state = {}) {
   const currentFilter = state.filter || "all";
   const currentSearch = state.search || "";
+  jobs = videoEntriesForTest(jobs);
   const visible = jobs.filter((job) => {
-    const group = statusGroup(job.status);
-    const text = `${job.source_path} ${job.job_dir}`.toLowerCase();
-    return (currentFilter === "all" || currentFilter === group) && text.includes(currentSearch.toLowerCase());
+    const group = cardGroup(job);
+    return (currentFilter === "all" || currentFilter === group) && matchesSearch(job, currentSearch);
   });
   if (!visible.length) {
     if (jobs.length && (currentFilter !== "all" || currentSearch)) {
@@ -436,16 +464,16 @@ export function renderDashboardJobsForTest(jobs, state = {}) {
 
   const batchGroups = groupedBatches(visible);
   const activeBatchIds = new Set([...batchGroups.entries()]
-    .filter(([, batchJobs]) => batchJobs.some((job) => statusGroup(job.status) !== "done"))
+    .filter(([, batchJobs]) => batchJobs.some((job) => cardGroup(job) !== "done"))
     .map(([batchId]) => batchId));
   const actionable = visible
-    .filter((job) => ["review", "failed"].includes(statusGroup(job.status)))
+    .filter((job) => ["review", "failed"].includes(cardGroup(job)))
     .sort(compareActionableJobs);
   const processing = visible
-    .filter((job) => statusGroup(job.status) === "processing")
+    .filter((job) => cardGroup(job) === "processing")
     .sort(compareJobs);
   const completed = visible
-    .filter((job) => statusGroup(job.status) === "done" && !activeBatchIds.has(job.batch_id))
+    .filter((job) => cardGroup(job) === "done" && !activeBatchIds.has(job.batch_id))
     .sort(compareJobs);
   // Most recent finished jobs whose final video exists; the full history stays collapsed below.
   const ready = completed.filter((job) => fileMap(job).has("final.mp4")).slice(0, READY_TO_POST_LIMIT);
@@ -462,7 +490,7 @@ export function renderDashboardJobsForTest(jobs, state = {}) {
         ${renderJobCollection(ready, projectNames)}
       </section>`
     : "";
-  const actionableCount = visible.filter((job) => statusGroup(job.status) !== "done").length;
+  const actionableCount = visible.filter((job) => cardGroup(job) !== "done").length;
   const actionableContent = actionableCount
     ? renderJobCollection(actionable, projectNames)
     : `
@@ -515,10 +543,70 @@ export function renderDashboardJobsForTest(jobs, state = {}) {
     ${history}`;
 }
 
+/** Library › Videos: every video in one flat, searchable and filterable list. */
+export function renderVideoLibraryForTest(jobs, state = {}) {
+  const currentFilter = state.filter || "all";
+  const currentSearch = state.search || "";
+  const entries = videoEntriesForTest(jobs);
+  const visible = entries.filter((job) => (currentFilter === "all" || currentFilter === cardGroup(job)) && matchesSearch(job, currentSearch));
+  if (!visible.length) {
+    return emptyState({
+      title: t(entries.length ? "dashboard.no_matches_title" : "dashboard.empty_title"),
+      body: t(entries.length ? "dashboard.no_matches" : "dashboard.value_line"),
+      className: "dashboard-no-results",
+    });
+  }
+  const projectNames = new Map((state.projects || []).map((project) => [project.id, project.name]));
+  return renderJobCollection(visible, projectNames);
+}
+
+const BOARD_COLUMNS = [
+  ["rough", "s1", "stage.name_1"],
+  ["edit", "s2", "stage.name_2"],
+  ["vertical", "s3", "stage.name_3"],
+  ["done", "done", "home.column_done"],
+];
+
+/** Board view: one column per stage (rough cut, your edit, vertical finish, done), one card per video. */
+export function renderBoardForTest(jobs, state = {}) {
+  const currentSearch = state.search || "";
+  const videos = groupVideos(jobs)
+    .map((video) => ({ video, phase: videoPhase(video) }))
+    .filter(({ video, phase }) => phase && matchesSearch({ ...phase.job, __title: video.rough ? basename(video.rough.source_path) : "" }, currentSearch));
+  if (!videos.length) {
+    return renderDashboardJobsForTest(jobs, { ...state, filter: "all" });
+  }
+  return `
+    <div class="home-board">
+      ${BOARD_COLUMNS.map(([column, tone, label]) => {
+        const items = videos.filter(({ phase }) => phase.column === column);
+        return `
+          <section class="home-column ${tone}" aria-label="${escapeHtml(t(label))}">
+            <h2 class="home-column-head"><span class="home-column-bar" aria-hidden="true"></span>${escapeHtml(t(label))}<span class="home-column-count">${items.length}</span></h2>
+            ${items.length ? items.slice(0, MAX_RENDERED_JOBS).map(({ video, phase }) => renderBoardCard(video, phase)).join("") : `<p class="home-column-empty">${t("home.column_empty")}</p>`}
+          </section>`;
+      }).join("")}
+    </div>`;
+}
+
+function renderBoardCard(video, phase) {
+  const job = phase.job;
+  const title = (video.rough ? basename(video.rough.source_path) : "") || basename(job.source_path) || jobName(job);
+  const needs = phase.state === "needs" || phase.state === "failed";
+  const href = video.kind === "flow" ? stageHref(job, phase.step) : `#/jobs/${encodeURIComponent(jobName(job))}`;
+  const line = t(`home.phase_${phase.action}`);
+  return `
+    <a class="home-board-card ${needs ? "needs" : ""} ${phase.state}" href="${href}" data-motion-item data-motion-key="video:${escapeHtml(video.key)}">
+      <b class="home-board-title" title="${escapeHtml(title)}">${escapeHtml(title)}</b>
+      ${video.kind === "flow" ? renderStageTrack(video) : `<span class="stage-track-legacy">${t("home.single_step")}</span>`}
+      <span class="home-board-line ${phase.state}">${escapeHtml(line)}</span>
+    </a>`;
+}
+
 function compareActionableJobs(a, b) {
   const priority = { review: 0, failed: 1, processing: 2 };
-  const groupA = statusGroup(a.status);
-  const groupB = statusGroup(b.status);
+  const groupA = cardGroup(a);
+  const groupB = cardGroup(b);
   const priorityDiff = (priority[groupA] ?? 3) - (priority[groupB] ?? 3);
   return priorityDiff || compareJobs(a, b);
 }

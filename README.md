@@ -80,11 +80,12 @@ Browse [text-generation models](https://huggingface.co/models?pipeline_tag=text-
 
 ## Daily Workflow
 
-1. **Import:** drag in a local video or select one from `input/recordings`.
-2. **Choose:** select a profile and enable only the options you need.
-3. **Process:** the app inspects the video, transcribes speech, suggests cuts, and renders selected outputs.
-4. **Review:** preview clips, edit cuts or transcript text, and rerun when needed.
-5. **Export:** download the final video, subtitles, cover, or manual publish package.
+**3 steps (recommended).** Each video gets a page with a ①②③ stepper:
+1. **Rough cut:** pick a recording on **New**. The app removes pauses (no transcription yet) and renders a horizontal MP4; then export the **Jianying / CapCut asset pack**: the rough-cut video, its cut list, and optional per-segment clips for manual import. It is not an editable draft or timeline.
+2. **Your edit:** import those files into Jianying / CapCut by hand, edit, export an MP4, and bring it back on step ②.
+3. **Vertical finish:** the app transcribes your edit, frames it 9:16, burns in subtitles, and waits for your approval. Subtitle look and pause tuning are global defaults that change only through **Save as default for future videos**; **Rerun this stage** reruns one stage, then returns the video to review.
+
+**Full Auto** runs the whole pipeline in one pass with a profile below and asks for review before the final render. The activity bar at the bottom shows the queue and any video's log.
 
 Profiles are starting points:
 
@@ -111,7 +112,7 @@ Included in the local workflow:
 - Vertical `1080x1920` output and subtitle burn-in
 - Projects, reusable recipes, creator settings, and review revisions
 - Purposeful enter/exit motion for routes, dialogs, lists, and disclosures, with reduced-motion support
-- Premiere Pro and Jianying/CapCut handoff files
+- Premiere Pro XML and a Jianying/CapCut asset pack (media for manual import, not an editable draft)
 - Manual upload packages for supported platforms
 
 Optional features:
@@ -128,13 +129,7 @@ External AI features require a provider key; local Hugging Face mode does not. K
 migration deletes the source only after verified readback and preserves it on failure. **Health**
 shows resolved paths; editable directory and tool values are in **Settings**. See [`.env.example`](.env.example).
 
-Semantic highlight analysis samples the full transcript and returns precise
-intervals; those intervals drive the highlight cut and cover context instead of
-expanding back to whole structural clips. With OpenRouter image models that
-support references, cover generation locally extracts one frame from the
-top-ranked semantic intervals, preferring a clear centered subject over repeated
-or split-screen layouts, and sends it with the cover prompt only when you
-explicitly run the external cover feature.
+Semantic highlight analysis samples the full transcript and returns precise intervals; those intervals drive the highlight cut and cover context instead of expanding back to whole structural clips. With OpenRouter image models that support references, cover generation locally extracts one frame from the top-ranked semantic intervals, preferring a clear centered subject over repeated or split-screen layouts, and sends it with the cover prompt only when you explicitly run the external cover feature.
 Failed semantic-provider attempts preserve the last good `highlights.json` and write only provider, model, status, and a stable error code to
 `highlights_attempt.json`; prompts, transcripts, and API keys are not stored there. Structured output is schema-validated with repair retries and an optional fallback provider (`LLM_FALLBACK_PROVIDER`).
 
@@ -166,7 +161,7 @@ Each job is stored under `processing/jobs/<job-name>/`.
 | `highlight_thumbnail.jpg` | Local reference frame selected for grounded cover generation |
 | `cover_*.jpg` | Generated or selected covers |
 | `publish_packages/` | Files and text for manual upload |
-| `project_exports/` | Premiere Pro or Jianying/CapCut handoff files |
+| `project_exports/` | Premiere Pro XML or the Jianying/CapCut asset pack (manual import) |
 
 ## Troubleshooting
 
@@ -190,7 +185,7 @@ Cancellation is cooperative: the job first changes to **Canceling** while the ac
 
 **CUDA or GPU processing fails**
 
-Choose a smaller speech model or switch transcription/rendering to CPU in **Settings**.
+Choose a smaller speech model or switch transcription/rendering to CPU in **Settings**. For one failed render, **Use libx264 (CPU) and retry** on the video's page reruns that stage on the CPU for that video only.
 
 **An AI button reports a missing key**
 

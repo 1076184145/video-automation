@@ -76,7 +76,7 @@ from .library_api import (
 from .llm_tools import generate_highlights, generate_metadata
 from .pipeline_spec import PIPELINE_STAGE_SPECS
 from .publish import generate_publish_package
-from .profiles import PIPELINE_FLAG_NAMES, apply_profile_flags, apply_profile_settings
+from .profiles import PIPELINE_FLAG_NAMES, apply_profile_flags, apply_profile_settings, job_encoder_override
 from .project_exports import generate_project_exports
 from .render import render_final_video, render_highlight_video
 from .segments import generate_platform_segments
@@ -210,6 +210,8 @@ def _execute_queue_item(settings: Settings, item: dict[str, Any]) -> None:
         "retry_stage": item.get("retry_stage"),
         "runtime_settings": payload.get("_runtime_settings_snapshot"),
         "recipe": payload.get("_recipe_snapshot"),
+        # A per-job override set by "retry on the CPU": it applies to this job only, never to .env.
+        "render_video_encoder_override": payload.get("render_video_encoder") or None,
         "captured_at": datetime.now().isoformat(timespec="seconds"),
     })
     job_settings, options = _queued_process_config(settings, payload)
@@ -433,6 +435,10 @@ def _queued_process_config(settings: Settings, payload: dict[str, Any]) -> tuple
             job_settings,
             source_integrity_scan_enabled=bool(effective.get("source_integrity_scan", False)),
         )
+    # The job's own payload may pin its encoder ("retry on the CPU"); the global RENDER_VIDEO_ENCODER is untouched.
+    encoder_override = job_encoder_override(payload.get("render_video_encoder"))
+    if encoder_override:
+        job_settings = replace(job_settings, render_video_encoder=encoder_override)
     options = apply_profile_flags({
         "force": bool(effective.get("force", False)),
         **{keyword: bool(effective.get(flag, False)) for flag, keyword in PIPELINE_FLAG_NAMES.items()},

@@ -33,7 +33,35 @@ export const QUICK_PROFILE_CHOICES = [
   ["", "new.profile_custom"]
 ];
 
-export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsHtml = "") {
+/** The two ways to make a video: the 3-stage path (rough cut, your edit, vertical finish) or Full Auto. */
+export function renderPathChoice(path = "stage") {
+  const stage = path !== "auto";
+  return `
+    <div class="path-choice" id="new-job-path" role="radiogroup" aria-labelledby="new-job-path-label">
+      <p class="path-choice-label" id="new-job-path-label">${t("new.path_label")}</p>
+      <label class="path-card ${stage ? "on" : ""}">
+        <input class="sr-only" type="radio" name="job-path" value="stage" ${stage ? "checked" : ""} />
+        <span class="path-card-top"><b>${t("new.path_stage")}</b><span class="badge optional">${t("home.recommended")}</span></span>
+        <span class="home-flow-mini" aria-hidden="true"><span class="s1">① ${t("stage.name_1")}</span><span class="arrow">→</span><span class="s2">② ${t("stage.name_2")}</span><span class="arrow">→</span><span class="s3">③ ${t("stage.name_3")}</span></span>
+        <small>${t("new.path_stage_note")}</small>
+      </label>
+      <label class="path-card ${stage ? "" : "on"}">
+        <input class="sr-only" type="radio" name="job-path" value="auto" ${stage ? "" : "checked"} />
+        <span class="path-card-top"><b>${t("new.path_auto")}</b></span>
+        <small>${t("new.path_auto_note")}</small>
+      </label>
+    </div>
+    <div class="rough-options" data-stage-only>
+      <p class="muted">${t("new.rough_options_note")}</p>
+      <div class="options">
+        <label class="check"><input type="checkbox" name="rough_freeze" checked /> ${t("new.detect_freeze")}</label>
+        <label class="check"><input type="checkbox" name="rough_scenes" checked /> ${t("new.detect_scenes")}</label>
+        <label class="check"><input type="checkbox" name="rough_scan" checked /> ${t("new.source_integrity_scan")}</label>
+      </div>
+    </div>`;
+}
+
+export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsHtml = "", { path = "stage" } = {}) {
   const sourceToolsOpen = disclosures.sourceTools ? " open" : "";
   const processingOptionsOpen = disclosures.processingOptions ? " open" : "";
   const projects = Array.isArray(library.projects) ? library.projects : [];
@@ -45,7 +73,7 @@ export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsH
         <p class="page-subtitle">${t("new.subtitle")}</p>
       </div>
     </section>
-    <form class="panel form" id="new-job-form">
+    <form class="panel form" id="new-job-form" data-path="${path === "auto" ? "auto" : "stage"}">
       ${renderWizardRail()}
       <div class="new-job-wizard">
         <section class="wizard-step-card" id="new-step-source">
@@ -113,12 +141,15 @@ export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsH
               <p>${t("new.wizard_goal_note")}</p>
             </div>
           </div>
+          ${renderPathChoice(path)}
+          <div class="auto-only" data-auto-only>
           <fieldset class="profile-choices">
             <legend>${t("new.profile_quick_label")}</legend>
             <div class="profile-choice-row">${QUICK_PROFILE_CHOICES.map(([value, key]) => `
               <label class="profile-choice"><input class="sr-only" type="radio" name="profile-choice" value="${value}"${value === "" ? " checked" : ""} /><span>${t(key)}</span></label>`).join("")}
             </div>
           </fieldset>
+          </div>
           <div class="form-row library-context-fields">
             <div class="field">
               <label for="project-id">${t("new.project")}</label>
@@ -135,6 +166,7 @@ export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsH
               </select>
             </div>
           </div>
+          <div class="auto-only" data-auto-only>
           <div class="form-row">
             <div class="field">
               <label for="workflow-profile">${t("new.profile")}</label>
@@ -176,6 +208,7 @@ export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsH
               </div>
             </div>
           </details>
+          </div>
         </section>
         <section class="wizard-step-card wizard-step-run" id="new-step-run">
           <div class="wizard-step-head">

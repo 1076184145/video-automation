@@ -171,11 +171,13 @@ export const API = {
   async saveClipFeedback(name, payload) {
     return postJson(`/jobs/${encodeURIComponent(name)}/clip-feedback`, payload);
   },
-  async rerunStage(name, stage) {
+  // `overrides` are per-job options merged into this job's queue payload only (e.g.
+  // { render_video_encoder: "libx264" } for a CPU retry); they never touch the global settings.
+  async rerunStage(name, stage, overrides = {}) {
     return requestJson(`/jobs/${encodeURIComponent(name)}/rerun`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ stage })
+      body: JSON.stringify({ ...overrides, stage })
     });
   },
   async generateCovers(name, payload) {

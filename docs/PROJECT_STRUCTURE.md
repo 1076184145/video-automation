@@ -64,6 +64,7 @@ web/
 │   ├── fonts.css
 │   └── style.css
 └── js/
+    ├── activity-bar.js
     ├── ai-disclosure.js
     ├── api.js
     ├── app.js
@@ -76,10 +77,12 @@ web/
     ├── dashboard.js
     ├── detail-layout.js
     ├── detail-tabs.js
+    ├── director.js
     ├── download-section.js
     ├── enhancement-panel.js
     ├── error-hints.js
     ├── event-hub.js
+    ├── flow.js
     ├── health.js
     ├── i18n-en.js
     ├── i18n-zh.js
@@ -92,6 +95,7 @@ web/
     ├── job-detail.js
     ├── job-status.js
     ├── kept-transcript.js
+    ├── library.js
     ├── motion.js
     ├── new-job-view.js
     ├── new-job.js
@@ -106,6 +110,7 @@ web/
     ├── settings-schema.js
     ├── settings.js
     ├── shortcut-help.js
+    ├── stage-path.js
     ├── theme.js
     ├── timeline.js
     ├── toast.js
@@ -116,9 +121,10 @@ web/
 
 | Area | Files | Responsibility |
 |---|---|---|
-| App shell and navigation | `app.js`, `router.js`, `shortcut-help.js`, `notifications.js`, `theme.js`, `motion.js` | Routes, navigation, shortcuts, notifications, themes, and motion |
+| App shell and navigation | `app.js`, `router.js`, `activity-bar.js`, `shortcut-help.js`, `notifications.js`, `theme.js`, `motion.js` | Routes, Home / New / Library / Settings navigation with section tabs, the bottom Queue / Log activity bar, shortcuts, notifications, themes, and motion |
 | Shared support and UI | `api.js`, `i18n.js`, `i18n-zh.js`, `i18n-en.js`, `utils.js`, `event-hub.js`, `error-hints.js`, `provider-errors.js`, `icons.js`, `ui-states.js`, `toast.js`, `confirm-dialog.js`, `ai-disclosure.js` | API/events, localization, formatting, error messages, shared controls, and AI disclosures |
-| Workflow pages | `dashboard.js`, `job-card.js`, `new-job.js`, `new-job-view.js`, `automation.js`, `projects.js`, `publish-center.js` | Job lists and creation, automation, project management, and publish packages |
+| Workflow pages | `dashboard.js`, `job-card.js`, `new-job.js`, `new-job-view.js`, `automation.js`, `projects.js`, `publish-center.js`, `library.js`, `director.js` | Home (list / board) and Library › Videos, job creation (3-step or Full Auto), the queue panel, projects, publish packages, Library › Capture and AI, and the Recording Director placeholder |
+| 3-step video flow | `flow.js`, `stage-path.js` | Flow links between a rough-cut job and its vertical-finish job (`flow_id`, `flow_stage`, `parent_job`), step payloads, video phases, and the ①②③ stage cards on the job page; jobs without flow fields keep the single-step page |
 | Review and editing | `job-detail.js`, `job-detail-data.js`, `job-detail-view.js`, `detail-layout.js`, `detail-tabs.js`, `job-actions.js`, `job-status.js`, `transcript-editor.js`, `kept-transcript.js`, `review-drafts.js`, `revision-history.js`, `enhancement-panel.js`, `download-section.js`, `cover-panel.js`, `preview-player.js` | Job detail data and markup, actions, transcript review, revisions, enhancements, downloads, covers, and playback |
 | Settings and diagnostics | `settings.js`, `settings-schema.js`, `health.js` | Settings forms and schema, credentials, and dependency health |
 | Timeline and clips | `timeline.js`, `clip-editor.js`, `clip-time.js`, `damaged-range.js` | Canvas timeline, waveform, clip controls, time conversion, and invalid ranges |

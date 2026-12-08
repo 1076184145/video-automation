@@ -75,16 +75,17 @@ def _nvenc_unavailable_advice() -> Advice:
         "title": "NVIDIA 硬件编码不可用",
         "summary": "FFmpeg 找到了 NVENC 编码器，但当前驱动无法打开实际编码会话。",
         "next_steps": [
-            "切换到 libx264 CPU 编码后重试最终渲染。",
+            "仅对本任务改用 libx264 CPU 编码，重跑最终渲染；全局编码设置不变。",
             "在健康检查页确认 NVENC 实际编码测试结果。",
             "需要恢复硬件编码时，再检查 NVIDIA 驱动与 FFmpeg 版本兼容性。",
         ],
         "actions": [
             {
-                "type": "settings_patch_and_rerun",
-                "label": "切换 CPU 编码并重试成片",
-                "env": {"RENDER_VIDEO_ENCODER": "libx264"},
+                # Per-job override: the rerun of this job uses libx264; RENDER_VIDEO_ENCODER in .env is untouched.
+                "type": "rerun_stage",
+                "label": "仅本任务改用 CPU 编码并重跑成片",
                 "stage": "render_final",
+                "job_overrides": {"render_video_encoder": "libx264"},
             },
             {
                 "type": "open_health",
