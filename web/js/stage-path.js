@@ -30,6 +30,7 @@ import {
   stageForStatus,
   statusGroup,
   statusLabelKey,
+  webPreviewIsStale,
 } from "./utils.js";
 
 // Stage Path job page: the header with the ①②③ stepper and one card per step on top of the existing review
@@ -515,7 +516,7 @@ function renderBringBackCard(ctx) {
           <input type="text" spellcheck="false" autocomplete="off" placeholder="D:\\edits\\my-video.mp4" value="${escapeHtml(bring.path)}" data-stage-path />
         </label>
       </div>
-      ${bring.path ? `<div class="stage-filecard">${icon("film")}<span><b>${escapeHtml(bring.label || basename(bring.path))}</b><small>${escapeHtml(bring.path)}</small></span></div>` : ""}
+      ${bringFileCardHtml(bring)}
       ${bring.error ? `<div class="error">${escapeHtml(bring.error)}</div>` : ""}
       <ul class="stage-plan">
         <li class="yes">${icon("check")}${t("stage.plan_transcribe")}</li>
@@ -625,10 +626,19 @@ export function verticalModeKey(value) {
 
 // ---------- media (kept across re-renders so playback does not restart) ----------
 
+function bringFileCardHtml(bring) {
+  if (!bring.path) return "";
+  return `<div class="stage-filecard">${icon("film")}<span><b>${escapeHtml(bring.label || basename(bring.path))}</b><small>${escapeHtml(bring.path)}</small></span></div>`;
+}
+
 export function stageMediaFile(step, files) {
   if (step === FLOW_FINISH || step === FLOW_ROUGH) {
-    if (files.has("web_preview.mp4")) return "web_preview.mp4";
+    // A re-render rewrites final.mp4 but not web_preview.mp4: play the lighter preview only while it is as new as
+    // final.mp4, so the player shows what the download holds. The URL carries the file's size and time, so a
+    // re-rendered file is fetched again rather than served from the browser cache.
+    if (files.has("web_preview.mp4") && !webPreviewIsStale(files)) return "web_preview.mp4";
     if (files.has("final.mp4")) return "final.mp4";
+    if (files.has("web_preview.mp4")) return "web_preview.mp4";
   }
   return "";
 }
@@ -1014,6 +1024,7 @@ export function bindStagePath(root, { getContext, reload, rerender: repaintStage
       ui.bring.label = "";
       const startButton = root.querySelector("[data-stage-start-finish]");
       if (startButton) startButton.disabled = !ui.bring.path || ui.bring.uploading;
+      syncBringPath(ui.bring);
     }
     if (target.matches?.("[data-stage-include-clips]")) ui.includeClips = target.checked;
   };
@@ -1030,8 +1041,20 @@ export function bindStagePath(root, { getContext, reload, rerender: repaintStage
     }
     if (target.matches?.("[data-stage-language]")) ui.bring.language = target.value;
     if (target.matches?.("[data-stage-file]") && target.files?.[0]) takeFile(target.files[0]);
-    if (target.matches?.("[data-stage-path]")) repaint();
+    // No repaint for [data-stage-path]: its change fires when the field loses focus, which is in the middle of the
+    // click on "Make the vertical video"; replacing or moving that button then would lose the click.
   };
+
+  // The pasted path shows its file card and selects a matching recording while it is typed, in place, so the start
+  // button keeps its node and position.
+  function syncBringPath(bring) {
+    const card = root.querySelector("[data-stage-bring]");
+    if (!card) return;
+    card.querySelector(".stage-filecard")?.remove();
+    card.querySelector(".stage-bring-alt")?.insertAdjacentHTML("afterend", bringFileCardHtml(bring));
+    const select = card.querySelector("[data-stage-recording]");
+    if (select) select.value = Array.from(select.options).some((option) => option.value && option.value === bring.path) ? bring.path : "";
+  }
 
   const handleDrag = (event) => {
     const drop = event.target.closest?.("[data-stage-drop]");

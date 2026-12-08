@@ -33,7 +33,7 @@ from .api_system import (
 from .config import Settings
 from .events import publish_event
 from .health import clear_health_cache, health_payload
-from .jobs import Job, create_job, flow_fields_from_payload, normalize_source_path
+from .jobs import Job, create_job, flow_fields_from_payload, flow_job_payload, normalize_source_path
 from .profiles import job_encoder_override
 from .library_api import attach_job_context, automation_repository_for
 from .media import run_command
@@ -331,6 +331,8 @@ class SystemRoutes:
             # leave the items before it queued. Two items may not claim the same stage of one flow.
             try:
                 flow = flow_fields_from_payload(settings.jobs_dir, item_payload)
+                if flow:
+                    flow_job_payload(item_payload)
                 job_encoder_override(item_payload.get("render_video_encoder"))
             except ValueError as exc:
                 self._json({"error": f"item {batch_index}: {exc}"}, status=400)
@@ -377,9 +379,12 @@ class SystemRoutes:
             raise ValueError("missing path")
         if "unattended_highlights" in payload and type(payload["unattended_highlights"]) is not bool:
             raise ValueError("unattended_highlights must be a JSON boolean")
+        flow = flow_fields_from_payload(settings.jobs_dir, payload)
+        if flow:
+            # The global highlights default is for Full Auto runs: a flow job's queued options pin it off.
+            payload = flow_job_payload(payload)
         if payload.get("unattended_highlights", getattr(settings, "unattended_highlights_enabled", False)) and payload.get("skip_transcribe"):
             raise ValueError("Unattended highlights require transcription")
-        flow = flow_fields_from_payload(settings.jobs_dir, payload)
         job_encoder_override(payload.get("render_video_encoder"))
         force = bool(payload.get("force", False))
         try:
@@ -390,12 +395,8 @@ class SystemRoutes:
                 "batch_size": safe_int(payload.get("batch_size")),
                 **flow,
             }
+            # Reuse matches the file and its mode: the same stage of the same flow, or an unlinked (Full Auto) job.
             job = create_job(settings, source_path, force=force, **job_args)
-            # A flow stage never reuses another flow's job (or an unlinked one) for the same file: it gets its own
-            # job, as with force. Resubmitting the same stage of the same flow still returns the existing job.
-            if flow and not force and (job.flow_id, job.flow_stage) != (flow["flow_id"], flow["flow_stage"]):
-                force = True
-                job = create_job(settings, source_path, force=True, **job_args)
         except OSError as exc:
             raise ValueError(str(exc)) from exc
         attach_job_context(settings, job, payload)

@@ -98,6 +98,25 @@ export function fileMap(job) {
   return map;
 }
 
+/** A job file's modification time in nanoseconds, or null when the server does not send one. */
+function fileModifiedNs(entry) {
+  const ns = entry?.modified_at_ns;
+  if (typeof ns === "string" && /^\d+$/.test(ns)) return BigInt(ns);
+  const seconds = Number(entry?.modified_at);
+  return Number.isFinite(seconds) && seconds > 0 ? BigInt(Math.floor(seconds)) * 1000000000n : null;
+}
+
+/**
+ * True when web_preview.mp4 is older than the video it is made from (final.mp4, else review.mp4), as after a
+ * single-stage rerun of render_final, which does not rerun render_web_preview. The server applies the same rule
+ * before it reuses a preview. Without both times the preview counts as current.
+ */
+export function webPreviewIsStale(files) {
+  const preview = fileModifiedNs(files.get("web_preview.mp4"));
+  const source = fileModifiedNs(files.get("final.mp4") || files.get("review.mp4"));
+  return preview !== null && source !== null && preview < source;
+}
+
 export function isTerminal(status) {
   return ["done", "needs_review", "failed", "canceled"].includes(status);
 }

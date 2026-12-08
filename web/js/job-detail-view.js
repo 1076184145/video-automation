@@ -29,6 +29,7 @@ import {
   formatTime,
   statusGroup,
   statusLabelKey,
+  webPreviewIsStale,
 } from "./utils.js";
 
 // The job page. Every job keeps the same mount points; a 3-stage job (`staged`) shows the Stage Path card
@@ -175,7 +176,11 @@ function renderWorkspace(progress) {
 }
 
 export function selectPreviewName(files) {
-  if (files.has("web_preview.mp4")) return "web_preview.mp4";
+  if (files.has("web_preview.mp4")) {
+    if (!webPreviewIsStale(files)) return "web_preview.mp4";
+    // Rerendered since the preview was made: play the newer source the preview would be made from.
+    return files.has("final.mp4") ? "final.mp4" : "review.mp4";
+  }
   if (files.has("review.mp4")) return "review.mp4";
   if (files.has("final.mp4")) return "final.mp4";
   return "";

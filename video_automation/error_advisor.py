@@ -6,18 +6,33 @@ from typing import Any
 
 Advice = dict[str, Any]
 
+# Stages that encode video, so an encoder (NVENC) failure can happen in any of them.
+ENCODER_STAGES = frozenset({"render_review", "render_final", "render_platform_variants", "render_web_preview", "render_highlights"})
 
-def advise_error(error: str | BaseException | None) -> Advice:
+
+def advise_error(error: str | BaseException | None, stage: str | None = None) -> Advice:
+    """Advice for a failed job; ``stage`` is the stage it failed in, when known."""
     text = str(error or "").strip()
     lowered = text.lower()
     for matcher, factory in _RULES:
         if matcher(lowered):
             advice = factory()
+            _retarget_encoder_retry(advice, stage)
             advice["raw_error"] = text
             return advice
     advice = _generic_advice()
     advice["raw_error"] = text
     return advice
+
+
+def _retarget_encoder_retry(advice: Advice, stage: str | None) -> None:
+    """Point the per-job CPU retry at the render stage that failed; render_final stays the default."""
+    if stage not in ENCODER_STAGES:
+        return
+    for action in advice.get("actions", []):
+        overrides = action.get("job_overrides")
+        if isinstance(overrides, dict) and "render_video_encoder" in overrides:
+            action["stage"] = stage
 
 
 def _gpu_memory_advice() -> Advice:
@@ -75,7 +90,7 @@ def _nvenc_unavailable_advice() -> Advice:
         "title": "NVIDIA 硬件编码不可用",
         "summary": "FFmpeg 找到了 NVENC 编码器，但当前驱动无法打开实际编码会话。",
         "next_steps": [
-            "仅对本任务改用 libx264 CPU 编码，重跑最终渲染；全局编码设置不变。",
+            "仅对本任务改用 libx264 CPU 编码，重跑失败的渲染阶段；全局编码设置不变。",
             "在健康检查页确认 NVENC 实际编码测试结果。",
             "需要恢复硬件编码时，再检查 NVIDIA 驱动与 FFmpeg 版本兼容性。",
         ],

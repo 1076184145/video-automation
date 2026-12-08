@@ -195,7 +195,7 @@ class Job:
         self.status = "failed"
         bounded_error = _bounded_error(error)
         self.error = bounded_error
-        self.error_advice = advise_error(bounded_error)
+        self.error_advice = advise_error(bounded_error, stage=self.current_stage)
         self.save()
 
 
@@ -242,10 +242,23 @@ def close_job_logger(logger: logging.Logger) -> None:
             pass
 
 
-def find_existing_job(settings: Settings, source_path: Path) -> Job | None:
+def find_existing_job(
+    settings: Settings,
+    source_path: Path,
+    *,
+    flow_id: str | None = None,
+    flow_stage: int | None = None,
+) -> Job | None:
+    """The newest job for this source file in the same mode.
+
+    A 3-stage flow job matches only the same stage of the same flow; a request without a flow link (Full Auto, the
+    CLI, older clients) matches only jobs without one. So a rough cut, a vertical finish and a Full Auto run of one
+    file never stand in for each other, and a retry finds its own job even when another flow used the file since.
+    """
     if not settings.jobs_dir.exists():
         return None
     source_text = str(source_path.resolve())
+    wanted = (flow_id, flow_stage) if flow_id else (None, None)
     for state_path in sorted(settings.jobs_dir.glob("*/job.json"), reverse=True):
         if state_path.parent.name.startswith("."):
             continue
@@ -253,7 +266,10 @@ def find_existing_job(settings: Settings, source_path: Path) -> Job | None:
             data = json.loads(state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if data.get("source_path") == source_text:
+        if not isinstance(data, dict) or data.get("source_path") != source_text:
+            continue
+        stored = stored_flow_fields(data)
+        if (stored["flow_id"], stored["flow_stage"]) == wanted:
             return Job(
                 source_path=Path(data["source_path"]),
                 # Trust the state file location, not the serialized job_dir.
@@ -263,7 +279,7 @@ def find_existing_job(settings: Settings, source_path: Path) -> Job | None:
                 batch_id=data.get("batch_id"),
                 batch_index=data.get("batch_index"),
                 batch_size=data.get("batch_size"),
-                **stored_flow_fields(data),
+                **stored,
                 status=data.get("status", "pending"),
                 error=data.get("error"),
                 error_advice=data.get("error_advice") if isinstance(data.get("error_advice"), dict) else None,
@@ -321,6 +337,18 @@ def flow_fields_from_payload(jobs_dir: Path, payload: dict[str, Any]) -> dict[st
     if parent.flow_id != flow_id:
         raise ValueError("parent_job belongs to another flow")
     return {"flow_id": flow_id, "flow_stage": flow_stage, "parent_job": parent_dir.name}
+
+
+def flow_job_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """The options of a 3-stage flow job, with unattended highlights pinned off.
+
+    A flow's stages are a plain rough cut and a plain vertical finish, so UNATTENDED_HIGHLIGHTS_ENABLED (a default
+    for Full Auto runs) must neither reject them nor turn them into highlight runs. Asking for highlights on a flow
+    job is an error.
+    """
+    if payload.get("unattended_highlights") is True:
+        raise ValueError("unattended_highlights cannot be used with a 3-stage flow job")
+    return {**payload, "unattended_highlights": False}
 
 
 def safe_job_dir(jobs_dir: Path, job_name: str) -> Path | None:
@@ -400,7 +428,7 @@ def create_job(
 ) -> Job:
     resolved = normalize_source_path(source_path).resolve()
     if not force:
-        existing = find_existing_job(settings, resolved)
+        existing = find_existing_job(settings, resolved, flow_id=flow_id, flow_stage=flow_stage)
         if existing:
             return existing
     job_dir = settings.jobs_dir / f"{utc_stamp()}-{safe_stem(resolved)}-{uuid.uuid4().hex}"

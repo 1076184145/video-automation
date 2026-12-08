@@ -81,11 +81,11 @@ Browse [text-generation models](https://huggingface.co/models?pipeline_tag=text-
 ## Daily Workflow
 
 **3 steps (recommended).** Each video gets a page with a ①②③ stepper:
-1. **Rough cut:** pick a recording on **New**. The app removes pauses (no transcription yet) and renders a horizontal MP4; then export the **Jianying / CapCut asset pack**: the rough-cut video, its cut list, and optional per-segment clips for manual import. It is not an editable draft or timeline.
+1. **Rough cut:** pick a recording on **New Job**. The app removes pauses (no transcription yet) and renders a horizontal MP4; then export the **Jianying / CapCut asset pack**: the rough-cut video, its cut list, and optional per-segment clips for manual import. It is not an editable draft or timeline.
 2. **Your edit:** import those files into Jianying / CapCut by hand, edit, export an MP4, and bring it back on step ②.
 3. **Vertical finish:** the app transcribes your edit, frames it 9:16, burns in subtitles, and waits for your approval. Subtitle look and pause tuning are global defaults that change only through **Save as default for future videos**; **Rerun this stage** reruns one stage, then returns the video to review.
 
-**Full Auto** runs the whole pipeline in one pass with a profile below and asks for review before the final render. The activity bar at the bottom shows the queue and any video's log.
+**Full Auto** runs the whole pipeline in one pass with a profile below and asks for review before the final render. The activity bar at the bottom shows the queue and any video's log. In both paths, **New Job** takes a dragged-in local video or one from `input/recordings`, and every video's page keeps the review tools: preview clips, edit cuts or transcript text, and download the final video, subtitles, cover, or manual publish package.
 
 Profiles are starting points:
 

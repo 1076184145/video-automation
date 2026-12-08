@@ -52,6 +52,8 @@ export function roughCutPayload(path, { freeze = true, scenes = true, scan = tru
     render_final: true,
     vertical: false,
     burn_subtitles: false,
+    // The global auto-highlights default is for Full Auto; a flow stage is never a highlights run.
+    unattended_highlights: false,
   };
 }
 
@@ -78,6 +80,7 @@ export function finishPayload(path, { flowId, parentJob, language = "" } = {}) {
     render_final: true,
     vertical: true,
     burn_subtitles: true,
+    unattended_highlights: false,
   };
 }
 
@@ -214,7 +217,7 @@ export function failedStage(job, fallback = "") {
   return stage || fallback;
 }
 
-const RENDER_STAGES = new Set(["render_review", "render_final", "render_platform_variants", "render_web_preview"]);
+const RENDER_STAGES = new Set(["render_review", "render_final", "render_platform_variants", "render_web_preview", "render_highlights"]);
 
 /** True when a failure looks like a GPU encoder problem, so a CPU (libx264) retry of this job is worth offering. */
 export function isEncoderFailure(job) {
