@@ -46,11 +46,20 @@ jobs:
         run: python -m compileall -q video_automation run_worker.py desktop_app.py tools
       - name: Smoke-test modules, CLI and local API
         run: python tools/ci_smoke.py
-      - name: Run public behavior tests
+      - name: Run public behavior tests (native extension)
         env:
           # A skipped test fails the run, so a missing dependency cannot pass green.
           VA_TESTS_FORBID_SKIPS: "1"
-        run: python -m pytest tests/public -q -rs -p no:cacheprovider
+          VA_EXPECT_NATIVE: "1"
+        run: python -m pytest tests/public -q -rsx -p no:cacheprovider
+      - name: Run public behavior tests (pure-Python fallback)
+        shell: bash
+        env:
+          VA_TESTS_FORBID_SKIPS: "1"
+          VA_EXPECT_NATIVE: "0"
+        run: |
+          python -m pip uninstall -y video-automation-native
+          python -m pytest tests/public -q -rsx -p no:cacheprovider -m "not native"
       - name: Check frontend module syntax
         shell: bash
         run: |
