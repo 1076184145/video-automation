@@ -38,6 +38,13 @@ def _skips_forbidden() -> bool:
     return os.environ.get(FORBID_SKIPS_ENV, "").strip() == "1"
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "native: needs the video_automation_native extension (deselect with -m 'not native' in a fallback run)",
+    )
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo) -> Any:
     outcome = yield
