@@ -13,6 +13,7 @@ video-automation/
 ├── docs/                   Project documentation
 ├── examples/               Example input files for CLI/API workflows
 ├── native/                 Optional Rust (PyO3) extension, built by requirements-native.txt
+├── tests/public/           Self-contained behavior tests (fakes, no keys or media), run by CI
 ├── input/                  Runtime input folders
 ├── processing/             Runtime job outputs
 ├── logs/                   Runtime logs
@@ -132,7 +133,7 @@ web/
 
 ## CI Workflows
 
-- `.github/workflows/test.yml` (workflow "Tests"): Ubuntu and Windows checks with Python 3.11 and Node 24; builds the native extension, runs Ruff F/B, byte-compiles the Python sources, runs `tools/ci_smoke.py` (module imports, CLI help, local API), and syntax-checks `web/js`. The test suite is not part of the repository.
+- `.github/workflows/test.yml` (workflow "Tests"): Ubuntu and Windows checks with Python 3.11 and Node 24; builds the native extension, runs Ruff F/B, byte-compiles the Python sources, runs `tools/ci_smoke.py` (module imports, CLI help, local API), runs the public behavior tests in `tests/public` with `VA_TESTS_FORBID_SKIPS=1` (a skipped test fails the run), and syntax-checks `web/js`. Only `tests/public` is part of the repository; the rest of `tests/` stays local.
 - `.github/workflows/auto-version.yml`: runs after successful main-branch Tests, verifies the tested commit is still current, then updates the version and dispatches the release build.
 - `.github/workflows/release.yml`: builds and publishes the Windows desktop release.
 
