@@ -91,6 +91,72 @@ def test_signal_from_a_render_stage_propagates(make_job, run_job, fake_media, ac
     assert heartbeat_threads_alive() == []
 
 
+# --- parallel batches -----------------------------------------------------------------------------
+#
+# transcribe (stage 4) and detect_silence (stage 5) both wait only for extract_audio, so they run in
+# the same parallel batch. Each test checks that both started before it checks the outcome.
+
+
+def explode_while_transcribing(*args, **kwargs):
+    raise RuntimeError("synthetic transcription failure")
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_a_signal_in_a_batch_wins_over_a_sibling_failure(make_job, run_job, fake_media, capsys, action):
+    fake_media.hooks["transcribe_audio"] = explode_while_transcribing
+    fake_media.fail("detect_silence", QueueControlRequested(action))
+    job = make_job()
+
+    with pytest.raises(QueueControlRequested) as raised:
+        run_job(job, detect_silence_enabled=True, progress_enabled=True, control_callback=lambda: None)
+
+    assert {"transcribe_audio", "detect_silence"} <= set(fake_media.calls)
+    assert raised.value.action == action
+    assert job.status == action
+    assert job.error is None
+    assert read_json(job.state_path)["status"] == action
+    assert "generate_cuts" not in fake_media.calls
+    # The sibling's failure is still recorded where a failed stage always is.
+    events = progress_events(capsys.readouterr().out)
+    assert [event["stage"] for event in events if event["event"] == "stage:error"] == ["transcribe"]
+    assert "pipeline:error" not in [event["event"] for event in events]
+    timings = read_json(job.job_dir / "stage_timings.json")
+    assert timings["status"] == action
+    by_stage = {timing["stage"]: timing for timing in timings["stages"]}
+    assert by_stage["transcribe"]["status"] == "failed"
+    assert by_stage["transcribe"]["error"] == "synthetic transcription failure"
+    assert by_stage["detect_silence"]["status"] == action
+    log = job.log_path.read_text(encoding="utf-8")
+    assert f"A parallel stage failed while the job was being {action}" in log
+    assert "explode_while_transcribing" in log, "the sibling's traceback must reach job.log"
+    assert_job_log_released(job)
+
+
+@pytest.mark.parametrize(("transcribe_action", "silence_action"), [("paused", "canceled"), ("canceled", "paused")])
+def test_a_cancel_wins_over_a_pause_in_the_same_batch(make_job, run_job, fake_media, transcribe_action, silence_action):
+    fake_media.fail("transcribe_audio", QueueControlRequested(transcribe_action))
+    fake_media.fail("detect_silence", QueueControlRequested(silence_action))
+    job = make_job()
+
+    with pytest.raises(QueueControlRequested) as raised:
+        run_job(job, detect_silence_enabled=True, control_callback=lambda: None)
+
+    assert {"transcribe_audio", "detect_silence"} <= set(fake_media.calls)
+    assert raised.value.action == "canceled"
+    assert job.status == "canceled"
+
+
+def test_a_failure_alone_in_a_batch_still_fails_the_job(make_job, run_job, fake_media):
+    fake_media.fail("transcribe_audio", RuntimeError("synthetic transcription failure"))
+    job = make_job()
+
+    result = run_job(job, detect_silence_enabled=True, control_callback=lambda: None)
+
+    assert {"transcribe_audio", "detect_silence"} <= set(fake_media.calls)
+    assert result.status == "failed"
+    assert result.error == "synthetic transcription failure"
+
+
 # --- through the persistent queue ---------------------------------------------------------------
 
 
@@ -119,6 +185,27 @@ def test_queue_acknowledges_a_control_request_instead_of_failing(queue, make_job
     assert saved["status"] == action
     assert saved["error"] is None
     assert "refine_clip_boundaries" not in fake_media.calls
+
+
+@pytest.mark.parametrize("action", ACTIONS)
+def test_queue_and_job_agree_when_a_sibling_fails_during_a_control_request(queue, make_job, fake_media, action):
+    settings, repository, service = queue
+    job = make_job()
+    item = repository.enqueue(job.job_dir.name, {"detect_silence": True})
+    request = repository.pause if action == "paused" else repository.cancel
+
+    def request_then_stop(*args, **kwargs):
+        request(item["id"])
+        raise QueueControlRequested(action)
+
+    fake_media.hooks["transcribe_audio"] = explode_while_transcribing
+    fake_media.hooks["detect_silence"] = request_then_stop
+
+    assert service.run_once() is True
+
+    assert {"transcribe_audio", "detect_silence"} <= set(fake_media.calls)
+    assert repository.get(item["id"])["status"] == action
+    assert read_json(job.state_path)["status"] == action
 
 
 def test_queue_records_a_real_failure_as_failed(queue, make_job, fake_media):
