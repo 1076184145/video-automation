@@ -81,5 +81,8 @@ temp.txt
 tools/bin/*
 !tools/bin/README.md
 
-# The test suite is kept locally and is not published with the repository.
-tests/
+# The full test suite is kept locally and is not published with the repository. Only the
+# self-contained public suite in tests/public/ is tracked: no keys, credentials, media or private data.
+tests/*
+!tests/public/
+tests/public/**/private_fixtures/
