@@ -90,19 +90,28 @@ def process_job(
     control_callback: Callable[[], str | None] | None = None,
 ) -> Job:
     logger = configure_job_logger(job)
-    progress = ProgressReporter(progress_enabled)
-    if job.status in {"needs_review", "done"} and not force:
-        logger.info("Skipping completed job %s", job.job_dir)
-        progress.emit(
-            "pipeline:skip",
-            job_dir=str(job.job_dir),
-            source_path=str(job.source_path),
-            status=job.status,
-            reason="already_complete",
-        )
-        return job
-    if job.status in {"failed", "canceled", "paused"}:
-        job.set_status("queued")
+    # The pipeline's try/finally below closes the logger. Until control reaches it, this block does,
+    # so the early return and a failed status reset cannot keep job.log open (Windows then refuses
+    # to delete the job folder). Exceptions keep propagating unchanged.
+    pipeline_owns_logger = False
+    try:
+        progress = ProgressReporter(progress_enabled)
+        if job.status in {"needs_review", "done"} and not force:
+            logger.info("Skipping completed job %s", job.job_dir)
+            progress.emit(
+                "pipeline:skip",
+                job_dir=str(job.job_dir),
+                source_path=str(job.source_path),
+                status=job.status,
+                reason="already_complete",
+            )
+            return job
+        if job.status in {"failed", "canceled", "paused"}:
+            job.set_status("queued")
+        pipeline_owns_logger = True
+    finally:
+        if not pipeline_owns_logger:
+            close_job_logger(logger)
 
     try:
         logger.info("Processing %s", job.source_path)
