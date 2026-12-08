@@ -193,12 +193,20 @@ def test_queue_and_job_agree_when_a_sibling_fails_during_a_control_request(queue
     job = make_job()
     item = repository.enqueue(job.job_dir.name, {"detect_silence": True})
     request = repository.pause if action == "paused" else repository.cancel
+    # The transcribe stage checks the queue before it calls transcribe_audio. Request only once it
+    # is past that check, or it would see the request and stop instead of failing.
+    transcribing = threading.Event()
+
+    def start_then_explode(*args, **kwargs):
+        transcribing.set()
+        explode_while_transcribing()
 
     def request_then_stop(*args, **kwargs):
+        assert transcribing.wait(10), "transcribe never started; it must share detect_silence's batch"
         request(item["id"])
         raise QueueControlRequested(action)
 
-    fake_media.hooks["transcribe_audio"] = explode_while_transcribing
+    fake_media.hooks["transcribe_audio"] = start_then_explode
     fake_media.hooks["detect_silence"] = request_then_stop
 
     assert service.run_once() is True
