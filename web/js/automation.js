@@ -1,4 +1,5 @@
 import { API } from "./api.js";
+import { confirmAction } from "./confirm-dialog.js";
 import { t } from "./i18n.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { escapeHtml, formatDate } from "./utils.js";
@@ -67,7 +68,9 @@ function renderQueueItem(item, index, total) {
     <article class="queue-row" data-queue-id="${escapeHtml(item.id)}" data-motion-item>
       <div class="queue-position">${index + 1}</div>
       <div class="queue-row-main">
-        <strong>${escapeHtml(item.job_name || item.id)}</strong>
+        ${item.job_name
+          ? `<a class="queue-job-link" href="#/jobs/${encodeURIComponent(item.job_name)}"><strong>${escapeHtml(item.job_title || item.job_name)}</strong></a>`
+          : `<strong>${escapeHtml(item.id)}</strong>`}
         <div class="queue-row-meta">
           <span class="badge ${queueStatusGroup(status)}">${t(canceling ? "queue.canceling" : `queue.status_${status}`)}</span>
           <span>${t("queue.priority")} ${Number(item.priority || 0)}</span>
@@ -84,7 +87,7 @@ function renderQueueItem(item, index, total) {
           <select class="compact-select" data-retry-stage-for="${escapeHtml(item.id)}" aria-label="${t("queue.retry_stage")}">
             ${["probe", "extract_audio", "transcribe", "detect_silence", "plan_cuts", "refine_cuts", "style_subtitles", "render_final"].map((stage) => `<option value="${stage}">${t(`stage.${stage}`)}</option>`).join("")}
           </select>
-          <button class="button compact-button" type="button" data-queue-action="retry-stage">${t("queue.retry")}</button>` : ""}
+          <button class="button compact-button" type="button" data-queue-action="retry-stage" title="${t("queue.retry_note")}">${t("queue.retry")}</button>` : ""}
         ${canceling
           ? `<button class="button compact-button danger" type="button" disabled>${t("queue.canceling")}</button>`
           : (["pending", "paused", "running", "failed"].includes(status) ? `<button class="button compact-button danger" type="button" data-queue-action="cancel">${t("common.cancel")}</button>` : "")}
@@ -97,6 +100,11 @@ function queueStatusGroup(status) {
   if (status === "completed") return "done";
   if (status === "running") return "processing";
   return "waiting";
+}
+
+/** Re-render when the queue changed, or when the mount is empty again (e.g. after a route change). */
+export function shouldUpdateQueue(previousKey, nextKey, hasContent) {
+  return previousKey !== nextKey || !hasContent;
 }
 
 export function bindQueuePanel(root, reload) {
@@ -127,6 +135,14 @@ export function bindQueuePanel(root, reload) {
         } else if (button.dataset.queueAction === "resume") {
           await API.resumeQueueItem(id);
         } else if (button.dataset.queueAction === "cancel") {
+          setButtonLoading(button, false);
+          const confirmed = await confirmAction(t("queue.cancel_confirm"), {
+            title: t("queue.cancel_title"),
+            confirmLabel: t("queue.cancel_item"),
+            cancelLabel: t("queue.keep_item"),
+          });
+          if (!confirmed) return;
+          setButtonLoading(button, true, t("common.loading"));
           await API.cancelQueueItem(id);
         } else if (button.dataset.queueAction === "retry-stage") {
           const stage = row.querySelector(`[data-retry-stage-for="${CSS.escape(id)}"]`)?.value || "transcribe";

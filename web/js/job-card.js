@@ -1,4 +1,5 @@
 import { API } from "./api.js";
+import { FLOW_EDIT, FLOW_FINISH, FLOW_ROUGH, hasAssetPack, stageHref } from "./flow.js";
 import { icon } from "./icons.js";
 import { t } from "./i18n.js";
 import { basename, escapeHtml, fileMap, formatDate, jobName, progressForJob, statusGroup, statusLabelKey } from "./utils.js";
@@ -8,6 +9,49 @@ import { basename, escapeHtml, fileMap, formatDate, jobName, progressForJob, sta
 // dashboard.js; this module only turns job data into HTML.
 
 export const MAX_RENDERED_JOBS = 100;
+
+const PHASE_GROUPS = { needs: "review", failed: "failed", queued: "processing", running: "processing", done: "done" };
+
+/**
+ * The status group a card is filed under. A 3-stage video (an entry carrying `__phase`, see dashboard.js) waits
+ * for the creator after its rough cut too (export, edit, bring back), so it is grouped by its phase.
+ */
+export function cardGroup(job) {
+  if (job?.__phase) return PHASE_GROUPS[job.__phase.state] || statusGroup(job.status);
+  return statusGroup(job?.status);
+}
+
+const TRACK_STATES = { queued: "running", running: "running", failed: "failed", needs: "needs", done: "done" };
+
+/** The ①②③ track of a 3-stage video: one chip per step with its state. */
+export function renderStageTrack(video) {
+  const stateOf = (job) => {
+    if (!job) return "locked";
+    const group = statusGroup(job.status);
+    if (group === "failed") return "failed";
+    if (group === "processing") return "running";
+    return "done";
+  };
+  const rough = stateOf(video.rough);
+  const roughDone = rough === "done";
+  const edit = !roughDone ? "locked" : video.finish ? "done" : "needs";
+  const finishJob = video.finish;
+  const finishGroup = finishJob ? statusGroup(finishJob.status) : "";
+  const finish = !finishJob ? "locked" : finishGroup === "review" ? "needs" : TRACK_STATES[stateOf(finishJob)] || "done";
+  const steps = [[FLOW_ROUGH, rough], [FLOW_EDIT, edit], [FLOW_FINISH, finish]];
+  return `<span class="stage-track" aria-label="${escapeHtml(steps.map(([step, state]) => `${t(`stage.name_${step}`)}: ${t(`stage.track_${state}`)}`).join(", "))}">${steps
+    .map(([step, state]) => `<span class="stage-track-chip s${step} ${state}" aria-hidden="true">${state === "done" ? "✓" : state === "failed" ? "!" : step}</span>`)
+    .join("")}</span>`;
+}
+
+const PHASE_ACTIONS = {
+  export: "home.phase_export",
+  bring_back: "home.phase_bring_back",
+  review: "dashboard.action_review",
+  fix: "dashboard.action_fix",
+  progress: "dashboard.action_progress",
+  open: "dashboard.action_view",
+};
 
 export function compareJobs(a, b) {
   return String(b.updated_at || "").localeCompare(String(a.updated_at || ""));
@@ -86,20 +130,27 @@ function normalizedBatchIndex(value) {
 }
 
 export function renderJobCard(job, projectNames = new Map()) {
-  const group = statusGroup(job.status);
+  const phase = job.__phase || null;
+  const group = cardGroup(job);
   const name = jobName(job);
-  const sourceName = basename(job.source_path);
+  const sourceName = job.__title || basename(job.source_path);
   const files = fileMap(job);
   const thumb = files.has("thumbnail.jpg") ? API.jobFileUrl(name, "thumbnail.jpg") : "";
   const progress = progressForJob(job);
   const projectName = projectNames.get(job.project_id) || t("projects.unassigned");
-  const actionKey = group === "review"
-    ? "dashboard.action_review"
-    : group === "failed"
-      ? "dashboard.action_fix"
-      : group === "done"
-        ? "dashboard.action_view"
-        : "dashboard.action_progress";
+  const actionKey = phase
+    ? PHASE_ACTIONS[phase.action] || "dashboard.action_view"
+    : group === "review"
+      ? "dashboard.action_review"
+      : group === "failed"
+        ? "dashboard.action_fix"
+        : group === "done"
+          ? "dashboard.action_view"
+          : "dashboard.action_progress";
+  const href = phase ? stageHref(phase.job, phase.step) : `#/jobs/${encodeURIComponent(name)}`;
+  const badgeLabel = phase && phase.state === "needs" && phase.step !== FLOW_FINISH
+    ? t(phase.step === FLOW_EDIT || hasAssetPack(job) ? "home.badge_your_edit" : "home.badge_export")
+    : t(statusLabelKey(job.status));
   const canDelete = ["done", "failed"].includes(group);
   const deleteControl = canDelete
     ? `
@@ -114,10 +165,11 @@ export function renderJobCard(job, projectNames = new Map()) {
       </button>`
     : "";
   return `
-    <article class="card job-card ${canDelete ? "has-delete" : ""}" data-motion-item data-motion-key="job:${escapeHtml(name)}">
-      <a class="job-card-link" href="#/jobs/${encodeURIComponent(name)}">
+    <article class="card job-card ${canDelete ? "has-delete" : ""} ${phase ? "is-flow" : ""}" data-motion-item data-motion-key="job:${escapeHtml(name)}">
+      <a class="job-card-link" href="${href}">
         <div>
-          <h2 class="job-title">${escapeHtml(sourceName || name)} <span class="badge ${group}">${t(statusLabelKey(job.status))}</span></h2>
+          <h2 class="job-title">${escapeHtml(sourceName || name)} <span class="badge ${group}">${badgeLabel}</span></h2>
+          ${phase && job.__video ? renderStageTrack(job.__video) : ""}
           <div class="meta">
             <div class="job-project">${escapeHtml(projectName)}</div>
             <div>${t("common.created")}: ${escapeHtml(formatDate(job.created_at))}</div>

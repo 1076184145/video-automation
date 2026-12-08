@@ -74,6 +74,21 @@ PROFILE_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
+# Encoders one job may be told to use instead of RENDER_VIDEO_ENCODER (the "retry on the CPU" fallback after a
+# GPU encoder failure). The override lives in that job's queue payload only; .env and other jobs keep theirs.
+JOB_ENCODER_OVERRIDES = frozenset({"libx264"})
+
+
+def job_encoder_override(value: Any) -> str | None:
+    """The validated per-job encoder override: None when absent or cleared, else one of JOB_ENCODER_OVERRIDES."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or value.strip().lower() not in JOB_ENCODER_OVERRIDES:
+        allowed = ", ".join(sorted(JOB_ENCODER_OVERRIDES))
+        raise ValueError(f"render_video_encoder must be one of: {allowed}")
+    return value.strip().lower()
+
+
 def normalize_profile(profile: str | None) -> str:
     value = (profile or "").strip().lower().replace("-", "_")
     return value if value in PROFILE_PRESETS else ""

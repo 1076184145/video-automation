@@ -38,7 +38,7 @@ from .cuts_version import (
 from .job_save_lock import JobSaveLock, job_save_lock
 from .events import deferred_events
 from .io_utils import read_json_file, write_json_atomic
-from .jobs import Job, list_jobs, load_job, safe_job_dir
+from .jobs import Job, flow_job_payload, list_jobs, load_job, safe_job_dir
 from .library import new_revision_id
 from .library_api import (
     delete_job_records,
@@ -53,6 +53,7 @@ from .library_api import (
 )
 from .llm_tools import call_structured_llm
 from .pipeline_spec import PIPELINE_STAGE_SPECS
+from .profiles import job_encoder_override
 from .provider_errors import ProviderRequestError, provider_error_code
 from .render import generate_render_preview
 from .resources import CrossProcessFileLock, ResourceWaitTimeout
@@ -562,6 +563,16 @@ class JobRoutes:
         stage = str(payload.get("stage") or "").strip()
         if stage not in RERUN_STATUS:
             self._json({"error": f"unsupported stage: {stage}"}, status=400)
+            return
+        # Optional per-job encoder ("retry on the CPU"). It is merged into this job's queue payload below, so it
+        # holds for this job's later reruns too; null clears it. RENDER_VIDEO_ENCODER in .env is never changed.
+        try:
+            job_encoder_override(payload.get("render_video_encoder"))
+            if job.flow_id:
+                # A rerun of a 3-stage flow job never becomes a highlights run, whatever the global default says.
+                payload = flow_job_payload(payload)
+        except ValueError as exc:
+            self._json({"error": str(exc)}, status=400)
             return
         key = _held_transcript_key(job)
         with _transcript_apply_lock(key):

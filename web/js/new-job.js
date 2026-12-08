@@ -11,6 +11,7 @@ import {
   summaryCard,
   updateUploadProgress,
 } from "./new-job-view.js";
+import { roughCutPayload } from "./flow.js";
 import { removeWithMotion } from "./motion.js";
 import { createScreenRecorder } from "./screen-recording.js";
 import { setButtonLoading, showToast } from "./toast.js";
@@ -24,6 +25,7 @@ const options = NEW_JOB_OPTIONS;
 const CUSTOM_PROFILE_STORAGE_KEY = "videoAutomationCustomProfiles";
 const CUSTOM_PROFILE_BACKUP_KEY = "videoAutomationCustomProfiles.migratedBackup";
 const NEW_JOB_DISCLOSURE_STORAGE_KEY = "videoAutomationNewJobDisclosures";
+const NEW_JOB_PATH_STORAGE_KEY = "videoAutomationNewJobPath";
 const BUILTIN_PROFILES = {
   fast: { source_integrity_scan: false, detect_silence: true, detect_freeze: false, detect_scenes: true, plan_crop: false, render_review: false, render_final: true, vertical: false, burn_subtitles: true },
   analysis: { source_integrity_scan: true, detect_silence: true, detect_freeze: true, detect_scenes: true, plan_crop: true },
@@ -56,7 +58,10 @@ export async function renderNewJob(_match, { signal } = {}) {
   const library = await loadLibraryOptions(state.signal);
   state.signal.throwIfAborted();
   state.serverRecipes = library.recipes || [];
-  app.innerHTML = renderNewJobFormForTest(loadNewJobDisclosureState(), library);
+  const query = new URLSearchParams(String(location.hash || "").split("?", 2)[1] || "");
+  const queryPath = query.get("path") || "";
+  state.jobPath = queryPath === "auto" ? "auto" : queryPath ? "stage" : storedJobPath();
+  app.innerHTML = renderNewJobFormForTest(loadNewJobDisclosureState(), library, { path: state.jobPath });
   document.getElementById("new-job-form").addEventListener("submit", (event) => submit(event, state));
   document.getElementById("workflow-profile").addEventListener("change", (event) => applyProfile(event, state));
   bindQuickProfileChoices();
@@ -80,11 +85,22 @@ export async function renderNewJob(_match, { signal } = {}) {
   document.getElementById("project-id")?.addEventListener("change", () => applyProjectDefaultKit(state));
   document.querySelectorAll(".options input").forEach((input) => input.addEventListener("change", () => updateWizardSummary(state)));
   bindWizardRail();
+  bindJobPathChoice(state);
   bindNewJobDisclosures();
   bindUploadDropzone(state);
   state.screenCleanup = bindScreenCapture(state);
   renderBatchList(state);
   selectProjectFromHash(state);
+  // Library › Capture links here with ?path=<file> (start that recording) or ?capture=1 (record the screen).
+  if (queryPath && queryPath !== "auto") {
+    const input = document.getElementById("source-path");
+    if (input) input.value = queryPath;
+  }
+  if (query.get("capture") === "1") {
+    const capture = document.getElementById("screen-capture");
+    capture?.scrollIntoView({ block: "center" });
+    document.getElementById("screen-start")?.focus({ preventScroll: true });
+  }
   updateWizardSummary(state);
   loadRecordings(state);
   const handleVisibility = () => {
@@ -116,9 +132,39 @@ export async function renderNewJob(_match, { signal } = {}) {
   };
 }
 
-export function renderNewJobFormForTest(disclosures = {}, library = {}) {
+export function renderNewJobFormForTest(disclosures = {}, library = {}, { path = "stage" } = {}) {
   const recipes = Array.isArray(library.recipes) ? library.recipes : [];
-  return renderNewJobForm(disclosures, library, renderProfileOptions(recipes));
+  return renderNewJobForm(disclosures, library, renderProfileOptions(recipes), { path });
+}
+
+function storedJobPath() {
+  try {
+    return localStorage.getItem(NEW_JOB_PATH_STORAGE_KEY) === "auto" ? "auto" : "stage";
+  } catch {
+    return "stage";
+  }
+}
+
+function bindJobPathChoice(state) {
+  const form = document.getElementById("new-job-form");
+  form?.querySelectorAll('input[name="job-path"]').forEach((input) => {
+    input.addEventListener("change", () => {
+      if (!input.checked) return;
+      state.jobPath = input.value === "auto" ? "auto" : "stage";
+      form.dataset.path = state.jobPath;
+      form.querySelectorAll(".path-card").forEach((card) => card.classList.toggle("on", card.contains(input)));
+      try {
+        localStorage.setItem(NEW_JOB_PATH_STORAGE_KEY, state.jobPath);
+      } catch {}
+      updateWizardSummary(state);
+    });
+  });
+}
+
+/** Payloads for the 3-stage path: one rough-cut job per file, each starting its own flow. */
+export function roughCutSubmissionForTest(paths, { freeze = true, scenes = true, scan = true, context = {} } = {}, newId) {
+  const items = paths.map((path) => roughCutPayload(path, { freeze, scenes, scan, context, ...(newId ? { flowId: newId() } : {}) }));
+  return items.length > 1 ? { batch: { ...context, items } } : { job: items[0] };
 }
 
 function readStoredDisclosures() {
@@ -196,6 +242,16 @@ function updateWizardSummary(state) {
     : sourcePath
       ? `${t("new.wizard_single_source")} ${basename(sourcePath)}`
       : t("new.wizard_no_source");
+  if (state.jobPath !== "auto") {
+    const checks = [["rough_freeze", "new.detect_freeze"], ["rough_scenes", "new.detect_scenes"], ["rough_scan", "new.source_integrity_scan"]]
+      .filter(([name]) => Boolean(form.elements[name]?.checked)).map(([, key]) => t(key));
+    target.innerHTML = `
+      ${summaryCard(t("new.wizard_source_summary"), sourceText)}
+      ${summaryCard(t("new.wizard_profile_summary"), t("new.path_stage"))}
+      ${summaryCard(t("new.wizard_outputs_summary"), [t("new.rough_output"), ...checks].join(" / "))}
+    `;
+    return;
+  }
   const profileText = selectedOptionText("workflow-profile") || t("new.profile_custom");
   const languageText = selectedOptionText("whisper-language") || t("new.language_auto");
   const outputs = selectedOutputLabels(form);
@@ -1034,6 +1090,25 @@ async function submit(event, state) {
   const basePayload = collectJobOptions(form);
   setButtonLoading(button, true, t("common.loading"));
   try {
+    if (state.jobPath !== "auto") {
+      const submission = roughCutSubmissionForTest(paths, {
+        freeze: Boolean(form.elements.rough_freeze?.checked),
+        scenes: Boolean(form.elements.rough_scenes?.checked),
+        scan: Boolean(form.elements.rough_scan?.checked),
+        context: { project_id: basePayload.project_id, creator_kit_id: basePayload.creator_kit_id },
+      });
+      if (submission.batch) {
+        await API.submitBatch(submission.batch);
+        if (state.disposed) return;
+        showToast(`${t("new.batch_submit_started")} ${paths.length} ${t("new.batch_files")}`, "success");
+        location.hash = "#/";
+      } else {
+        const job = await API.submitJob(submission.job);
+        if (state.disposed) return;
+        location.hash = `#/jobs/${encodeURIComponent(jobName(job))}/1`;
+      }
+      return;
+    }
     if (paths.length > 1) {
       await API.submitBatch({
         ...basePayload,

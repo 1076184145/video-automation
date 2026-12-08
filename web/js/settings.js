@@ -27,6 +27,25 @@ const groups = [
 
 const SETTINGS_OPEN_GROUPS_KEY = "videoAutomationOpenSettingsGroupsV2";
 
+/**
+ * Settings tabs (#/settings/rough|finish|ai|system): each shows some of the editable groups. All groups stay in
+ * one form, so a change made on one tab is still saved from another; search looks across every tab.
+ */
+export const SETTINGS_TABS = {
+  rough: ["settings.edit_detection"],
+  finish: ["settings.edit_whisper", "settings.edit_subtitles", "settings.edit_exports"],
+  ai: ["settings.edit_ai"],
+  system: ["settings.edit_paths", "settings.edit_modules"],
+};
+
+export function settingsTabFromRoute(routeValue) {
+  const tab = Array.isArray(routeValue) ? routeValue[1] : "";
+  return Object.hasOwn(SETTINGS_TABS, tab || "") ? tab : "rough";
+}
+
+/** Unsaved edits, kept while the user moves between tabs (each tab is its own route render). Secrets are not kept. */
+let settingsDraft = {};
+
 const editableGroups = [
   {
     title: "settings.edit_paths",
@@ -159,6 +178,7 @@ const editableGroups = [
 
 export async function renderSettings(routeValue = "", { signal } = {}) {
   const message = normalizeSettingsMessage(routeValue);
+  const tab = settingsTabFromRoute(routeValue);
   const app = document.getElementById("app");
   let disposed = false;
   let loadVersion = 0;
@@ -169,6 +189,7 @@ export async function renderSettings(routeValue = "", { signal } = {}) {
   }, 150);
 
   const context = {
+    tab,
     isActive,
     render(payload, nextMessage = "") {
       if (isActive()) renderSettingsPage(payload, nextMessage, latestPreferences, context);
@@ -215,25 +236,31 @@ function renderSettingsPage(payload, message = "", preferences = {}, context = {
   const checks = payload.checks || [];
   const recommendedUpdates = recommendedSettingsUpdates(editableGroups, settings, checks);
   const recommendedCount = Object.keys(recommendedUpdates).length;
+  const tab = context.tab || "rough";
   const app = document.getElementById("app");
   app.innerHTML = `
     <section class="page-head">
       <div>
-        <h1 class="page-title">${t("settings.title")}</h1>
-        <p class="page-subtitle">${t("settings.note")}</p>
+        <h1 class="page-title">${t(`settings.tab_${tab}`)}</h1>
+        <p class="page-subtitle">${t(`settings.tab_${tab}_note`)}</p>
       </div>
     </section>
     ${renderCredentialMigration(payload.security || {})}
-    <form class="panel settings-editor" id="settings-editor" novalidate>
+    <form class="panel settings-editor" id="settings-editor" data-settings-tab="${tab}" novalidate>
       <div class="panel-head">
         <div>
           <h2>${t("settings.edit_title")}</h2>
-          <p>${t("settings.edit_note")}</p>
+          <p>${t("settings.defaults_scope")}</p>
         </div>
         <button class="button primary" type="submit" id="save-settings">${t("settings.save")}</button>
       </div>
+      <div class="settings-search">
+        <label class="sr-only" for="settings-search">${t("settings.search_label")}</label>
+        <input id="settings-search" type="search" autocomplete="off" placeholder="${escapeHtml(t("settings.search_placeholder"))}">
+        <span class="muted" id="settings-search-status" aria-live="polite"></span>
+      </div>
       <div id="settings-message" class="${message ? "notice" : "settings-message"}">${message ? escapeHtml(message) : ""}</div>
-      <section class="settings-quick-setup">
+      <section class="settings-quick-setup" ${recommendedCount || tab === "system" ? "" : "hidden"}>
         <div>
           <h3>${t("settings.quick_title")}</h3>
           <p>${recommendedCount
@@ -247,9 +274,14 @@ function renderSettingsPage(payload, message = "", preferences = {}, context = {
       <div class="settings-edit-grid">
         ${editableGroups.map((group, index) => renderEditableGroup(group, settings, checks, index)).join("")}
       </div>
+      <p class="muted settings-search-empty" id="settings-search-empty" hidden>${t("settings.search_empty")}</p>
+      <div class="settings-save-bar" id="settings-save-bar" hidden>
+        <span id="settings-unsaved-count"></span>
+        <button class="button" type="button" id="discard-settings">${t("settings.discard")}</button>
+        <button class="button primary" type="submit">${t("settings.save")}</button>
+      </div>
     </form>
-    ${renderLocalPreferences(preferences)}
-    ${renderSettingsSnapshot(settings, checks)}
+    ${tab === "system" ? `${renderLocalPreferences(preferences)}${renderSettingsSnapshot(settings, checks)}` : ""}
   `;
   bindSettingsEditor(context);
   bindCredentialMigration(context);
@@ -440,12 +472,109 @@ function renderEditableField(field, settings, checks) {
   </label>`;
 }
 
+/** Shows the tab's groups, or with a query every field (on any tab) whose label, key or hint contains it. */
+export function filterSettingsGroups(form, tab, query = "") {
+  const needle = String(query || "").trim().toLowerCase();
+  const tabGroups = new Set(SETTINGS_TABS[tab] || []);
+  const saved = readOpenSettingsGroups();
+  form.dataset.searching = needle ? "1" : "";
+  let matches = 0;
+  for (const group of form.querySelectorAll("[data-settings-group]")) {
+    const title = group.dataset.settingsGroup;
+    const fields = [...group.querySelectorAll(".settings-edit-field")];
+    if (!needle) {
+      fields.forEach((field) => { field.hidden = false; });
+      group.hidden = !tabGroups.has(title);
+      const open = saved.has(title) || (tabGroups.size === 1 && tabGroups.has(title));
+      if (group.open !== open) group.open = open;
+      continue;
+    }
+    let groupMatches = 0;
+    for (const field of fields) {
+      const env = field.querySelector("[data-env]")?.dataset.env || "";
+      const hit = `${field.textContent} ${env}`.toLowerCase().includes(needle);
+      field.hidden = !hit;
+      if (hit) groupMatches += 1;
+    }
+    group.hidden = !groupMatches;
+    if (groupMatches && !group.open) group.open = true;
+    matches += groupMatches;
+  }
+  return matches;
+}
+
+/** Puts back edits made on another tab, as long as the saved value they started from has not changed since. */
+function restoreSettingsDraft(form) {
+  for (const input of form.querySelectorAll("[data-env]")) {
+    const draft = settingsDraft[input.dataset.env];
+    if (!draft || input.dataset.secret === "1" || draft.original !== (input.dataset.original ?? "")) continue;
+    if (input.type === "checkbox") input.checked = draft.value === "true";
+    else input.value = draft.value;
+  }
+}
+
+function rememberSettingsDraft(form) {
+  const draft = {};
+  for (const input of form.querySelectorAll("[data-env]")) {
+    if (input.dataset.secret === "1") continue;
+    const value = settingsControlValue(input);
+    const original = input.dataset.original ?? "";
+    if (value !== original) draft[input.dataset.env] = { value, original };
+  }
+  settingsDraft = draft;
+}
+
 function bindSettingsEditor(context) {
   const form = document.getElementById("settings-editor");
   const message = document.getElementById("settings-message");
   const saveButton = document.getElementById("save-settings");
   const applyRecommendations = document.getElementById("apply-settings-recommendations");
+  const search = document.getElementById("settings-search");
+  const searchStatus = document.getElementById("settings-search-status");
+  const searchEmpty = document.getElementById("settings-search-empty");
+  const saveBar = document.getElementById("settings-save-bar");
+  const unsavedCount = document.getElementById("settings-unsaved-count");
+  const tab = context.tab || form?.dataset.settingsTab || "rough";
+  if (!form) return;
+  restoreSettingsDraft(form);
+  filterSettingsGroups(form, tab, "");
   bindSettingsDisclosure(form);
+  const updateSaveBar = () => {
+    const count = Object.keys(collectUpdates(form)).length;
+    saveBar.hidden = count === 0;
+    unsavedCount.textContent = t("settings.unsaved").replace("{count}", String(count));
+  };
+  updateSaveBar();
+  const handleEdit = (event) => {
+    if (event.target === search) return;
+    rememberSettingsDraft(form);
+    updateSaveBar();
+  };
+  form.addEventListener("input", handleEdit);
+  form.addEventListener("change", handleEdit);
+  search?.addEventListener("input", () => {
+    const query = search.value;
+    const matches = filterSettingsGroups(form, tab, query);
+    searchStatus.textContent = query.trim() ? t("settings.search_results").replace("{count}", String(matches)) : "";
+    searchEmpty.hidden = !query.trim() || matches > 0;
+  });
+  search?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") event.preventDefault();
+    if (event.key === "Escape" && search.value) {
+      search.value = "";
+      search.dispatchEvent(new Event("input"));
+    }
+  });
+  document.getElementById("discard-settings")?.addEventListener("click", () => {
+    for (const input of form.querySelectorAll("[data-env]")) {
+      const original = input.dataset.original ?? "";
+      if (input.type === "checkbox") input.checked = original === "true";
+      else input.value = input.dataset.secret === "1" ? "" : original;
+    }
+    settingsDraft = {};
+    updateSaveBar();
+    setSettingsMessage(message, t("settings.discarded"));
+  });
   applyRecommendations?.addEventListener("click", () => {
     let applied = 0;
     for (const input of form?.querySelectorAll("[data-recommended]") || []) {
@@ -471,7 +600,12 @@ function bindSettingsEditor(context) {
     const invalid = firstInvalidChangedSettingsControl(form.querySelectorAll("[data-env]"));
     if (invalid) {
       const group = invalid.closest?.("[data-settings-group]");
-      if (group) group.open = true;
+      if (group) {
+        group.hidden = false;
+        group.open = true;
+      }
+      const field = invalid.closest?.(".settings-edit-field");
+      if (field) field.hidden = false;
       requestAnimationFrame(() => {
         invalid.focus?.({ preventScroll: false });
         invalid.reportValidity?.();
@@ -486,6 +620,7 @@ function bindSettingsEditor(context) {
     setButtonLoading(saveButton, true);
     try {
       const payload = await API.updateSettings({ env: updates });
+      settingsDraft = {};
       context.render?.(payload, t("settings.saved"));
     } catch (error) {
       if (context.isActive?.()) setSettingsMessage(message, `${t("settings.save_failed")} ${error.message}`, true);
@@ -498,6 +633,8 @@ function bindSettingsEditor(context) {
 function bindSettingsDisclosure(form) {
   form?.querySelectorAll("[data-settings-group]").forEach((details) => {
     details.addEventListener("toggle", () => {
+      // Search opens every group with a match; that is not the user's choice, so it is not remembered.
+      if (form.dataset.searching === "1") return;
       const open = [...form.querySelectorAll("[data-settings-group][open]")]
         .map((item) => item.dataset.settingsGroup)
         .filter(Boolean);

@@ -33,7 +33,15 @@ from .api_system import (
 from .config import Settings
 from .events import publish_event
 from .health import clear_health_cache, health_payload
-from .jobs import Job, create_job, normalize_source_path
+from .jobs import (
+    Job,
+    create_job,
+    flow_fields_from_payload,
+    flow_job_payload,
+    job_creation_lock,
+    normalize_source_path,
+)
+from .profiles import job_encoder_override
 from .library_api import attach_job_context, automation_repository_for
 from .media import run_command
 from .routing import RouteMatch
@@ -59,6 +67,13 @@ SCREEN_CAPTURE_DETAIL_LIMIT = 200
 # Windows releases a stopped process's files a moment after it ends: retry removing them this long.
 SCREEN_CAPTURE_CLEANUP_RETRY_SECONDS = 5.0
 _CAPTURE_PATH_RE = re.compile(r"(?:[A-Za-z]:\\[^\s\"']+|/[^\s\"']+)")
+
+
+def _force_new(payload: dict[str, Any]) -> bool:
+    """The optional force_new switch of a /process request (a JSON boolean)."""
+    if "force_new" in payload and type(payload["force_new"]) is not bool:
+        raise ValueError("force_new must be a JSON boolean")
+    return payload.get("force_new") is True
 
 
 class ScreenCaptureError(ValueError):
@@ -307,7 +322,8 @@ class SystemRoutes:
             return
         batch_id = f"batch-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
         batch_size = len(raw_items)
-        jobs: list[dict[str, Any]] = []
+        item_payloads: list[dict[str, Any]] = []
+        flow_keys: set[tuple[str, int]] = set()
         for batch_index, raw_item in enumerate(raw_items, start=1):
             if isinstance(raw_item, str):
                 item_payload = dict(payload)
@@ -325,6 +341,26 @@ class SystemRoutes:
             item_payload["batch_id"] = batch_id
             item_payload["batch_index"] = batch_index
             item_payload["batch_size"] = batch_size
+            # Check every item's flow link and encoder override before any job is created, so a bad item does not
+            # leave the items before it queued. Two items may not claim the same stage of one flow.
+            try:
+                flow = flow_fields_from_payload(settings.jobs_dir, item_payload)
+                if flow:
+                    flow_job_payload(item_payload)
+                job_encoder_override(item_payload.get("render_video_encoder"))
+                _force_new(item_payload)
+            except ValueError as exc:
+                self._json({"error": f"item {batch_index}: {exc}"}, status=400)
+                return
+            if flow:
+                key = (flow["flow_id"], flow["flow_stage"])
+                if key in flow_keys:
+                    self._json({"error": f"item {batch_index}: flow_id repeats another item's flow stage"}, status=400)
+                    return
+                flow_keys.add(key)
+            item_payloads.append(item_payload)
+        jobs: list[dict[str, Any]] = []
+        for item_payload in item_payloads:
             try:
                 job, status, queue_item = self._submit_process_payload(item_payload)
             except ValueError as exc:
@@ -352,32 +388,57 @@ class SystemRoutes:
         payload: dict[str, Any],
     ) -> tuple[Job, int, dict[str, Any] | None]:
         settings = self.api_context.settings
-        queue_repository = self.api_context.queue_repository
         source = payload.get("path") or payload.get("source_path")
         if not source:
             raise ValueError("missing path")
         if "unattended_highlights" in payload and type(payload["unattended_highlights"]) is not bool:
             raise ValueError("unattended_highlights must be a JSON boolean")
+        flow = flow_fields_from_payload(settings.jobs_dir, payload)
+        if flow:
+            # The global highlights default is for Full Auto runs: a flow job's queued options pin it off.
+            payload = flow_job_payload(payload)
         if payload.get("unattended_highlights", getattr(settings, "unattended_highlights_enabled", False)) and payload.get("skip_transcribe"):
             raise ValueError("Unattended highlights require transcription")
+        job_encoder_override(payload.get("render_video_encoder"))
+        force = bool(payload.get("force", False))
+        # force_new: a new job even when this file has one in this mode ("Bring back another edit" of an MP4 exported
+        # over the same path); unlike force, it does not make the new job's pipeline recompute on a durable retry.
+        new_job = force or _force_new(payload)
+        # From "is there a job?" through queueing it, identical requests take turns: the second finds the first's job.
+        with job_creation_lock(settings.jobs_dir):
+            return self._create_and_queue_job(payload, source, flow, force=new_job)
+
+    def _create_and_queue_job(
+        self,
+        payload: dict[str, Any],
+        source: Any,
+        flow: dict[str, Any],
+        *,
+        force: bool,
+    ) -> tuple[Job, int, dict[str, Any] | None]:
+        settings = self.api_context.settings
+        queue_repository = self.api_context.queue_repository
         try:
-            job = create_job(
-                settings,
-                normalize_source_path(str(source)),
-                force=bool(payload.get("force", False)),
-                batch_id=bounded_text(payload.get("batch_id"), 80) or None,
-                batch_index=safe_int(payload.get("batch_index")),
-                batch_size=safe_int(payload.get("batch_size")),
-            )
+            source_path = normalize_source_path(str(source))
+            job_args = {
+                "batch_id": bounded_text(payload.get("batch_id"), 80) or None,
+                "batch_index": safe_int(payload.get("batch_index")),
+                "batch_size": safe_int(payload.get("batch_size")),
+                **flow,
+            }
+            # Reuse matches the file and its mode: the same stage of the same flow (and, for a finish, the same rough
+            # cut), or an unlinked (Full Auto) job.
+            job = create_job(settings, source_path, force=force, **job_args)
         except OSError as exc:
             raise ValueError(str(exc)) from exc
         attach_job_context(settings, job, payload)
-        if job.status in TERMINAL_STATUSES and not bool(payload.get("force", False)):
+        if job.status in TERMINAL_STATUSES and not force:
             return job, 200, queue_repository.get_by_job(job.job_dir.name)
-        if job.status != "pending" and not bool(payload.get("force", False)):
+        if job.status != "pending" and not force:
             return job, 202, queue_repository.get_by_job(job.job_dir.name)
         job.set_status("queued")
         queued_payload = dict(payload)
+        queued_payload.pop("force_new", None)
         queued_payload["path"] = str(job.source_path)
         queued_payload["_runtime_settings_snapshot"] = snapshot_runtime_settings(settings)
         recipe_id = str(queued_payload.get("recipe_id") or "").strip()

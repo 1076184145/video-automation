@@ -21,14 +21,38 @@ import {
 } from "./preview-time-map.js";
 import { clearReviewDraft, isCutsVersion, loadReviewDraft, rebaseCutsDraft, transcriptDraftConfirmed } from "./review-drafts.js";
 import { bindRevisionHistory } from "./revision-history.js";
+import {
+  bindStagePath, createStageUiState, loadStageRecordings, renderSingleStepNote, renderStageBody, renderStageHeader,
+  resolveStageStep, stageMediaFile, stageWorkspaceLabel,
+} from "./stage-path.js";
+import { FLOW_EDIT, FLOW_FINISH, finishOfRough, jobFlow } from "./flow.js";
 import { renderTimeline } from "./timeline.js";
 import { showToast } from "./toast.js";
 import { errorState, loadingState } from "./ui-states.js";
-import { fileMap, formatTime, isTerminal } from "./utils.js";
+import { fileMap, formatTime, isTerminal, jobName as nameOfJob } from "./utils.js";
+
+// A selector for a control in the stage card, from its first data-* attribute (e.g. [data-look-preset="douyin"]).
+function stageFocusSelector(element) {
+  const attribute = Array.from(element?.attributes || []).find((item) => item.name.startsWith("data-"));
+  if (!attribute) return "";
+  const escape = globalThis.CSS?.escape || ((value) => String(value).replace(/["\\]/g, "\\$&"));
+  return attribute.value ? `[${attribute.name}="${escape(attribute.value)}"]` : `[${attribute.name}]`;
+}
 
 export async function renderJobDetail(match, { signal } = {}) {
   const name = decodeURIComponent(match[1]);
+  const requestedStep = Number(match[2] || 0);
   const app = document.getElementById("app");
+  // Stage Path (3-stage videos): the step this page shows, the related rough-cut and finish jobs, UI state that
+  // survives re-renders, and the stage video kept outside the re-rendered markup so playback continues.
+  const stageUi = createStageUiState();
+  let stageFlow = null;
+  let stageStep = 0;
+  let stageContext = null;
+  let stageRelated = { rough: null, finish: null };
+  let stageHtml = "";
+  let stagePending = false;
+  let stageMedia = null;
   let eventUnsubscribers = [];
   let renderedKey = "";
   let lastStatus = "";
@@ -493,13 +517,15 @@ export async function renderJobDetail(match, { signal } = {}) {
           refreshPreviewLocator();
         }
         updateLiveStatus(job);
+        if (stageContext) renderStageSection(job, files, stageContext.payload);
         return { job, payload: null };
       }
 
       const nextKey = `${job.status}|${job.updated_at}|${Array.from(files.values()).map((file) => `${file.name}:${file.size_bytes || 0}:${file.modified_at_ns || file.modified_at || 0}`).sort().join("|")}`;
       if (!forceRender && !isFirstRender && renderedKey === nextKey && !detailSectionsNeedRender()) {
         updateLiveStatus(job);
-        return;
+        if (stageContext) renderStageSection(job, files, stageContext.payload);
+        return { job, payload: stageContext?.payload || null };
       }
 
       const timelineMapName = previewName ? `${previewName.slice(0, -4)}_timeline_map.json` : "";
@@ -557,15 +583,31 @@ export async function renderJobDetail(match, { signal } = {}) {
         transcript = { ...(transcript || {}), segments: transcriptDraft.data };
       }
 
+      stageFlow = jobFlow(job);
+      if (stageFlow) {
+        stageRelated = await loadStageRelated(job);
+        if (!isCurrent()) return null;
+        if (isFirstRender || (!requestedStep && stageStep !== FLOW_FINISH)) {
+          stageStep = resolveStageStep(job, requestedStep, { hasFinish: Boolean(stageRelated.finish) });
+        }
+      }
+
       previewSpans = readPreviewTimeline(timelineMap, previewFile);
       mappedMediaVersion = previewSpans.length ? mediaVersion : "";
       cutRows = matchingCutRows(previewSpans, cuts?.clips);
       const payload = { manifest, corrupt, cuts, transcript, silence, freeze, scene, waveform, stageTimings, cover, segments, metadata, highlights, highlightCut, highlightRender, publishPackage, projectExport, health, revisions, quality };
 
       if (isFirstRender) {
-        app.innerHTML = renderJobDetailShell();
+        app.innerHTML = renderJobDetailShell({ staged: Boolean(stageFlow) });
         isFirstRender = false;
         actionCleanups.push(
+          bindStagePath(app, {
+            getContext: () => stageContext,
+            reload: (force) => load(force),
+            rerender: rerenderStage,
+            openWorkspace: openStageWorkspace,
+            signal,
+          }),
           bindJobDetailTabs(app, { jobName: name, status: job.status }),
           bindTimelineActions(app, resetTimelineView),
           bindCutAudition(app),
@@ -598,7 +640,9 @@ export async function renderJobDetail(match, { signal } = {}) {
         bindPreview: bindPreviewPlayer,
         previewSpans,
         cutRows,
+        staged: Boolean(stageFlow),
       });
+      renderStageSection(job, files, payload);
       refreshPreviewLocator();
       showTranscriptSaveState(job.transcript_save);
       if (cutsDraft) setClipEditing(true);
@@ -644,8 +688,139 @@ export async function renderJobDetail(match, { signal } = {}) {
     if (hasUnsavedChanges()) return true;
     const video = document.querySelector("#section-preview video");
     if (video && !video.paused && !video.ended) return true;
-    return Boolean(app.querySelector("details[open]"));
+    // The Stage Path workspace wrapper and the stage card's own disclosures keep their state across renders.
+    return Boolean(app.querySelector("details[open]:not(.stage-review):not([data-persist-open])"));
   }
+
+  async function loadStageRelated(job) {
+    const flow = jobFlow(job);
+    if (!flow) return { rough: null, finish: null };
+    if (flow.stage === FLOW_FINISH) {
+      const rough = flow.parent
+        ? await API.getJob(flow.parent, { signal, retries: 0 }).catch((error) => {
+          if (isAbortError(error, signal)) throw error;
+          return null;
+        })
+        : null;
+      return { rough: rough && jobFlow(rough)?.id === flow.id ? rough : null, finish: job };
+    }
+    const jobs = await API.getJobs({ signal }).catch((error) => {
+      if (isAbortError(error, signal)) throw error;
+      return [];
+    });
+    // The same rule as Home: this rough cut's own finish, never one made from an earlier rough cut of the flow.
+    return { rough: job, finish: finishOfRough(Array.isArray(jobs) ? jobs : [], job) };
+  }
+
+  function stageMediaElement(job, files) {
+    const file = stageMediaFile(stageStep, files);
+    if (!file) return null;
+    const entry = files.get(file);
+    const version = `${entry?.size_bytes || 0}-${entry?.modified_at_ns || entry?.modified_at || 0}`;
+    const url = API.jobFileUrl(nameOfJob(job), file, false, version);
+    if (!stageMedia) {
+      stageMedia = document.createElement("div");
+      stageMedia.className = "stage-media-inner";
+      stageMedia.innerHTML = '<video controls preload="metadata" playsinline></video>';
+    }
+    const video = stageMedia.querySelector("video");
+    if (video.getAttribute("src") !== url) {
+      video.setAttribute("src", url);
+      video.load();
+    }
+    video.setAttribute("aria-label", t(stageStep === FLOW_FINISH ? "stage.media_finish" : "stage.media_rough"));
+    return stageMedia;
+  }
+
+  function renderStageSection(job, files, payload, { force = false } = {}) {
+    const target = document.getElementById("section-stage");
+    if (!target) return;
+    if (!stageFlow) {
+      const note = renderSingleStepNote();
+      if (target.innerHTML !== note) target.innerHTML = note;
+      return;
+    }
+    stageContext = {
+      job,
+      files,
+      step: stageStep,
+      flow: stageFlow,
+      rough: stageRelated.rough,
+      finish: stageRelated.finish,
+      manifest: payload?.manifest || null,
+      cuts: payload?.cuts || null,
+      freeze: payload?.freeze || null,
+      scene: payload?.scene || null,
+      stageTimings: payload?.stageTimings || null,
+      health: payload?.health || stageContext?.health || null,
+      payload,
+      ui: stageUi,
+    };
+    const active = document.activeElement;
+    // Do not replace a field the creator is typing in; render once it loses focus.
+    if (!force && target.contains(active) && active.matches?.("input[type=text], input:not([type]), textarea")) {
+      stagePending = true;
+      return;
+    }
+    stagePending = false;
+    const html = `${renderStageHeader(stageContext)}<div class="stage-body">${renderStageBody(stageContext)}</div>`;
+    if (html !== stageHtml) {
+      const open = new Set(Array.from(target.querySelectorAll("details[data-persist-open][open]")).map((item) => item.dataset.persistOpen));
+      // Keyboard focus stays on the same control (a slider, a style chip) when the card is redrawn.
+      const focusKey = target.contains(active) ? stageFocusSelector(active) : "";
+      target.innerHTML = html;
+      stageHtml = html;
+      target.querySelectorAll("details[data-persist-open]").forEach((item) => {
+        if (open.has(item.dataset.persistOpen)) item.open = true;
+      });
+      if (focusKey) target.querySelector(focusKey)?.focus({ preventScroll: true });
+    }
+    const slot = target.querySelector("[data-stage-media-slot]");
+    const media = slot ? stageMediaElement(job, files) : null;
+    if (slot && media && media.parentElement !== slot) slot.replaceChildren(media);
+    if (slot && !media && !slot.querySelector(".stage-media-empty")) {
+      slot.innerHTML = `<div class="stage-media-empty">${t("job.no_preview")}</div>`;
+    }
+    const label = stageWorkspaceLabel(stageStep);
+    const title = app.querySelector("[data-stage-workspace-title]");
+    const note = app.querySelector("[data-stage-workspace-note]");
+    if (title) title.textContent = label.title;
+    if (note) note.textContent = label.note;
+    if (stageStep === FLOW_EDIT && !Array.isArray(stageUi.recordings)) {
+      loadStageRecordings(stageUi, { signal }).then((changed) => {
+        if (changed && !disposed && stageContext) renderStageSection(stageContext.job, stageContext.files, stageContext.payload);
+      });
+    }
+  }
+
+  function rerenderStage() {
+    if (stageContext && !disposed) renderStageSection(stageContext.job, stageContext.files, stageContext.payload, { force: true });
+  }
+
+  function openStageWorkspace(tab) {
+    const wrapper = document.getElementById("stage-workspace");
+    if (wrapper && !wrapper.open) wrapper.open = true;
+    document.getElementById(`job-workspace-tab-${tab}`)?.click();
+    const target = tab === "review" ? document.getElementById("section-transcript") : document.getElementById(`job-workspace-${tab}`);
+    requestAnimationFrame(() => {
+      redrawTimeline();
+      target?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+
+  const handleStageFocusOut = (event) => {
+    if (!stagePending || !stageContext) return;
+    const stage = document.getElementById("section-stage");
+    if (stage && event.relatedTarget && stage.contains(event.relatedTarget)) return;
+    setTimeout(() => {
+      if (stagePending) rerenderStage();
+    }, 0);
+  };
+  app.addEventListener("focusout", handleStageFocusOut);
+  const handleStageToggle = (event) => {
+    if (event.target?.id === "stage-workspace" && event.target.open) requestAnimationFrame(() => redrawTimeline());
+  };
+  app.addEventListener("toggle", handleStageToggle, true);
 
   await load();
   startEvents();
@@ -667,5 +842,8 @@ export async function renderJobDetail(match, { signal } = {}) {
     document.removeEventListener("keydown", handleKeydown);
     app.removeEventListener("input", markEditing, true);
     app.removeEventListener("change", markEditing, true);
+    app.removeEventListener("focusout", handleStageFocusOut);
+    app.removeEventListener("toggle", handleStageToggle, true);
+    stageMedia?.querySelector("video")?.pause();
   };
 }

@@ -1,6 +1,7 @@
 import { API } from "./api.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { errorHintHtml } from "./error-hints.js";
+import { cpuRetryOverride, failedStage, flowRerunOptions } from "./flow.js";
 import { localizedErrorMessage, t } from "./i18n.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { STAGES, escapeHtml, formatTime } from "./utils.js";
@@ -49,6 +50,7 @@ export function renderJobActions() {
       </div>
       <button class="button" id="rerun-stage-button" type="button">${t("job.rerun")}</button>
       <button class="button danger" id="delete-job" type="button">${t("job.delete_job")}</button>
+      <p class="muted job-actions-note">${t("job.rerun_note")}</p>
       <div id="job-action-message"></div>
     </section>
   `;
@@ -142,16 +144,23 @@ export function renderJobError(job) {
         </div>` : ""}
       ${actions.length ? `
         <div class="error-advice-actions">
-          ${actions.map((action) => renderErrorAdviceAction(action)).join("")}
+          ${actions.map((action) => renderErrorAdviceAction(action, job)).join("")}
         </div>` : ""}
       ${raw ? `<details class="error-advice-raw"><summary>${t("error_advice.raw")}</summary><pre>${escapeHtml(raw)}</pre></details>` : ""}
     </div>`;
 }
 
-function renderErrorAdviceAction(action) {
+function renderErrorAdviceAction(action, job) {
   if (!action || typeof action !== "object") return "";
-  const encoded = encodeURIComponent(JSON.stringify(action));
-  return `<button class="button" type="button" data-error-action="${encoded}">${escapeHtml(action.label || t("common.retry"))}</button>`;
+  const cpu = Boolean(cpuRetryOverride(action));
+  // The CPU retry reruns the stage that failed, as "Rerun this stage" does (render_final only when the job does
+  // not say), with the same per-flow options; only the encoder differs, and only for this job.
+  const encoded = encodeURIComponent(JSON.stringify(cpu
+    ? { ...action, stage: failedStage(job, action.stage || "render_final"), rerun_options: flowRerunOptions(job) }
+    : action));
+  // The CPU retry is a known per-job action: label it in the UI language instead of the server's text.
+  const label = cpu ? t("stage.cpu_retry") : (action.label || t("common.retry"));
+  return `<button class="button" type="button" data-error-action="${encoded}">${escapeHtml(label)}</button>`;
 }
 
 async function runErrorAdviceAction(button, jobName, reload) {
@@ -162,11 +171,46 @@ async function runErrorAdviceAction(button, jobName, reload) {
     setActionMessage(t("error_advice.invalid_action"), true);
     return;
   }
+  // A CPU-encoder retry is a per-job override on this rerun only. Older servers still send it as a global
+  // settings patch; it is applied per job here too, so the global encoder never changes.
+  const jobOverrides = cpuRetryOverride(action);
+  if (jobOverrides) {
+    setButtonLoading(button, true, t("common.loading"));
+    try {
+      const rerunOptions = action.rerun_options && typeof action.rerun_options === "object" && !Array.isArray(action.rerun_options)
+        ? action.rerun_options
+        : {};
+      await API.rerunStage(jobName, action.stage || "render_final", { ...rerunOptions, ...jobOverrides });
+      setActionMessage(t("error_advice.cpu_retry_started"));
+      showToast(t("error_advice.cpu_retry_started"), "success");
+      await reload();
+    } catch (error) {
+      setActionMessage(`${t("error_advice.action_failed")} ${escapeHtml(error.message || String(error))}`, true);
+      showToast(`${t("error_advice.action_failed")} ${error.message || String(error)}`, "error");
+    } finally {
+      setButtonLoading(button, false);
+    }
+    return;
+  }
+  // Any other settings patch changes the defaults for every later video: say so and ask first.
+  const env = action.type === "settings_patch_and_rerun" && action.env && typeof action.env === "object" ? action.env : null;
+  if (env && Object.keys(env).length) {
+    const confirmed = await confirmAction(
+      `${t("defaults.save_confirm")}\n${Object.entries(env).map(([key, value]) => `${key} = ${value}`).join("\n")}`,
+      {
+        title: t("defaults.save_title"),
+        confirmLabel: t("defaults.save"),
+        cancelLabel: t("common.cancel"),
+        tone: "primary",
+      },
+    );
+    if (!confirmed) return;
+  }
   setButtonLoading(button, true, t("common.loading"));
   try {
     if (action.type === "settings_patch_and_rerun") {
-      if (action.env && typeof action.env === "object") {
-        await API.updateSettings({ env: action.env });
+      if (env) {
+        await API.updateSettings({ env });
       }
       if (action.stage) {
         await API.rerunStage(jobName, action.stage);

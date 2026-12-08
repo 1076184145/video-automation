@@ -5,6 +5,8 @@ import logging
 import re
 import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -16,6 +18,7 @@ from .error_advisor import advise_error
 from .events import publish_event
 from .io_utils import write_json_atomic
 from .pipeline_spec import PIPELINE_STAGE_SPECS
+from .resources import CrossProcessFileLock
 
 
 TERMINAL_STATUSES = {"needs_review", "done", "failed", "canceled"}
@@ -39,6 +42,10 @@ class InvalidJobTransition(RuntimeError):
 WINDOWS_ABSOLUTE_IN_QUOTES_RE = re.compile(r"""["']([A-Za-z]:[\\/][^"']+)["']""")
 MAX_PERSISTED_ERROR_BYTES = 16 * 1024
 ERROR_TRUNCATION_MARKER = "\n...[error truncated]"
+# A 3-stage video ("flow") links its stage jobs: the stage-1 rough cut and the stage-3 vertical finish made from
+# the creator's own edit share a flow_id, and the stage-3 job names its stage-1 job in parent_job.
+FLOW_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$")
+FLOW_STAGES = frozenset({1, 2, 3})
 
 
 def utc_stamp() -> str:
@@ -63,6 +70,9 @@ class Job:
     batch_id: str | None = None
     batch_index: int | None = None
     batch_size: int | None = None
+    flow_id: str | None = None
+    flow_stage: int | None = None
+    parent_job: str | None = None
     status: str = "pending"
     error: str | None = None
     error_advice: dict[str, Any] | None = None
@@ -91,6 +101,9 @@ class Job:
             "batch_id": self.batch_id,
             "batch_index": self.batch_index,
             "batch_size": self.batch_size,
+            "flow_id": self.flow_id,
+            "flow_stage": self.flow_stage,
+            "parent_job": self.parent_job,
             "status": self.status,
             "error": self.error,
             "error_advice": self.error_advice,
@@ -185,7 +198,7 @@ class Job:
         self.status = "failed"
         bounded_error = _bounded_error(error)
         self.error = bounded_error
-        self.error_advice = advise_error(bounded_error)
+        self.error_advice = advise_error(bounded_error, stage=self.current_stage)
         self.save()
 
 
@@ -232,10 +245,26 @@ def close_job_logger(logger: logging.Logger) -> None:
             pass
 
 
-def find_existing_job(settings: Settings, source_path: Path) -> Job | None:
+def find_existing_job(
+    settings: Settings,
+    source_path: Path,
+    *,
+    flow_id: str | None = None,
+    flow_stage: int | None = None,
+    parent_job: str | None = None,
+) -> Job | None:
+    """The newest job for this source file in the same mode.
+
+    A 3-stage flow job matches only the same stage of the same flow with the same parent (a finish of the rough cut
+    it came from); a request without a flow link (Full Auto, the CLI, older clients) matches only jobs without one.
+    So a rough cut, a vertical finish and a Full Auto run of one file never stand in for each other, a retry finds
+    its own job even when another flow used the file since, and an edit brought back for a regenerated rough cut
+    never gets the earlier rough cut's finish.
+    """
     if not settings.jobs_dir.exists():
         return None
     source_text = str(source_path.resolve())
+    wanted = (flow_id, flow_stage, parent_job) if flow_id else (None, None, None)
     for state_path in sorted(settings.jobs_dir.glob("*/job.json"), reverse=True):
         if state_path.parent.name.startswith("."):
             continue
@@ -243,7 +272,10 @@ def find_existing_job(settings: Settings, source_path: Path) -> Job | None:
             data = json.loads(state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        if data.get("source_path") == source_text:
+        if not isinstance(data, dict) or data.get("source_path") != source_text:
+            continue
+        stored = stored_flow_fields(data)
+        if (stored["flow_id"], stored["flow_stage"], stored["parent_job"]) == wanted:
             return Job(
                 source_path=Path(data["source_path"]),
                 # Trust the state file location, not the serialized job_dir.
@@ -253,6 +285,7 @@ def find_existing_job(settings: Settings, source_path: Path) -> Job | None:
                 batch_id=data.get("batch_id"),
                 batch_index=data.get("batch_index"),
                 batch_size=data.get("batch_size"),
+                **stored,
                 status=data.get("status", "pending"),
                 error=data.get("error"),
                 error_advice=data.get("error_advice") if isinstance(data.get("error_advice"), dict) else None,
@@ -266,6 +299,62 @@ def find_existing_job(settings: Settings, source_path: Path) -> Job | None:
                 state_version=int(data.get("state_version") or 0),
             )
     return None
+
+
+def stored_flow_fields(data: dict[str, Any]) -> dict[str, Any]:
+    """The flow link of a saved job.json; a malformed value reads as no link."""
+    flow_id = data.get("flow_id")
+    flow_stage = data.get("flow_stage")
+    parent_job = data.get("parent_job")
+    if not isinstance(flow_id, str) or not FLOW_ID_RE.match(flow_id):
+        return {"flow_id": None, "flow_stage": None, "parent_job": None}
+    return {
+        "flow_id": flow_id,
+        "flow_stage": flow_stage if type(flow_stage) is int and flow_stage in FLOW_STAGES else None,
+        "parent_job": parent_job if isinstance(parent_job, str) and 0 < len(parent_job) <= 200 else None,
+    }
+
+
+def flow_fields_from_payload(jobs_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """Validate the optional flow link of a /process request.
+
+    Returns {} when the request carries none, else flow_id, flow_stage and parent_job. parent_job must name an
+    existing job of the same flow. Raises ValueError for anything malformed.
+    """
+    flow_id = payload.get("flow_id")
+    flow_stage = payload.get("flow_stage")
+    parent_job = payload.get("parent_job")
+    if flow_id in (None, "") and flow_stage is None and parent_job in (None, ""):
+        return {}
+    if not isinstance(flow_id, str) or not FLOW_ID_RE.match(flow_id):
+        raise ValueError("flow_id must be 1-80 letters, digits, '.', '_' or '-'")
+    if type(flow_stage) is not int or flow_stage not in FLOW_STAGES:
+        raise ValueError("flow_stage must be 1, 2 or 3")
+    if parent_job in (None, ""):
+        return {"flow_id": flow_id, "flow_stage": flow_stage, "parent_job": None}
+    if not isinstance(parent_job, str) or parent_job.startswith(".") or any(sep in parent_job for sep in "/\\"):
+        raise ValueError("parent_job must be a job name")
+    parent_dir = safe_job_dir(jobs_dir, parent_job)
+    if parent_dir is None or parent_dir == Path(jobs_dir).resolve():
+        raise ValueError("parent_job must be a job name")
+    parent = load_job(parent_dir / "job.json")
+    if parent is None:
+        raise ValueError(f"parent job not found: {parent_job}")
+    if parent.flow_id != flow_id:
+        raise ValueError("parent_job belongs to another flow")
+    return {"flow_id": flow_id, "flow_stage": flow_stage, "parent_job": parent_dir.name}
+
+
+def flow_job_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """The options of a 3-stage flow job, with unattended highlights pinned off.
+
+    A flow's stages are a plain rough cut and a plain vertical finish, so UNATTENDED_HIGHLIGHTS_ENABLED (a default
+    for Full Auto runs) must neither reject them nor turn them into highlight runs. Asking for highlights on a flow
+    job is an error.
+    """
+    if payload.get("unattended_highlights") is True:
+        raise ValueError("unattended_highlights cannot be used with a 3-stage flow job")
+    return {**payload, "unattended_highlights": False}
 
 
 def safe_job_dir(jobs_dir: Path, job_name: str) -> Path | None:
@@ -299,6 +388,7 @@ def load_job(state_path: Path) -> Job | None:
             batch_id=data.get("batch_id"),
             batch_index=data.get("batch_index"),
             batch_size=data.get("batch_size"),
+            **stored_flow_fields(data),
             status=data.get("status", "pending"),
             error=data.get("error"),
             error_advice=data.get("error_advice") if isinstance(data.get("error_advice"), dict) else None,
@@ -330,6 +420,38 @@ def find_resume_jobs(settings: Settings) -> list[Job]:
     return [job for job in list_jobs(settings) if job.status not in READY_STATUSES]
 
 
+# "Find this file's job in this mode, else create one" runs one at a time, so identical requests sent at the same
+# moment resolve to one job: a re-entrant lock for this process's threads (the API holds it on through queueing the
+# job), then an OS file lock beside the jobs folder for other processes on it (the CLI, a second API process). The
+# kernel drops the file lock if its process ends. It sits in job-save-locks/, whose job locks never start with ".".
+_CREATION_LOCK = threading.RLock()
+_creation_depth = 0
+_creation_file_lock: CrossProcessFileLock | None = None
+
+
+def job_creation_lock_path(jobs_dir: Path) -> Path:
+    return Path(jobs_dir).resolve().parent / "job-save-locks" / ".create-job.lock"
+
+
+@contextmanager
+def job_creation_lock(jobs_dir: Path) -> Iterator[None]:
+    global _creation_depth, _creation_file_lock
+    with _CREATION_LOCK:
+        if _creation_depth == 0:
+            file_lock = CrossProcessFileLock(job_creation_lock_path(jobs_dir), poll_interval_seconds=0.05)
+            file_lock.acquire()
+            _creation_file_lock = file_lock
+        _creation_depth += 1
+        try:
+            yield
+        finally:
+            _creation_depth -= 1
+            if _creation_depth == 0:
+                file_lock, _creation_file_lock = _creation_file_lock, None
+                if file_lock is not None:
+                    file_lock.release()
+
+
 def create_job(
     settings: Settings,
     source_path: Path | str,
@@ -338,21 +460,28 @@ def create_job(
     batch_id: str | None = None,
     batch_index: int | None = None,
     batch_size: int | None = None,
+    flow_id: str | None = None,
+    flow_stage: int | None = None,
+    parent_job: str | None = None,
 ) -> Job:
     resolved = normalize_source_path(source_path).resolve()
-    if not force:
-        existing = find_existing_job(settings, resolved)
-        if existing:
-            return existing
-    job_dir = settings.jobs_dir / f"{utc_stamp()}-{safe_stem(resolved)}-{uuid.uuid4().hex}"
-    job = Job(
-        source_path=resolved,
-        job_dir=job_dir,
-        batch_id=batch_id,
-        batch_index=batch_index,
-        batch_size=batch_size,
-    )
-    job.save()
+    with job_creation_lock(settings.jobs_dir):
+        if not force:
+            existing = find_existing_job(settings, resolved, flow_id=flow_id, flow_stage=flow_stage, parent_job=parent_job)
+            if existing:
+                return existing
+        job_dir = settings.jobs_dir / f"{utc_stamp()}-{safe_stem(resolved)}-{uuid.uuid4().hex}"
+        job = Job(
+            source_path=resolved,
+            job_dir=job_dir,
+            batch_id=batch_id,
+            batch_index=batch_index,
+            batch_size=batch_size,
+            flow_id=flow_id,
+            flow_stage=flow_stage,
+            parent_job=parent_job,
+        )
+        job.save()
     return job
 
 

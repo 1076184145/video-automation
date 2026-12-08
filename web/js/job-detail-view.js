@@ -9,6 +9,7 @@ import { renderTimelineLegend, setPreviewOrientation } from "./detail-layout.js"
 import { llmConfigurationStatus, renderEnhancements } from "./enhancement-panel.js";
 import { errorHintHtml } from "./error-hints.js";
 import { t } from "./i18n.js";
+import { icon } from "./icons.js";
 import { animateContentRefresh } from "./motion.js";
 import {
   renderJobActions,
@@ -28,15 +29,36 @@ import {
   formatTime,
   statusGroup,
   statusLabelKey,
+  webPreviewIsStale,
 } from "./utils.js";
 
-export function renderJobDetailShell() {
+// The job page. Every job keeps the same mount points; a 3-stage job (`staged`) shows the Stage Path card
+// (#section-stage, stage-path.js) on top and keeps this review workspace below it in a collapsible.
+export function renderJobDetailShell({ staged = false } = {}) {
+  const progress = '<section class="panel live-progress" id="section-progress"></section>';
+  const workspace = renderWorkspace(staged ? "" : progress);
   return `
+    <div id="section-stage" class="stage-path"></div>
     <div id="section-head"></div>
+    ${staged ? `
+      ${progress}
+      <details class="stage-review" id="stage-workspace" data-stage-workspace>
+        <summary class="stage-review-summary">
+          <span class="stage-review-icon" aria-hidden="true">${icon("film")}</span>
+          <span class="stage-review-text"><b data-stage-workspace-title></b><small data-stage-workspace-note></small></span>
+          <span class="stage-review-chevron" aria-hidden="true">${icon("chevron_down")}</span>
+        </summary>
+        <div class="stage-review-body">${workspace}</div>
+      </details>` : workspace}
+  `;
+}
+
+function renderWorkspace(progress) {
+  return `
     <div id="section-review"></div>
     <div class="review-action-sticky" id="section-review-bar"></div>
     <div id="section-source-warning"></div>
-    <section class="panel live-progress" id="section-progress"></section>
+    ${progress}
     ${renderJobDetailTabs()}
     <div class="job-workspace">
       <div
@@ -154,7 +176,11 @@ export function renderJobDetailShell() {
 }
 
 export function selectPreviewName(files) {
-  if (files.has("web_preview.mp4")) return "web_preview.mp4";
+  if (files.has("web_preview.mp4")) {
+    if (!webPreviewIsStale(files)) return "web_preview.mp4";
+    // Rerendered since the preview was made: play the newer source the preview would be made from.
+    return files.has("final.mp4") ? "final.mp4" : "review.mp4";
+  }
   if (files.has("review.mp4")) return "review.mp4";
   if (files.has("final.mp4")) return "final.mp4";
   return "";
@@ -185,6 +211,7 @@ export function updateJobDetailView(
     bindPreview,
     previewSpans = [],
     cutRows = null,
+    staged = false,
   } = {},
 ) {
   payload = normalizeJobDetailPayload(payload);
@@ -205,10 +232,11 @@ export function updateJobDetailView(
     }
   };
 
-  safeHtml("section-head", `
+  // A 3-stage job's title, status and steps are in the Stage Path header (#section-stage).
+  safeHtml("section-head", staged ? "" : `
     <section class="page-head">
       <div>
-        <p class="page-subtitle"><a href="#/">${t("nav.dashboard")}</a> / ${t("job.detail")}</p>
+        <p class="page-subtitle"><a href="#/">${t("nav.home")}</a> / ${t("job.detail")}</p>
         <h1 class="page-title">${escapeHtml(manifest.source_name || basename(job.source_path))}</h1>
       </div>
       <span class="badge ${statusGroup(job.status)}">${t(statusLabelKey(job.status))}</span>
