@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -272,6 +273,20 @@ def _take_stage_metrics(
     return context.take_stage_metrics(stage_name)
 
 
+def _batch_outcome(errors: list[BaseException]) -> BaseException | None:
+    """The error that ends a batch: a cancel, then a pause, then the first failure by stage number.
+
+    A stage that sees the pause or cancel stops at once, while a sibling in the same batch can still
+    fail. The user's request decides the job's status. The failed stage keeps its own stage:error
+    event, stage timing and stage run, and run_pipeline logs its traceback to the job log.
+    """
+    for action in ("canceled", "paused"):
+        for error in errors:
+            if isinstance(error, QueueControlRequested) and error.action == action:
+                return error
+    return errors[0] if errors else None
+
+
 def run_pipeline(
     progress: ProgressReporter,
     job: Job,
@@ -280,6 +295,7 @@ def run_pipeline(
     *,
     control_callback: Callable[[], str | None] | None = None,
     stage_repository: StageRunRepository | None = None,
+    logger: logging.Logger | None = None,
 ) -> None:
     total_stages = len(stages)
     if stage_repository is None:
@@ -361,13 +377,22 @@ def run_pipeline(
         timings.extend(result[0] for result in batch_results)
         timings.sort(key=lambda timing: int(timing["stage_number"]))
         errors = [result[1] for result in batch_results if result[1] is not None]
+        error = _batch_outcome(errors)
         pipeline_status = "running"
-        if errors:
+        if error is not None:
             pipeline_status = (
-                errors[0].action
-                if isinstance(errors[0], QueueControlRequested)
+                error.action
+                if isinstance(error, QueueControlRequested)
                 else "failed"
             )
+            if logger is not None and isinstance(error, QueueControlRequested):
+                for failure in errors:
+                    if not isinstance(failure, QueueControlRequested):
+                        logger.error(
+                            "A parallel stage failed while the job was being %s",
+                            error.action,
+                            exc_info=failure,
+                        )
         _write_stage_timings(
             job,
             timings,
@@ -375,8 +400,7 @@ def run_pipeline(
             total_stages=total_stages,
             started_at=pipeline_started_at,
         )
-        if errors:
-            error = errors[0]
+        if error is not None:
             if stage_repository is not None and pipeline_run_id is not None:
                 if isinstance(error, QueueControlRequested):
                     stage_repository.finish_pipeline(pipeline_run_id, error.action)

@@ -546,7 +546,7 @@ def process_job(
         if control_callback is None:
             run_pipeline(progress, job, stages, context)
         else:
-            run_pipeline(progress, job, stages, context, control_callback=control_callback)
+            run_pipeline(progress, job, stages, context, control_callback=control_callback, logger=logger)
         final_status = completion_status or (
             "done" if (enabled("render_highlights", unattended) if unattended else render_final_enabled) else "needs_review"
         )
