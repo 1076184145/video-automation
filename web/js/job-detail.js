@@ -25,7 +25,7 @@ import {
   bindStagePath, createStageUiState, loadStageRecordings, renderSingleStepNote, renderStageBody, renderStageHeader,
   resolveStageStep, stageMediaFile, stageWorkspaceLabel,
 } from "./stage-path.js";
-import { FLOW_EDIT, FLOW_FINISH, jobFlow } from "./flow.js";
+import { FLOW_EDIT, FLOW_FINISH, finishOfRough, jobFlow } from "./flow.js";
 import { renderTimeline } from "./timeline.js";
 import { showToast } from "./toast.js";
 import { errorState, loadingState } from "./ui-states.js";
@@ -708,13 +708,8 @@ export async function renderJobDetail(match, { signal } = {}) {
       if (isAbortError(error, signal)) throw error;
       return [];
     });
-    const finish = (Array.isArray(jobs) ? jobs : [])
-      .filter((item) => {
-        const itemFlow = jobFlow(item);
-        return itemFlow?.id === flow.id && itemFlow.stage === FLOW_FINISH && (!itemFlow.parent || itemFlow.parent === name);
-      })
-      .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))[0] || null;
-    return { rough: job, finish };
+    // The same rule as Home: this rough cut's own finish, never one made from an earlier rough cut of the flow.
+    return { rough: job, finish: finishOfRough(Array.isArray(jobs) ? jobs : [], job) };
   }
 
   function stageMediaElement(job, files) {

@@ -1411,7 +1411,7 @@ Object.assign(zh, {
   "home.start_stage_title": "三步：粗剪 → 你的剪辑 → 竖屏",
   "home.start_stage_note": "先删除停顿，你在剪映 / CapCut 中剪辑，最后加字幕并裁成 9:16。",
   "home.start_auto_title": "全自动",
-  "home.start_auto_note": "从录像到竖屏视频一次完成，最终渲染前可审核。",
+  "home.start_auto_note": "从录像到成片一次完成；是否先停下审核取决于所选预设。",
   "home.start_director_note": "边引导边规划和录制。即将推出。",
   "home.view_label": "视图",
   "home.view_list": "列表",

@@ -1408,7 +1408,7 @@ Object.assign(en, {
   "home.start_stage_title": "3 steps: rough cut → your edit → vertical",
   "home.start_stage_note": "Pauses removed first, you edit in Jianying / CapCut, then subtitles and 9:16 framing.",
   "home.start_auto_title": "Full Auto",
-  "home.start_auto_note": "One run from recording to vertical video, with a review before the final render.",
+  "home.start_auto_note": "One run from recording to finished video. The profile decides whether it stops for review first.",
   "home.start_director_note": "Plan and record with guidance. Coming soon.",
   "home.view_label": "View",
   "home.view_list": "List",

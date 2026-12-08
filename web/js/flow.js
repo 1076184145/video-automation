@@ -119,8 +119,30 @@ function newerJob(a, b) {
 }
 
 /**
- * Group jobs into videos: one entry per flow (its newest rough-cut and finish jobs) and one per unlinked job.
- * Sorted by the most recent activity first.
+ * The vertical finish of a rough cut: the newest stage-3 job of its flow made from it (parent_job). An older finish
+ * without parent_job counts only if it was made after the rough cut, so a regenerated rough cut never inherits the
+ * finish of an earlier one. Null when the rough cut has none yet.
+ */
+export function finishOfRough(jobs, rough) {
+  const roughFlow = jobFlow(rough);
+  if (!roughFlow || roughFlow.stage !== FLOW_ROUGH) return null;
+  const name = jobName(rough);
+  let found = null;
+  for (const job of jobs || []) {
+    const flow = jobFlow(job);
+    if (flow?.id !== roughFlow.id || flow.stage !== FLOW_FINISH) continue;
+    const fromRough = flow.parent
+      ? flow.parent === name
+      : String(job.created_at || "").localeCompare(String(rough.created_at || "")) >= 0;
+    if (fromRough) found = newerJob(job, found);
+  }
+  return found;
+}
+
+/**
+ * Group jobs into videos: one entry per flow and one per unlinked job. A flow shows its newest rough cut and that
+ * rough cut's finish (finishOfRough); a flow whose rough cut is not listed shows its newest finish. Sorted by the
+ * most recent activity first.
  */
 export function groupVideos(jobs = []) {
   const flows = new Map();
@@ -138,6 +160,7 @@ export function groupVideos(jobs = []) {
     flows.set(flow.id, entry);
   }
   for (const entry of flows.values()) {
+    if (entry.rough) entry.finish = finishOfRough(entry.jobs, entry.rough);
     entry.current = entry.finish || entry.rough || entry.jobs[0];
     videos.push(entry);
   }
