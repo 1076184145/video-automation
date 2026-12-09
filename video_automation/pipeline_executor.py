@@ -184,18 +184,10 @@ def process_job(
         logger.info("Processing %s", job.source_path)
         audio_path = job.job_dir / "audio.wav"
         audio_hq_path = _high_quality_audio_path(settings, job, plan_uvr_enabled=plan_uvr_enabled)
-        existing_manifest = None
-        manifest_path = job.job_dir / "manifest.json"
-        if selected_stages and manifest_path.is_file():
-            try:
-                candidate = json.loads(manifest_path.read_text(encoding="utf-8"))
-                existing_manifest = candidate if isinstance(candidate, dict) else None
-            except (OSError, ValueError):
-                existing_manifest = None
         context = PipelineContext(
             audio_path=audio_path,
             high_quality_audio_path=audio_hq_path,
-            manifest=existing_manifest,
+            manifest=_rerun_manifest(job.job_dir, selected_stages),
         )
         unattended = bool(getattr(settings, "unattended_highlights_enabled", False))
         _validate_unattended_run(unattended, skip_transcribe=skip_transcribe, selected_stages=selected_stages)
@@ -499,22 +491,7 @@ def process_job(
             ("plan_highlights", unattended, plan_highlights_stage),
             ("render_highlights", unattended, render_highlights_stage),
         ]
-        web_preview_dependencies = {"render_final"} if render_final_enabled else {"render_review"}
-        stages = [
-            PipelineStage(
-                name,
-                PIPELINE_STAGE_SPECS[name].status,
-                enabled(name, default),
-                run,
-                dependencies=frozenset(
-                    web_preview_dependencies
-                    if name == "render_web_preview"
-                    else PIPELINE_STAGE_DEPENDENCIES[name]
-                ),
-                exclusive_resources=_stage_exclusive_resources(settings, name),
-            )
-            for name, default, run in stage_definitions
-        ]
+        stages = _pipeline_stages(settings, stage_definitions, enabled, render_final_enabled=render_final_enabled)
         database_path = (
             library_database_path(settings)
             if hasattr(settings, "jobs_dir")
@@ -560,6 +537,46 @@ def process_job(
         return job
     finally:
         close_job_logger(logger)
+
+
+def _rerun_manifest(job_dir: Path, selected_stages: list[str] | None) -> dict[str, Any] | None:
+    """The saved probe result, for a selective run that may skip the probe stage. A full run
+    probes again, so it starts without one."""
+    manifest_path = job_dir / "manifest.json"
+    if not selected_stages or not manifest_path.is_file():
+        return None
+    try:
+        candidate = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return candidate if isinstance(candidate, dict) else None
+
+
+def _pipeline_stages(
+    settings: Settings,
+    stage_definitions: list[tuple[str, bool, Callable[[PipelineContext], None]]],
+    enabled: Callable[[str, bool], bool],
+    *,
+    render_final_enabled: bool,
+) -> list[PipelineStage]:
+    """PipelineStages in definition order. The web preview waits for render_final when the run
+    renders the final video, otherwise for render_review."""
+    web_preview_dependencies = {"render_final"} if render_final_enabled else {"render_review"}
+    return [
+        PipelineStage(
+            name,
+            PIPELINE_STAGE_SPECS[name].status,
+            enabled(name, default),
+            run,
+            dependencies=frozenset(
+                web_preview_dependencies
+                if name == "render_web_preview"
+                else PIPELINE_STAGE_DEPENDENCIES[name]
+            ),
+            exclusive_resources=_stage_exclusive_resources(settings, name),
+        )
+        for name, default, run in stage_definitions
+    ]
 
 
 # Unattended highlight mode runs its own stages on top of these inputs, and nothing else.
