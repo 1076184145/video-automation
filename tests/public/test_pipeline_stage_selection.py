@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from pipeline_support import PROCESS_OPTIONS, assert_job_log_released, read_json
@@ -254,6 +255,109 @@ def test_failed_render_stops_its_heartbeat_and_keeps_its_wait_time(make_job, run
     assert entry["resource_wait_seconds"] >= 0.04
     assert "execution_seconds" in entry
     assert_job_log_released(job)
+
+
+# --- heartbeats ------------------------------------------------------------------------------------
+#
+# Long stages report progress every 5 seconds while they run. fast_heartbeat shortens that wait to
+# 10 ms, for pipeline_executor only, so the beats can be observed in a fraction of a second.
+
+
+class _FastHeartbeatEvent(threading.Event):
+    def wait(self, timeout=None):
+        return super().wait(0.01 if timeout == 5 else timeout)
+
+
+@pytest.fixture
+def fast_heartbeat(monkeypatch):
+    monkeypatch.setattr(pipeline_executor, "threading", SimpleNamespace(Event=_FastHeartbeatEvent, Thread=threading.Thread))
+
+
+@pytest.fixture
+def stage_updates(monkeypatch):
+    """Every (percent, message) the run reports to the job, in order."""
+    updates: list[tuple[float | None, str]] = []
+    lock = threading.Lock()
+
+    def watch(job):
+        original = job.update_stage_progress
+
+        def record(percent, *, message=None, **kwargs):
+            with lock:
+                updates.append((percent, message))
+            return original(percent, message=message, **kwargs)
+
+        monkeypatch.setattr(job, "update_stage_progress", record)
+        return updates
+
+    return watch
+
+
+def heartbeat_messages(updates, marker):
+    return [update for update in updates if marker in (update[1] or "")]
+
+
+def test_render_heartbeat_reports_elapsed_time_and_the_last_progress(make_job, run_job, fake_media, fast_heartbeat, stage_updates):
+    job = make_job()
+    updates = stage_updates(job)
+
+    def render(*args, progress_callback, **kwargs):
+        progress_callback(40)
+        time.sleep(0.15)
+
+    fake_media.hooks["render_review_video"] = render
+
+    run_job(job, render_review_enabled=True)
+
+    beats = heartbeat_messages(updates, "running, elapsed")
+    assert beats, "the render heartbeat never reported"
+    assert beats[0] == (40.0, "render review running, elapsed 0s. Last parsed progress 40.0%.")
+    assert heartbeat_threads_alive() == []
+
+
+def test_heartbeat_is_silent_while_the_stage_waits_for_the_gpu(make_job, run_job, fake_media, fast_heartbeat, stage_updates):
+    job = make_job()
+    updates = stage_updates(job)
+    marks: dict[str, int] = {}
+
+    def render(*args, resource_wait_callback, resource_acquired_callback, **kwargs):
+        resource_wait_callback()
+        marks["waiting"] = len(updates)
+        time.sleep(0.15)
+        marks["acquired"] = len(updates)
+        resource_acquired_callback()
+        time.sleep(0.15)
+
+    fake_media.hooks["render_review_video"] = render
+
+    run_job(job, render_review_enabled=True)
+
+    assert heartbeat_messages(updates[marks["waiting"]:marks["acquired"]], "running, elapsed") == []
+    assert heartbeat_messages(updates[marks["acquired"]:], "running, elapsed"), "the heartbeat must resume after the GPU is acquired"
+
+
+@pytest.mark.parametrize(
+    ("minimum_seconds", "expected_percent"),
+    [(0.01, 95.0), (0, None)],
+    ids=["estimate-exceeded-caps-at-95", "no-estimate-no-percent"],
+)
+def test_transcription_heartbeat_reports_an_estimated_percent(
+    settings, make_job, fake_media, fast_heartbeat, stage_updates, minimum_seconds, expected_percent
+):
+    # The estimate is max(minimum, duration * multiplier); the multiplier 0 leaves the minimum.
+    tuned = replace(settings, whisper_timeout_min_seconds=minimum_seconds, whisper_timeout_multiplier=0.0)
+    job = make_job()
+    updates = stage_updates(job)
+    fake_media.hooks["transcribe_audio"] = lambda *args, **kwargs: time.sleep(0.15)
+
+    pipeline_executor.process_job(tuned, job, **PROCESS_OPTIONS)
+
+    label = pipeline_executor._transcription_backend_label(tuned.whisper_backend)
+    beats = heartbeat_messages(updates, "transcribing, elapsed")
+    assert beats, "the transcription heartbeat never reported"
+    assert beats[-1] == (expected_percent, f"{label} transcribing, elapsed 0s. Percent is estimated.")
+    assert job.stage_estimate_seconds == round(minimum_seconds, 2)
+    assert heartbeat_threads_alive() == []
 
 
 @pytest.mark.parametrize(
