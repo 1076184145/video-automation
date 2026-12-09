@@ -198,14 +198,7 @@ def process_job(
             manifest=existing_manifest,
         )
         unattended = bool(getattr(settings, "unattended_highlights_enabled", False))
-        auto_stages = {"evaluate_highlights", "plan_highlights", "render_highlights"}
-        auto_inputs = {"probe", "detect_corruption", "extract_audio", "transcribe", "detect_silence"}
-        if unattended and skip_transcribe:
-            raise ValueError("Unattended highlights require transcription; skip_transcribe is incompatible.")
-        if selected_stages and set(selected_stages) & auto_stages and not unattended:
-            raise ValueError("Enable unattended_highlights explicitly before running automatic highlight stages.")
-        if unattended and selected_stages and set(selected_stages) - auto_stages - auto_inputs:
-            raise ValueError("Unattended highlight mode cannot be mixed with legacy cut/render stages in one run.")
+        _validate_unattended_run(unattended, skip_transcribe=skip_transcribe, selected_stages=selected_stages)
         automatic = UnattendedHighlights(settings, job.job_dir, job.source_path, force=force, control_callback=control_callback)
 
         def probe_stage(stage_context: PipelineContext) -> None:
@@ -460,20 +453,17 @@ def process_job(
                     stage_context.require_review(f"Automatic highlights: {result['status']}; see auto_clips/index.json.")
             run_render_stage("render_highlights", stage_context, render)
 
-        stage_selection = (
-            expand_stage_selection(selected_stages)
-            if expand_selected_dependencies
-            else ({str(stage).strip() for stage in selected_stages if str(stage).strip()} if selected_stages else None)
-        )
+        # Assigned here, after the stage closures: render_review_stage reads it when it runs.
+        stage_selection = _stage_selection(selected_stages, expand=expand_selected_dependencies)
 
         def enabled(stage_name: str, default: bool) -> bool:
-            if stage_name in auto_stages and not unattended:
-                return False
-            if unattended and stage_name not in auto_stages | auto_inputs:
-                return False
-            if stage_selection is not None and not expand_selected_dependencies:
-                return stage_name in stage_selection
-            return default and (stage_selection is None or stage_name in stage_selection)
+            return _stage_enabled(
+                stage_name,
+                default,
+                unattended=unattended,
+                stage_selection=stage_selection,
+                expand=expand_selected_dependencies,
+            )
 
         # Keep execution order and enablement beside each stage's implementation.
         stage_definitions = [
@@ -570,6 +560,51 @@ def process_job(
         return job
     finally:
         close_job_logger(logger)
+
+
+# Unattended highlight mode runs its own stages on top of these inputs, and nothing else.
+_AUTO_STAGES = frozenset({"evaluate_highlights", "plan_highlights", "render_highlights"})
+_AUTO_INPUTS = frozenset({"probe", "detect_corruption", "extract_audio", "transcribe", "detect_silence"})
+
+
+def _validate_unattended_run(unattended: bool, *, skip_transcribe: bool, selected_stages: list[str] | None) -> None:
+    if unattended and skip_transcribe:
+        raise ValueError("Unattended highlights require transcription; skip_transcribe is incompatible.")
+    if selected_stages and set(selected_stages) & _AUTO_STAGES and not unattended:
+        raise ValueError("Enable unattended_highlights explicitly before running automatic highlight stages.")
+    if unattended and selected_stages and set(selected_stages) - _AUTO_STAGES - _AUTO_INPUTS:
+        raise ValueError("Unattended highlight mode cannot be mixed with legacy cut/render stages in one run.")
+
+
+def _stage_selection(selected_stages: list[str] | None, *, expand: bool) -> set[str] | None:
+    """The stages a selective run asks for: with their dependencies when expanding, else exactly
+    the named ones. None means a full run."""
+    if expand:
+        return expand_stage_selection(selected_stages)
+    return {str(stage).strip() for stage in selected_stages if str(stage).strip()} if selected_stages else None
+
+
+def _stage_enabled(
+    stage_name: str,
+    default: bool,
+    *,
+    unattended: bool,
+    stage_selection: set[str] | None,
+    expand: bool,
+) -> bool:
+    """Whether a stage runs. ``default`` is its flag in a full run.
+
+    Unattended mode runs only its own stages and their inputs, and its stages never run outside it.
+    An exact (unexpanded) selection runs the named stages whatever their flags; an expanded one
+    still respects them.
+    """
+    if stage_name in _AUTO_STAGES and not unattended:
+        return False
+    if unattended and stage_name not in _AUTO_STAGES | _AUTO_INPUTS:
+        return False
+    if stage_selection is not None and not expand:
+        return stage_name in stage_selection
+    return default and (stage_selection is None or stage_name in stage_selection)
 
 
 def _stage_exclusive_resources(settings: Settings, stage_name: str) -> frozenset[str]:
