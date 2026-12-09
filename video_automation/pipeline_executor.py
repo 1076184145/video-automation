@@ -67,6 +67,73 @@ def _raise_for_severe_source_corruption(settings: Settings, payload: dict[str, A
     )
 
 
+class _StageMonitor:
+    """Heartbeat and GPU-wait accounting for a long-running stage (transcription, renders).
+
+    Use it as a context manager around the stage's work. While the work runs, ``beat(elapsed)`` is
+    called every 5 seconds unless the stage is waiting for the GPU. On exit, also when the work
+    raises (the exception is never suppressed), the heartbeat is stopped and joined first, then a
+    GPU wait that is still open is closed and the stage's wait and execution seconds are recorded.
+    """
+
+    def __init__(
+        self,
+        job: Job,
+        gpu_label: str,
+        stage_context: PipelineContext,
+        stage_name: str,
+        beat: Callable[[float], None],
+    ) -> None:
+        self._stage_context = stage_context
+        self._stage_name = stage_name
+        self._beat = beat
+        self._waiting_callback, self._acquired_callback = job_gpu_status_callbacks(job, gpu_label)
+        self._stop = threading.Event()
+        self._waiting = threading.Event()
+        self._wait_started: float | None = None
+        self._wait_seconds = 0.0
+        self._thread: threading.Thread | None = None
+        self.started_at = time.monotonic()
+
+    def on_resource_wait(self) -> None:
+        self._waiting.set()
+        if self._wait_started is None:
+            self._wait_started = time.monotonic()
+        self._waiting_callback()
+
+    def on_resource_acquired(self) -> None:
+        self._waiting.clear()
+        if self._wait_started is not None:
+            self._wait_seconds += time.monotonic() - self._wait_started
+            self._wait_started = None
+        self._acquired_callback()
+
+    def heartbeat(self) -> None:
+        while not self._stop.wait(5):
+            if self._waiting.is_set():
+                continue
+            self._beat(time.monotonic() - self.started_at)
+
+    def __enter__(self) -> _StageMonitor:
+        # Named after its target, like every heartbeat thread before: "Thread-N (heartbeat)".
+        self._thread = threading.Thread(target=self.heartbeat, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1)
+        if self._wait_started is not None:
+            self._wait_seconds += time.monotonic() - self._wait_started
+        elapsed = time.monotonic() - self.started_at
+        self._stage_context.record_stage_metrics(
+            self._stage_name,
+            resource_wait_seconds=float(self._wait_seconds),
+            execution_seconds=max(0.0, elapsed - float(self._wait_seconds)),
+        )
+
+
 def process_job(
     settings: Settings,
     job: Job,
@@ -181,71 +248,32 @@ def process_job(
         def transcribe_stage(stage_context: PipelineContext) -> None:
             if skip_transcribe:
                 create_empty_transcripts(job.job_dir, force=force)
-            else:
-                manifest = stage_context.manifest or {}
-                duration = float(manifest.get("duration_seconds") or 0)
-                estimated_seconds = max(settings.whisper_timeout_min_seconds, duration * settings.whisper_timeout_multiplier)
-                backend_label = _transcription_backend_label(settings.whisper_backend)
-                logger.info("Transcribing with %s", backend_label)
-                stop_heartbeat = threading.Event()
-                resource_waiting = threading.Event()
-                resource_timing = {"wait_started": None, "wait_seconds": 0.0}
-                job.stage_estimate_seconds = round(estimated_seconds, 2)
-                waiting_callback, acquired_callback = job_gpu_status_callbacks(job, "transcription")
+                return
+            manifest = stage_context.manifest or {}
+            duration = float(manifest.get("duration_seconds") or 0)
+            estimated_seconds = max(settings.whisper_timeout_min_seconds, duration * settings.whisper_timeout_multiplier)
+            backend_label = _transcription_backend_label(settings.whisper_backend)
+            logger.info("Transcribing with %s", backend_label)
+            job.stage_estimate_seconds = round(estimated_seconds, 2)
 
-                def on_resource_wait() -> None:
-                    resource_waiting.set()
-                    if resource_timing["wait_started"] is None:
-                        resource_timing["wait_started"] = time.monotonic()
-                    waiting_callback()
+            def beat(elapsed: float) -> None:
+                percent = min(95.0, elapsed / estimated_seconds * 100) if estimated_seconds > 0 else None
+                job.update_stage_progress(
+                    percent,
+                    message=f"{backend_label} transcribing, elapsed {int(elapsed)}s. Percent is estimated.",
+                )
 
-                def on_resource_acquired() -> None:
-                    resource_waiting.clear()
-                    wait_started = resource_timing["wait_started"]
-                    if wait_started is not None:
-                        resource_timing["wait_seconds"] += time.monotonic() - wait_started
-                        resource_timing["wait_started"] = None
-                    acquired_callback()
-
-                def heartbeat() -> None:
-                    while not stop_heartbeat.wait(5):
-                        if resource_waiting.is_set():
-                            continue
-                        elapsed = time.monotonic() - started_at
-                        percent = min(95.0, elapsed / estimated_seconds * 100) if estimated_seconds > 0 else None
-                        job.update_stage_progress(
-                            percent,
-                            message=f"{backend_label} transcribing, elapsed {int(elapsed)}s. Percent is estimated.",
-                        )
-
-                started_at = time.monotonic()
-                heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
-                heartbeat_thread.start()
-                try:
-                    transcribe_settings = replace(settings, whisper_language=whisper_language) if whisper_language else settings
-                    transcribe_audio(
-                        transcribe_settings,
-                        stage_context.audio_path,
-                        job.job_dir,
-                        force=force,
-                        resource_wait_callback=on_resource_wait,
-                        resource_acquired_callback=on_resource_acquired,
-                        control_callback=control_callback,
-                    )
-                finally:
-                    stop_heartbeat.set()
-                    heartbeat_thread.join(timeout=1)
-                    wait_started = resource_timing["wait_started"]
-                    if wait_started is not None:
-                        resource_timing["wait_seconds"] += time.monotonic() - wait_started
-                    elapsed = time.monotonic() - started_at
-                    stage_context.record_stage_metrics(
-                        "transcribe",
-                        resource_wait_seconds=float(resource_timing["wait_seconds"]),
-                        execution_seconds=max(
-                            0.0, elapsed - float(resource_timing["wait_seconds"])
-                        ),
-                    )
+            with _StageMonitor(job, "transcription", stage_context, "transcribe", beat) as monitor:
+                transcribe_settings = replace(settings, whisper_language=whisper_language) if whisper_language else settings
+                transcribe_audio(
+                    transcribe_settings,
+                    stage_context.audio_path,
+                    job.job_dir,
+                    force=force,
+                    resource_wait_callback=monitor.on_resource_wait,
+                    resource_acquired_callback=monitor.on_resource_acquired,
+                    control_callback=control_callback,
+                )
 
         def silence_stage(stage_context: PipelineContext) -> None:
             logger.info("Detecting silence")
@@ -322,27 +350,8 @@ def process_job(
             stage_context: PipelineContext,
             render: Callable[[Callable[[float], None], Callable[[], None], Callable[[], None]], None],
         ) -> None:
-            stop_heartbeat = threading.Event()
-            resource_waiting = threading.Event()
-            started_at = time.monotonic()
             state = {"percent": 0.0}
-            resource_timing = {"wait_started": None, "wait_seconds": 0.0}
             label = stage_name.replace("_", " ")
-            waiting_callback, acquired_callback = job_gpu_status_callbacks(job, label)
-
-            def on_resource_wait() -> None:
-                resource_waiting.set()
-                if resource_timing["wait_started"] is None:
-                    resource_timing["wait_started"] = time.monotonic()
-                waiting_callback()
-
-            def on_resource_acquired() -> None:
-                resource_waiting.clear()
-                wait_started = resource_timing["wait_started"]
-                if wait_started is not None:
-                    resource_timing["wait_seconds"] += time.monotonic() - wait_started
-                    resource_timing["wait_started"] = None
-                acquired_callback()
 
             def callback(percent: float) -> None:
                 state["percent"] = round(max(0.0, min(100.0, percent)), 2)
@@ -352,34 +361,14 @@ def process_job(
                 )
                 progress.emit("stage:progress", stage=stage_name, percent=state["percent"], job_dir=str(job.job_dir))
 
-            def heartbeat() -> None:
-                while not stop_heartbeat.wait(5):
-                    if resource_waiting.is_set():
-                        continue
-                    elapsed = int(time.monotonic() - started_at)
-                    job.update_stage_progress(
-                        state["percent"],
-                        message=f"{label} running, elapsed {elapsed}s. Last parsed progress {state['percent']:.1f}%.",
-                    )
-
-            heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
-            heartbeat_thread.start()
-            try:
-                render(callback, on_resource_wait, on_resource_acquired)
-            finally:
-                stop_heartbeat.set()
-                heartbeat_thread.join(timeout=1)
-                wait_started = resource_timing["wait_started"]
-                if wait_started is not None:
-                    resource_timing["wait_seconds"] += time.monotonic() - wait_started
-                elapsed = time.monotonic() - started_at
-                stage_context.record_stage_metrics(
-                    stage_name,
-                    resource_wait_seconds=float(resource_timing["wait_seconds"]),
-                    execution_seconds=max(
-                        0.0, elapsed - float(resource_timing["wait_seconds"])
-                    ),
+            def beat(elapsed: float) -> None:
+                job.update_stage_progress(
+                    state["percent"],
+                    message=f"{label} running, elapsed {int(elapsed)}s. Last parsed progress {state['percent']:.1f}%.",
                 )
+
+            with _StageMonitor(job, label, stage_context, stage_name, beat) as monitor:
+                render(callback, monitor.on_resource_wait, monitor.on_resource_acquired)
 
         def render_review_stage(stage_context: PipelineContext) -> None:
             run_render_stage(
