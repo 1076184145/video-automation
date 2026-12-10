@@ -4,8 +4,10 @@ Every test here needs the extension and carries the ``native`` marker. CI's fall
 them with ``-m "not native"``; the native run executes them with skips forbidden, so a missing
 extension fails instead of passing green.
 
-Inputs are seeded, synthetic and on a millisecond grid. Known divergences are pinned below with
-strict xfails: fixing one turns its test into a failure, so the pin has to be removed with the fix.
+Inputs are seeded, synthetic and on a millisecond grid. Known divergences are recorded, not
+unified: each is a strict xfail (raises=AssertionError) whose reason states the contract (the
+Python result, which the fallback produces) and the actual Rust result. Fixing one turns its test
+into a failure, so the record has to be removed with the fix.
 """
 
 from __future__ import annotations
@@ -207,16 +209,31 @@ def test_waveform_matches(tmp_path, rate, channels, width):
 # --- known divergences (open follow-ups) ---------------------------------------------------------
 
 
-@pytest.mark.xfail(strict=True, reason="known: Rust round_3 rounds half away from zero, Python round() half to even")
+def known_divergence(reason: str) -> pytest.MarkDecorator:
+    return pytest.mark.xfail(strict=True, raises=AssertionError, reason=reason)
+
+
 @pytest.mark.parametrize(
     ("duration", "invalid", "min_gap"),
     [
-        # A clip ending exactly on a half millisecond.
-        (10.0625, [], 0.35),
-        # SILENCE_MIN_GAP_SECONDS with an odd number of milliseconds puts every padded boundary on a half millisecond.
-        (60.0, [{"start": 10.0, "end": 12.0, "duration": 2.0, "drop": True, "reason": "silence"}], 0.333),
+        pytest.param(
+            10.0625, [], 0.35, id="clip-end-tie",
+            marks=known_divergence(
+                "contract: clip boundaries rounded like Python round(x, 3) (half to even on the binary value); "
+                "actual: Rust round_3 rounds half away from zero, so a clip ending at 10.0625 s ends at 10.063 "
+                "(Python 10.062)"
+            ),
+        ),
+        pytest.param(
+            # SILENCE_MIN_GAP_SECONDS with an odd number of milliseconds puts every padded boundary on a half millisecond.
+            60.0, [{"start": 10.0, "end": 12.0, "duration": 2.0, "drop": True, "reason": "silence"}], 0.333,
+            id="odd-ms-min-gap",
+            marks=known_divergence(
+                "contract: padded boundaries rounded like Python round(x, 3); actual: with min_gap 0.333 the clip "
+                "after a 10-12 s silence starts at 12.167 in Rust (Python 12.166)"
+            ),
+        ),
     ],
-    ids=["clip-end-tie", "odd-ms-min-gap"],
 )
 def test_known_divergence_half_millisecond_rounding(duration, invalid, min_gap):
     expected = cuts._clips_from_invalid_segments(duration, invalid, min_gap, min_clip_seconds=0.0, merge_gap_seconds=0.0)
@@ -224,7 +241,10 @@ def test_known_divergence_half_millisecond_rounding(duration, invalid, min_gap):
     assert actual == expected
 
 
-@pytest.mark.xfail(strict=True, reason="known: the waveform duration uses the same half-away round_3")
+@known_divergence(
+    "contract: waveform duration = Python round(frames / rate, 3); actual: 1000 frames at 16 kHz (0.0625 s) "
+    "give 0.063 in Rust (Python 0.062), the same half-away round_3"
+)
 def test_known_divergence_waveform_duration_on_a_half_millisecond_tie(tmp_path):
     path = tmp_path / "tie.wav"
     assert is_half_millisecond_tie(1000, 16000)
@@ -232,7 +252,11 @@ def test_known_divergence_waveform_duration_on_a_half_millisecond_tie(tmp_path):
     assert waveform(path, native=True)["duration"] == waveform(path, native=False)["duration"]
 
 
-@pytest.mark.xfail(strict=True, reason="known: a whitespace-only overlapping word gives Python empty text, Rust segment text")
+@known_divergence(
+    "contract: a clip whose only overlapping word is whitespace gets empty transcript_text and speech_density 0 "
+    "(Python); actual: Rust falls back to the segment text, so transcript_text 'fallback text', "
+    "speech_density 0.464 and content_score 29.3 (Python 3.8)"
+)
 def test_known_divergence_whitespace_only_word():
     clip = [{"start": 1.0, "end": 3.0, "duration": 2.0, "keep": True, "reason": "test", "scene_count": 0, "scene_times": []}]
     segments = cuts._summarize_segments({"segments": [{
@@ -246,14 +270,24 @@ def test_known_divergence_whitespace_only_word():
     assert native_cuts.attach_transcript_and_score(clip, segments) == python_scored(clip, segments)
 
 
-@pytest.mark.xfail(strict=True, reason="found 2026-12-08: Python clamps a negative range start to 0, Rust drops the range")
 @pytest.mark.parametrize(
     ("silences", "freezes"),
     [
-        ([{"start": -0.448, "end": 5.252}], []),
-        ([{"start": 3.07, "end": 4.889}], [{"start": -0.534, "end": 4.776}]),
+        pytest.param(
+            [{"start": -0.448, "end": 5.252}], [], id="leading-silence",
+            marks=known_divergence(
+                "found 2026-12-08. contract: a range with a negative start is clamped to 0 and kept (Python: "
+                "0-5.252 dropped as silence); actual: Rust drops the range, so no invalid segment at all"
+            ),
+        ),
+        pytest.param(
+            [{"start": 3.07, "end": 4.889}], [{"start": -0.534, "end": 4.776}], id="leading-freeze",
+            marks=known_divergence(
+                "found 2026-12-08. contract: the freeze is clamped to 0-4.776 and intersected with the silence "
+                "(Python: 3.07-4.776 silence+freeze); actual: Rust drops the freeze, leaving 3.07-4.889 silence"
+            ),
+        ),
     ],
-    ids=["leading-silence", "leading-freeze"],
 )
 def test_known_divergence_negative_range_start(silences, freezes):
     duration = 120.0
