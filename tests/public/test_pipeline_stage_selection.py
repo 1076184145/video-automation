@@ -11,6 +11,7 @@ import pytest
 from pipeline_support import PROCESS_OPTIONS, assert_job_log_released, read_json
 
 from video_automation import pipeline_executor
+from video_automation.pipeline_context import PipelineContext
 from video_automation.task_queue import QueueControlRequested
 
 DEFAULT_RUN = [
@@ -102,9 +103,21 @@ def test_full_review_render_leaves_the_web_preview_to_its_own_stage(make_job, ru
 
 def test_final_render_feeds_the_web_preview_and_finishes_done(make_job, run_job, fake_media):
     job = make_job()
+    # Make the final render slow: a web preview that did not wait for it would start meanwhile,
+    # since stages without a dependency between them run in parallel.
+    final_done = threading.Event()
+    preview_saw_final_done: list[bool] = []
+
+    def slow_final_render(*args, **kwargs):
+        time.sleep(0.2)
+        final_done.set()
+
+    fake_media.hooks["render_final_video"] = slow_final_render
+    fake_media.hooks["render_web_preview"] = lambda *args, **kwargs: preview_saw_final_done.append(final_done.is_set())
 
     run_job(job, render_review_enabled=True, render_final_enabled=True)
 
+    assert preview_saw_final_done == [True], "the web preview must wait for the final render"
     assert fake_media.calls[-3:] == ["render_review_video", "render_final_video", "render_web_preview"]
     assert fake_media.kwargs["render_web_preview"]["source_path"] == job.job_dir / "final.mp4"
     assert job.status == "done"
@@ -255,6 +268,55 @@ def test_failed_render_stops_its_heartbeat_and_keeps_its_wait_time(make_job, run
     assert entry["resource_wait_seconds"] >= 0.04
     assert "execution_seconds" in entry
     assert_job_log_released(job)
+
+
+MONITORED_STEPS = {"transcribe": "transcribe_audio", "render_review": "render_review_video"}
+
+
+@pytest.mark.parametrize("outcome", ["returns", "raises", "pauses"])
+@pytest.mark.parametrize("stage", sorted(MONITORED_STEPS))
+def test_stage_cleanup_stops_the_heartbeat_before_recording_metrics(make_job, run_job, fake_media, monkeypatch, stage, outcome):
+    """On every exit of a monitored stage: the heartbeat thread is stopped and joined first, then
+    a GPU wait the stage never got out of is closed and counted, then the metrics are recorded, and
+    the stage's own result or exception comes out unchanged."""
+    recorded: list[tuple[str, list[str], dict]] = []
+    original = PipelineContext.record_stage_metrics
+
+    def record_after_checking_threads(self, stage_name, **metrics):
+        recorded.append((stage_name, heartbeat_threads_alive(), metrics))
+        return original(self, stage_name, **metrics)
+
+    monkeypatch.setattr(PipelineContext, "record_stage_metrics", record_after_checking_threads)
+    errors = {"raises": RuntimeError("synthetic stage failure"), "pauses": QueueControlRequested("paused")}
+
+    def wait_for_the_gpu_then_finish(*args, resource_wait_callback, **kwargs):
+        resource_wait_callback()  # never acquired: the monitor must close this wait itself
+        time.sleep(0.05)
+        if outcome in errors:
+            raise errors[outcome]
+
+    fake_media.hooks[MONITORED_STEPS[stage]] = wait_for_the_gpu_then_finish
+    job = make_job()
+
+    if outcome == "pauses":
+        with pytest.raises(QueueControlRequested) as raised:
+            run_job(job, render_review_enabled=True, control_callback=lambda: None)
+        assert raised.value is errors["pauses"]
+        assert job.status == "paused"
+    else:
+        result = run_job(job, render_review_enabled=True)
+        assert result.status == ("failed" if outcome == "raises" else "needs_review")
+        if outcome == "raises":
+            assert result.error == "synthetic stage failure"
+
+    [(name, alive, metrics)] = [entry for entry in recorded if entry[0] == stage]
+    assert name == stage
+    assert alive == [], "the heartbeat must be stopped and joined before the metrics are recorded"
+    assert metrics["resource_wait_seconds"] >= 0.04
+    assert metrics["execution_seconds"] >= 0.0
+    timing = next(entry for entry in read_json(job.job_dir / "stage_timings.json")["stages"] if entry["stage"] == stage)
+    assert timing["resource_wait_seconds"] == round(metrics["resource_wait_seconds"], 3)
+    assert heartbeat_threads_alive() == []
 
 
 # --- heartbeats ------------------------------------------------------------------------------------
