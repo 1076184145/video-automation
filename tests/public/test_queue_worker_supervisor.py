@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import time
 
+import pytest
+
+from video_automation import queue_worker
 from video_automation.queue_worker import QueueWorkerProcess
 
 
 class FakeWorker:
-    """A launched worker the test can crash. pid 0 makes terminate_process_tree a no-op, so no
-    real process is ever signalled."""
+    """A launched worker the test can crash."""
 
+    # Second layer only: process control is replaced by the isolate_process_control fixture.
+    # Should that ever be bypassed, terminate_process_tree ignores pid 0.
     pid = 0
 
     def __init__(self) -> None:
@@ -35,11 +39,32 @@ class FakeWorker:
         self.returncode = 0
 
 
+@pytest.fixture(autouse=True)
+def isolate_process_control(monkeypatch):
+    """The supervisor kills the process tree of a crashed worker and puts new workers in a
+    kill-on-close job. Here both only ever see FakeWorkers and never reach the OS."""
+    stopped: list[FakeWorker] = []
+
+    def stop_fake_only(process, **_kwargs):
+        assert isinstance(process, FakeWorker), f"terminate_process_tree reached a real process: {process!r}"
+        stopped.append(process)
+        if process.poll() is None:
+            process.kill()
+
+    def attach_fake_only(process):
+        assert isinstance(process, FakeWorker), f"attach_process_tree reached a real process: {process!r}"
+        return False
+
+    monkeypatch.setattr(queue_worker, "terminate_process_tree", stop_fake_only)
+    monkeypatch.setattr(queue_worker, "attach_process_tree", attach_fake_only)
+    return stopped
+
+
 def missing_worker_executable() -> None:
     raise FileNotFoundError("synthetic: the queue worker executable is missing")
 
 
-def test_a_failed_restart_and_the_circuit_opening_are_logged(settings):
+def test_a_failed_restart_and_the_circuit_opening_are_logged(settings, isolate_process_control):
     first = FakeWorker()
     launches: list[tuple] = []
 
@@ -62,6 +87,7 @@ def test_a_failed_restart_and_the_circuit_opening_are_logged(settings):
     assert supervisor.circuit_open
     assert len(launches) == 2, "one start and one failed restart"
     assert supervisor.restart_count == 1
+    assert isolate_process_control == [first], "only the crashed fake was stopped"
     log = (settings.logs_dir / "queue_worker.log").read_text(encoding="utf-8")
     assert "Queue worker exited unexpectedly with code 1" in log
     assert "Queue worker restart failed." in log
