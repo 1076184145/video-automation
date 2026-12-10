@@ -86,8 +86,10 @@ def test_a_failed_managed_command_logs_its_traceback(settings, make_job, monkeyp
     assert "explode_while_generating_covers" in caplog.text
 
 
-def test_the_traceback_reaches_stderr_without_any_logging_setup(tmp_path):
-    # The queue worker process (queue_worker.run_queue_worker) never configures logging.
+def test_the_traceback_lands_in_the_worker_log_file(tmp_path):
+    # The queue worker process (queue_worker.run_queue_worker) never configures logging, and the
+    # supervisor (QueueWorkerProcess._spawn_locked) starts it with stdout on logs/queue_worker.log
+    # opened "ab" and stderr=STDOUT. The child here is started the same way.
     script = textwrap.dedent(
         """
         import sys
@@ -103,14 +105,20 @@ def test_the_traceback_reaches_stderr_without_any_logging_setup(tmp_path):
         QueueService(repository, explode_in_the_worker_process).run_once()
         """
     )
-    completed = subprocess.run(
-        [sys.executable, "-I", "-c", script, str(ROOT), str(tmp_path / "queue.sqlite3")],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=True,
-    )
+    log_path = tmp_path / "logs" / "queue_worker.log"
+    log_path.parent.mkdir()
+    with log_path.open("ab") as log_handle:
+        subprocess.run(
+            [sys.executable, "-I", "-c", script, str(ROOT), str(tmp_path / "queue.sqlite3")],
+            stdin=subprocess.DEVNULL,
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            timeout=60,
+            check=True,
+        )
 
-    assert "Traceback (most recent call last)" in completed.stderr
-    assert "explode_in_the_worker_process" in completed.stderr
-    assert "ValueError: synthetic worker failure" in completed.stderr
+    log = log_path.read_text(encoding="utf-8")
+    assert "(job-a) failed" in log
+    assert "Traceback (most recent call last)" in log
+    assert "explode_in_the_worker_process" in log
+    assert "ValueError: synthetic worker failure" in log
