@@ -8,7 +8,10 @@ circuit_open with no cause.
 
 from __future__ import annotations
 
+import errno
+import threading
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -94,3 +97,77 @@ def test_a_failed_restart_and_the_circuit_opening_are_logged(settings, isolate_p
     assert "missing_worker_executable" in log, "the restart failure's traceback must be kept"
     assert "FileNotFoundError: synthetic: the queue worker executable is missing" in log
     assert "restart circuit opened" in log, "the circuit message must not be lost after a failed spawn"
+
+
+# --- a log that cannot be written must not stop the supervisor ------------------------------------
+
+
+@pytest.fixture
+def thread_errors(monkeypatch):
+    """Exceptions that escape any thread, such as the supervisor's monitor."""
+    errors: list[BaseException] = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: errors.append(args.exc_value))
+    return errors
+
+
+def wait_for(condition, seconds: float = 15) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.05)
+
+
+def test_an_unwritable_log_folder_does_not_stop_the_supervisor(settings, tmp_path, thread_errors):
+    first = FakeWorker()
+    launches: list[tuple] = []
+
+    def launch(*args, **kwargs):
+        launches.append(args)
+        return first
+
+    supervisor = QueueWorkerProcess(settings, max_rapid_restarts=1, process_factory=launch)
+    blocked = tmp_path / "blocked"
+    blocked.write_text("a file where the log folder should be", encoding="utf-8")
+    try:
+        supervisor.start()
+        # From here on the log folder cannot be created or opened (mkdir and open raise OSError),
+        # so the restart fails and both the restart-failure and circuit messages fail to write.
+        supervisor.settings = replace(settings, logs_dir=blocked)
+        first.returncode = 1
+        wait_for(lambda: supervisor.circuit_open)
+    finally:
+        supervisor.stop()
+
+    assert supervisor.circuit_open, "the monitor must keep running after a failed log write"
+    assert launches == [launches[0]], "the restart failed before a process was started"
+    assert thread_errors == []
+
+
+class FullDisk:
+    """A log handle on a full disk."""
+
+    def write(self, data: bytes) -> int:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def flush(self) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def close(self) -> None:
+        return None
+
+
+def test_a_full_disk_does_not_stop_the_supervisor(settings, thread_errors):
+    first, second = FakeWorker(), FakeWorker()
+    workers = iter([first, second])
+    supervisor = QueueWorkerProcess(settings, process_factory=lambda *args, **kwargs: next(workers))
+    try:
+        supervisor.start()
+        supervisor._log_handle.close()
+        supervisor._log_handle = FullDisk()  # the "exited unexpectedly" message cannot be written
+        first.returncode = 1
+        wait_for(lambda: supervisor.restart_count == 1 and supervisor.is_running)
+        restarted = supervisor.restart_count == 1 and supervisor.is_running
+    finally:
+        supervisor.stop()
+
+    assert restarted, "the monitor must restart the worker after a failed log write"
+    assert thread_errors == []
