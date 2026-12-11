@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -11,6 +12,8 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .io_utils import _decode
+
+logger = logging.getLogger(__name__)
 
 
 QUEUE_STATUSES = {"pending", "running", "paused", "completed", "failed", "canceled"}
@@ -496,6 +499,9 @@ class QueueService:
         except QueueControlRequested as exc:
             self.repository.acknowledge_control(item["id"], exc.action)
         except Exception as exc:
+            # The queue stores only the message. Managed commands (covers, highlights, exports, ...)
+            # write no job.log, so this is the only place their traceback is kept.
+            logger.exception("Queue item %s (%s) failed", item["id"], item.get("job_name") or "")
             self.repository.fail(item["id"], str(exc))
         finally:
             heartbeat_stop.set()

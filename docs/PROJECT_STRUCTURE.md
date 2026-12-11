@@ -13,6 +13,7 @@ video-automation/
 ├── docs/                   Project documentation
 ├── examples/               Example input files for CLI/API workflows
 ├── native/                 Optional Rust (PyO3) extension, built by requirements-native.txt
+├── tests/public/           Self-contained behavior tests (fakes, no keys or media), run by CI
 ├── input/                  Runtime input folders
 ├── processing/             Runtime job outputs
 ├── logs/                   Runtime logs
@@ -34,7 +35,7 @@ video-automation/
 
 Do not move `input/`, `processing/`, `logs/`, `models/`, `venv/`, or `.env` as part of source cleanup. They are local runtime state.
 
-`native/video_automation_native` is an optional PyO3 extension for cut planning and the WAV waveform fallback (called from `native_cuts.py` and `native_waveform.py`). `python -m pip install -r requirements-native.txt` builds it from source with maturin. This needs a Rust toolchain; on Windows, rustup's default MSVC toolchain also needs the Visual Studio C++ build tools. The Tests workflow builds it on both runners. Without it, `cuts.py` and `media.py` use their pure-Python code. When it is installed, `NATIVE_CUTS_ENABLED=false` and `NATIVE_WAVEFORM_ENABLED=false` turn it off.
+`native/video_automation_native` is an optional PyO3 extension for cut planning and the WAV waveform fallback (called from `native_cuts.py` and `native_waveform.py`). `python -m pip install -r requirements-native.txt` builds it from source with maturin. This needs a Rust toolchain; on Windows, rustup's default MSVC toolchain also needs the Visual Studio C++ build tools. The Tests workflow builds it on both runners and checks that its results equal the pure-Python code (`tests/public/test_native_parity.py`; known divergences are pinned there as strict xfails). Without it, `cuts.py` and `media.py` use their pure-Python code. When it is installed, `NATIVE_CUTS_ENABLED=false` and `NATIVE_WAVEFORM_ENABLED=false` turn it off.
 
 ## Python Package
 
@@ -132,7 +133,7 @@ web/
 
 ## CI Workflows
 
-- `.github/workflows/test.yml` (workflow "Tests"): Ubuntu and Windows checks with Python 3.11 and Node 24; builds the native extension, runs Ruff F/B, byte-compiles the Python sources, runs `tools/ci_smoke.py` (module imports, CLI help, local API), and syntax-checks `web/js`. The test suite is not part of the repository.
+- `.github/workflows/test.yml` (workflow "Tests"): Ubuntu and Windows checks with Python 3.11 and Node 24; builds the native extension, runs a pinned Ruff over every tracked Python file with the rules in `pyproject.toml`, byte-compiles the Python sources, runs `tools/ci_smoke.py` (module imports, CLI help, local API), runs the public behavior tests in `tests/public` twice with `VA_TESTS_FORBID_SKIPS=1` (a skipped test fails the run): with the native extension, all of them including the native/Python parity tests (marker `native`), then after uninstalling it with `-m "not native"`, so the pure-Python fallback is tested too; it then syntax-checks `web/js`. Only `tests/public` is part of the repository; the rest of `tests/` stays local.
 - `.github/workflows/auto-version.yml`: runs after successful main-branch Tests, verifies the tested commit is still current, then updates the version and dispatches the release build.
 - `.github/workflows/release.yml`: builds and publishes the Windows desktop release.
 

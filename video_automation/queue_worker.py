@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections import deque
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -172,6 +173,9 @@ class QueueWorkerProcess:
                 except Exception:
                     self._process = None
                     self._close_log()
+                    self._write_supervisor_log(
+                        "Queue worker restart failed.\n" + traceback.format_exc().rstrip()
+                    )
 
     def _command(self) -> list[str]:
         if getattr(sys, "frozen", False):
@@ -216,13 +220,19 @@ class QueueWorkerProcess:
                 pass
 
     def _write_supervisor_log(self, message: str) -> None:
+        timestamp = datetime.now().isoformat(timespec="seconds")
+        line = f"{timestamp} [SUPERVISOR] {message}\n".encode("utf-8")
         handle = self._log_handle
-        if handle is None:
-            return
         try:
-            timestamp = datetime.now().isoformat(timespec="seconds")
-            handle.write(f"{timestamp} [SUPERVISOR] {message}\n".encode("utf-8"))
-            handle.flush()
+            if handle is not None:
+                handle.write(line)
+                handle.flush()
+                return
+            # A failed spawn closes the worker's log, but the restart failure and the circuit
+            # opening that may follow still belong in it.
+            self.settings.logs_dir.mkdir(parents=True, exist_ok=True)
+            with (self.settings.logs_dir / "queue_worker.log").open("ab") as log:
+                log.write(line)
         except OSError:
             pass
 

@@ -13,7 +13,8 @@ on:
 permissions:
   contents: read
 
-# The test suite is kept outside the repository, so every check here uses tracked files only.
+# The full test suite is kept outside the repository; tests/public is the tracked, self-contained
+# behavior suite (no keys, credentials or media). Every check here uses tracked files only.
 # auto-version.yml runs after this workflow succeeds on main; keep the workflow name "Tests".
 jobs:
   test:
@@ -32,7 +33,7 @@ jobs:
         with:
           node-version: "24.22.1"
       - name: Install check dependencies
-        run: python -m pip install -r requirements-core.txt Pillow ruff
+        run: python -m pip install -r requirements-core.txt Pillow ruff==0.17.6 pytest==9.0.2
       - name: Build and install native extension
         shell: bash
         run: |
@@ -40,11 +41,27 @@ jobs:
           python -m pip install -r requirements-native.txt
           python -c "import video_automation_native"
       - name: Lint Python
-        run: ruff check video_automation --select F,B
+        # Rules come from [tool.ruff.lint] in pyproject.toml. Ruff skips gitignored files, so "."
+        # means every tracked Python file: the package, entrypoints, tools and tests/public.
+        run: ruff check .
       - name: Compile Python
         run: python -m compileall -q video_automation run_worker.py desktop_app.py tools
       - name: Smoke-test modules, CLI and local API
         run: python tools/ci_smoke.py
+      - name: Run public behavior tests (native extension)
+        env:
+          # A skipped test fails the run, so a missing dependency cannot pass green.
+          VA_TESTS_FORBID_SKIPS: "1"
+          VA_EXPECT_NATIVE: "1"
+        run: python -m pytest tests/public -q -rsx -p no:cacheprovider
+      - name: Run public behavior tests (pure-Python fallback)
+        shell: bash
+        env:
+          VA_TESTS_FORBID_SKIPS: "1"
+          VA_EXPECT_NATIVE: "0"
+        run: |
+          python -m pip uninstall -y video-automation-native
+          python -m pytest tests/public -q -rsx -p no:cacheprovider -m "not native"
       - name: Check frontend module syntax
         shell: bash
         run: |

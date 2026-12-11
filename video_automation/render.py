@@ -1244,7 +1244,13 @@ def _ps_quote(value: str) -> str:
 
 
 def _ffmpeg_filter_path(path: Path) -> str:
-    return str(path.resolve()).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+    """Escape a path for a single-quoted filter option, as in ``subtitles='...'``.
+
+    FFmpeg unescapes it twice: the graph parser keeps quoted text literally, then the option parser
+    reads backslash escapes and splits on ':'. A quote cannot sit inside a quoted section, so each
+    one closes the section, adds an escaped quote and reopens it.
+    """
+    return str(path.resolve()).replace("\\", "/").replace(":", r"\:").replace("'", r"\'\''")
 
 
 SAFE_CROP_FILTER_RE = re.compile(
