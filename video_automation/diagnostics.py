@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import getpass
 import ipaddress
+import json
 import os
 import platform
 import re
@@ -33,6 +34,7 @@ ISSUE_FIELD = "diagnostics"
 MAX_BYTES = 20 * 1024
 MAX_LINES = 150
 LOG_NAMES = ("worker.log", "queue_worker.log", "transcription_worker.log")
+LABEL_BYTES = 64  # room in each log's share for its label line, such as "--- queue_worker.log ---"
 REDACTED = "[REDACTED]"
 PRIVATE_KEY = "[REDACTED PRIVATE KEY]"
 T = TypeVar("T")
@@ -306,9 +308,17 @@ class Redactor:
         return line.replace(chr(96), "'")
 
     # --- name layer ---
+    def known_name(self, match: re.Match[str]) -> str:
+        value = match[0]
+        kind = self.known_kinds[value.lower()]
+        suffix = re.search(EXT + "$", value, re.I) if kind == "media" else None
+        if suffix:  # keep the extension, and share one alias with the name's stem
+            return self.alias(kind, value[:suffix.start()]) + suffix[0]
+        return self.alias(kind, value)
+
     def names(self, line: str) -> str:
         if self.known is not None:
-            line = self.known.sub(lambda m: self.alias(self.known_kinds[m[0].lower()], m[0]), line)
+            line = self.known.sub(self.known_name, line)
         line = JOB_SHAPE.sub(lambda m: self.alias("job", m[0]), line)
         line = self.paths(line)
         return _replace_values(NAMED, line, "<hidden>", names=True)
@@ -382,15 +392,25 @@ def redact(text: str, hide_names: bool = True, known_names: Iterable[tuple[str, 
 
 
 def known_names(settings: Settings) -> list[tuple[str, str]]:
-    """Job folder names and media file names of every job, hidden wherever they appear in a log."""
+    """Job folder names and media file names of every job, hidden wherever they appear in a log.
+
+    Each job.json is read on its own, so one damaged job does not expose the names of all the others."""
     names: list[tuple[str, str]] = []
-    for job in list_jobs(settings):
-        folder = job.job_dir.name
+    for state in sorted(Path(settings.jobs_dir).glob("*/job.json")):
+        folder = state.parent.name
+        if folder.startswith("."):
+            continue
         names.append((folder, "job"))
         shaped = re.fullmatch(r"\d{8}-\d{6}-(.+)-[0-9a-f]{32}", folder)
         if shaped:
             names.append((shaped[1], "media"))
-        names.extend([(job.source_path.name, "media"), (job.source_path.stem, "media")])
+        try:
+            source = json.loads(state.read_text(encoding="utf-8")).get("source_path")
+        except (OSError, ValueError, AttributeError):  # the folder name above is still hidden
+            continue
+        if isinstance(source, str) and source.strip():
+            path = Path(source)
+            names.extend([(path.name, "media"), (path.stem, "media")])
     return names
 
 
@@ -451,7 +471,15 @@ def _read_tail(path: Path, budget: int) -> tuple[list[str], bool]:
     return data.decode("utf-8", errors="replace").splitlines(), bool(start)
 
 
+def _log_label(path: Path, job_id: str) -> str:
+    """A fixed label per log, never a job name: the app log's file name, or which job's log it is."""
+    if path.name in LOG_NAMES:
+        return path.name
+    return "job.log (selected job)" if job_id else "job.log (most recently failed job)"
+
+
 def recent_logs(settings: Settings, job_id: str, hide_names: bool, notes: list[str] | None = None) -> tuple[str, bool]:
+    """Each log's tail under its own label, within MAX_BYTES and MAX_LINES in all, labels included."""
     sources = log_sources(settings, job_id, notes)
     names: list[tuple[str, str]] = []
     if hide_names:
@@ -464,22 +492,22 @@ def recent_logs(settings: Settings, job_id: str, hide_names: bool, notes: list[s
     chunks: list[str] = []
     truncated = False
     for path in sources:
+        budget = MAX_BYTES // len(sources) - LABEL_BYTES
         try:
-            lines, cut = _read_tail(path, MAX_BYTES // len(sources))
+            lines, cut = _read_tail(path, budget)
         except OSError:
             continue
-        limit = MAX_LINES // len(sources)
+        limit = MAX_LINES // len(sources) - 1
         truncated |= cut or len(lines) > limit
         # Redact each log on its own, after the cuts, so a key block cut open at the top is still found.
         chunk = redactor.text("\n".join(lines[-limit:]))
+        encoded = chunk.encode()
+        if len(encoded) > budget:  # a placeholder can be longer than the text it replaced
+            chunk = encoded[-budget:].partition(b"\n")[2].decode(errors="replace")
+            truncated = True
         if chunk:
-            chunks.append(chunk)
-    clean = "\n".join(chunks)
-    encoded = clean.encode()
-    if len(encoded) > MAX_BYTES:
-        clean = encoded[-MAX_BYTES:].partition(b"\n")[2].decode(errors="replace")
-        truncated = True
-    return clean, truncated
+            chunks.append(f"--- {_log_label(path, job_id)} ---\n{chunk}")
+    return "\n".join(chunks), truncated
 
 
 def native_status(settings: Settings) -> tuple[str, str]:

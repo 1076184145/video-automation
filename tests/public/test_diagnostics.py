@@ -245,17 +245,19 @@ def test_log_tail_starting_inside_a_key(settings, logs):
                     + "-----END PRIVATE KEY-----\n2026-12-13 10:00:00,123 [ERROR] render failed 3/10\n")
     text, truncated = diagnostics.recent_logs(settings, "", True)
     assert truncated and "A1b2" not in text and "BEGIN" not in text
-    assert text.splitlines() == [KEY, "2026-12-13 10:00:00,123 [ERROR] render failed 3/10"]
+    assert text.splitlines() == ["--- worker.log ---", KEY, "2026-12-13 10:00:00,123 [ERROR] render failed 3/10"]
 
 
 def test_byte_cut_drops_the_partial_first_record(settings, logs):
     secret = "password=" + "S3cr3t-Tail_" * 20
     filler = ("x" * 203 + "\n") * 100
     size = len(secret) + 1 + len(filler)
-    assert len(secret) + 1 > size - diagnostics.MAX_BYTES > 0, "the cut must land inside the secret line"
+    budget = diagnostics.MAX_BYTES - diagnostics.LABEL_BYTES
+    assert len(secret) + 1 > size - budget > 0, "the cut must land inside the secret line"
     logs.write_text(secret + "\n" + filler)
     text, truncated = diagnostics.recent_logs(settings, "", True)
-    assert truncated and "S3cr3t" not in text and len(text.splitlines()) == 100
+    assert truncated and "S3cr3t" not in text and text.splitlines()[0] == "--- worker.log ---"
+    assert len(text.splitlines()) == 101
 
 
 # --- Name layer -----------------------------------------------------------------------------------
@@ -268,6 +270,7 @@ def test_job_and_media_names_are_hidden(settings, logs, make_job):
         f"2026-12-13 10:00:00,123 [ERROR] Queue item 12 ({JOB}) failed",
         "Skipping job 20251101-080000-Secret_Project-abcdefabcdefabcdefabcdefabcdefab",
         "Loaded My Wedding 2024.mp4 from the library",
+        "Thumbnail for My Wedding 2024 is ready",
         "Imported holiday_video.MTS and family.3gp",
         "Opening 'beach day.mov' now",
         "Project A/private.mp4 other.mov",
@@ -282,6 +285,9 @@ def test_job_and_media_names_are_hidden(settings, logs, make_job):
     assert not [name for name in leaks if name in hidden], hidden
     for kept in ("Queue item 12 (<job_", ") failed", "3/10", "-> 404", ".MTS", ".3gp", "now", "n=1"):
         assert kept in hidden
+    # A known media name keeps its extension, and shares one alias with its stem.
+    loaded = re.search(r"Loaded (<media_\d+>)\.mp4 from the library", hidden)
+    assert loaded and f"Thumbnail for {loaded[1]} is ready" in hidden, hidden
     shown, _ = diagnostics.recent_logs(settings, "", False)
     assert JOB in shown and "My Wedding 2024.mp4" in shown
 
@@ -345,8 +351,24 @@ def test_jobs(settings, logs, make_job):
     for status, name in (("failed", "job-a"), ("completed", "job-b")):
         job = make_job(status, name)
         (job.job_dir / "job.log").write_text(f"{status} run")
-    assert diagnostics.recent_logs(settings, "", True) == ("worker\nfailed run", False)
-    assert diagnostics.recent_logs(settings, "job-b", True) == ("worker\ncompleted run", False)
+    failed = "--- worker.log ---\nworker\n--- job.log (most recently failed job) ---\nfailed run"
+    assert diagnostics.recent_logs(settings, "", True) == (failed, False)
+    selected = "--- worker.log ---\nworker\n--- job.log (selected job) ---\ncompleted run"
+    assert diagnostics.recent_logs(settings, "job-b", True) == (selected, False)
+    # The labels name the log, never the job: names show only when the user turns name hiding off.
+    shown, _ = diagnostics.recent_logs(settings, "job-b", False)
+    assert "job-b" not in shown and shown.splitlines()[2] == "--- job.log (selected job) ---"
+
+
+def test_each_log_keeps_its_label_within_the_limits(settings, logs, make_job):
+    logs.write_bytes((b"w" * 300 + b"\n") * 400)
+    job = make_job("failed", "job-a")
+    (job.job_dir / "job.log").write_bytes((b"j" * 300 + b"\n") * 400)
+    text, truncated = diagnostics.recent_logs(settings, "", True)
+    lines = text.splitlines()
+    assert truncated and lines[0] == "--- worker.log ---"
+    assert "--- job.log (most recently failed job) ---" in lines and lines[-1] == "j" * 300
+    assert len(text.encode()) <= diagnostics.MAX_BYTES and len(lines) <= diagnostics.MAX_LINES
 
 
 def test_log_sources_and_control_characters(settings, logs):
@@ -355,7 +377,8 @@ def test_log_sources_and_control_characters(settings, logs):
     other.write_text("not an app log")
     os.utime(other, (logs.stat().st_atime + 60, logs.stat().st_mtime + 60))
     assert diagnostics.log_sources(settings, "") == [logs]
-    assert diagnostics.recent_logs(settings, "", True) == ("ERROR failed\n 10%|#   |\n 20%|##  |", False)
+    assert diagnostics.recent_logs(settings, "", True) == (
+        "--- worker.log ---\nERROR failed\n 10%|#   |\n 20%|##  |", False)
 
 
 # --- Resilience -----------------------------------------------------------------------------------
@@ -367,13 +390,35 @@ def test_report_survives_broken_sections(settings, logs, monkeypatch):
     def broken(*_args, **_kwargs):
         raise RuntimeError(message)
 
-    for name in ("health_payload", "build_info", "list_jobs", "native_status"):
+    for name in ("health_payload", "build_info", "list_jobs", "known_names", "native_status"):
         monkeypatch.setattr(diagnostics, name, broken)
     text = diagnostics.report(settings)["markdown"]
     assert "render failed" in text and "FFmpeg: not probed" in text and "native_cuts: unknown" in text
     for label in ("Build info", "Health checks", "Native module status", "Job log", "Job list"):
         assert f"- {label} unavailable (RuntimeError)" in text
     assert "private" not in text and "FAKE" not in text and "Alice" not in text
+
+
+def test_one_damaged_job_keeps_the_other_names_hidden(settings, logs, make_job):
+    job = make_job("failed", JOB)
+    job.source_path = Path("D:/Clips/My Wedding 2024.mp4")
+    job.save()
+    broken = settings.jobs_dir / "Broken Holiday Job"
+    broken.mkdir()
+    # Readable JSON that the job list cannot load: it raises for every job, not just this one.
+    (broken / "job.json").write_text('{"source_path": "D:/Clips/Broken Holiday.mp4", "state_version": "corrupt"}')
+    logs.write_text("\n".join([
+        "Loaded My Wedding 2024.mp4 from the library",
+        "Loaded Broken Holiday.mp4 from the library",
+        "Job Broken Holiday Job failed",
+    ]), encoding="utf8")
+    text = diagnostics.report(settings)["markdown"]
+    assert "- Job log unavailable (ValueError)" in text and "Job list unavailable" not in text
+    assert not [name for name in ("Wedding", "Broken", "Holiday") if name in text], text
+    assert text.count(".mp4 from the library") == 2
+    (broken / "job.json").write_text("{not json")
+    text = diagnostics.report(settings)["markdown"]
+    assert "Wedding" not in text and "Broken Holiday Job" not in text
 
 
 def test_report_survives_broken_logs(settings, logs, monkeypatch):
