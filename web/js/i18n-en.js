@@ -1472,4 +1472,32 @@ Object.assign(en, {
   "new.rough_output": "Rough-cut MP4 (horizontal)"
 });
 
+Object.assign(en, {
+  "report.title": "Report an Issue",
+  "report.subtitle": "Attach version, settings summary, and recent logs",
+  "report.privacy": "Credentials, private keys, email and IP addresses, user and computer names, and home folders are always removed. Hiding names also removes job, file and folder names. Review the preview before sharing, or save it as a text file and edit it first.",
+  "report.hide": "Hide file and folder names",
+  "report.logs": "Include recent logs",
+  "report.refresh": "Refresh",
+  "report.preview": "Diagnostic report preview",
+  "report.github": "Report on GitHub",
+  "report.copy": "Copy Report",
+  "report.save": "Save as Text File",
+  "report.folder": "Show Log Folder",
+  "report.email": "Copy email address",
+  "report.truncated": "Only the most recent log entries are shown.",
+  "report.unavailable": "Diagnostics unavailable. Check server support and try refreshing.",
+  "report.copied": "Copied to clipboard",
+  "report.prefill": "Fill in the GitHub form for me",
+  "report.prefill_note": "Off by default. When on, the report travels to GitHub inside the page address and may stay in your browser history, even if you never submit the form.",
+  "report.paste": "Report copied. Paste it into the Diagnostic Report field on GitHub.",
+  "report.prefilled": "The GitHub form opens with the report filled in. Review it before you submit.",
+  "report.prefill_too_long": "The report is too long to fill in automatically. It was copied: paste it into the Diagnostic Report field.",
+  "report.copy_failed": "Couldn't copy. Select the text and copy it manually.",
+  "report.copy_failed_open": "Couldn't copy the report. Copy it from the preview and paste it into the GitHub form.",
+  "report.github_failed": "Couldn't open the GitHub form.",
+  "report.save_failed": "Couldn't save the file.",
+  "report.folder_failed": "Couldn't open the log folder."
+});
+
 export default en;

@@ -1,0 +1,29 @@
+name: Bug Report
+description: Report a bug with environment and diagnostic details
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to ...
+        2. Click ...
+        3. See error
+    validations:
+      required: false
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostic Report
+      description: Settings -> Report an Issue copies the redacted report. Paste it here, or drag in the saved .txt file. Check it for anything private before you submit.
+      placeholder: Paste diagnostic report here...
+    validations:
+      required: false

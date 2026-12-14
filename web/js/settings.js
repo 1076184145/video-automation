@@ -1,4 +1,5 @@
 import { API, isAbortError } from "./api.js";
+import { bindDiagnostics, diagnosticsCard } from "./diagnostics.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { t } from "./i18n.js";
 import {
@@ -282,7 +283,9 @@ function renderSettingsPage(payload, message = "", preferences = {}, context = {
       </div>
     </form>
     ${tab === "system" ? `${renderLocalPreferences(preferences)}${renderSettingsSnapshot(settings, checks)}` : ""}
+    ${diagnosticsCard()}
   `;
+  bindDiagnostics(app.querySelector("#diagnostics"));
   bindSettingsEditor(context);
   bindCredentialMigration(context);
   bindLocalPreferences(context);

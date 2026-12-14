@@ -7,6 +7,7 @@ This document describes the current file layout. It is a maintenance map only; t
 ```text
 video-automation/
 ├── .github/workflows/      Cross-platform tests, gated versioning, release builds
+├── .github/ISSUE_TEMPLATE/ Bug report form; its `diagnostics` field takes the copied report
 ├── pyproject.toml          Python requirement and Ruff configuration
 ├── video_automation/       Python workflow package
 ├── web/                    Local Web dashboard served by --serve
@@ -50,7 +51,7 @@ Do not move `input/`, `processing/`, `logs/`, `models/`, `venv/`, or `.env` as p
 | Unattended highlights | `llm_evaluator.py`, `highlight_graph.py`, `highlight_checker.py`, `highlight_edits.py`, `unattended_highlights.py` | Opt-in sentence-ID multi-angle selection, bounded/durable analysis and full-text review, final NMS, directional RMS/EDL planning, shared subtitle mapping, independent rendering; offline comparison via `tools/compare_highlight_runs.py` |
 | Optional integrations | `plans.py`, `hooks.py`, `cleanup.py`, `llm_tools.py`, `local_ai.py`, `publish.py` | BGM/platform/webhook/UVR plan contracts, external or local LLM metadata/highlights, local Hugging Face covers, publish package, old job cleanup |
 | HTTP routing | `api.py`, `api_context.py`, `routing.py`, `api_routes_base.py`, `api_routes_system.py`, `api_routes_jobs.py`, `api_routes_enhancements.py` | Thin server composition root, thread-safe runtime context, declarative route registry, and domain route handlers |
-| API support and diagnostics | `api_http_utils.py`, `api_job_utils.py`, `api_system.py`, `api_security.py`, `url_security.py`, `api_settings.py`, `health.py` | HTTP helpers, job response/edit services, tool-install state, bind and Host safety, provider URL validation, secure settings updates, and health reporting |
+| API support and diagnostics | `api_http_utils.py`, `api_job_utils.py`, `api_system.py`, `api_security.py`, `url_security.py`, `api_settings.py`, `health.py`, `diagnostics.py`, `build_info.py` | HTTP helpers, job response/edit services, tool-install state, bind and Host safety, provider URL validation, secure settings updates, health reporting, the redacted issue report (Settings → Report an Issue), and build identity (version, commit, channel `source`/`standard`/`full`, written by both PyInstaller specs) |
 | Pipeline execution | `pipeline_context.py`, `pipeline_spec.py`, `pipeline_scheduler.py`, `pipeline_executor.py`, `stage_runs.py` | Typed run context, stage contracts and dependencies, generic dependency scheduler, job-specific stage construction, and durable run state |
 | Entrypoints | `worker.py` | CLI argument handling, batch execution, resume, and file watching |
 
@@ -78,6 +79,7 @@ web/
     ├── dashboard.js
     ├── detail-layout.js
     ├── detail-tabs.js
+    ├── diagnostics.js
     ├── director.js
     ├── download-section.js
     ├── enhancement-panel.js
@@ -127,7 +129,7 @@ web/
 | Workflow pages | `dashboard.js`, `job-card.js`, `new-job.js`, `new-job-view.js`, `automation.js`, `projects.js`, `publish-center.js`, `library.js`, `director.js` | Home (list / board) and Library › Videos, job creation (3-step or Full Auto), the queue panel, projects, publish packages, Library › Capture and AI, and the Recording Director placeholder |
 | 3-step video flow | `flow.js`, `stage-path.js` | Flow links between a rough-cut job and its vertical-finish job (`flow_id`, `flow_stage`, `parent_job`), step payloads, video phases, and the ①②③ stage cards on the job page; jobs without flow fields keep the single-step page |
 | Review and editing | `job-detail.js`, `job-detail-data.js`, `job-detail-view.js`, `detail-layout.js`, `detail-tabs.js`, `job-actions.js`, `job-status.js`, `transcript-editor.js`, `kept-transcript.js`, `review-drafts.js`, `revision-history.js`, `enhancement-panel.js`, `download-section.js`, `cover-panel.js`, `preview-player.js` | Job detail data and markup, actions, transcript review, revisions, enhancements, downloads, covers, and playback |
-| Settings and diagnostics | `settings.js`, `settings-schema.js`, `health.js` | Settings forms and schema, credentials, and dependency health |
+| Settings and diagnostics | `settings.js`, `settings-schema.js`, `health.js`, `diagnostics.js` | Settings forms and schema, credentials, dependency health, and the Report an Issue card (preview, copy, save, GitHub form) |
 | Timeline and clips | `timeline.js`, `clip-editor.js`, `clip-time.js`, `damaged-range.js` | Canvas timeline, waveform, clip controls, time conversion, and invalid ranges |
 | Styling | `css/fonts.css`, `css/style.css` | Local font declarations, design tokens, layout, responsive behavior, and dark theme |
 

@@ -1475,4 +1475,32 @@ Object.assign(zh, {
   "new.rough_output": "粗剪 MP4（横屏）"
 });
 
+Object.assign(zh, {
+  "report.title": "反馈问题",
+  "report.subtitle": "附上版本、设置摘要和近期日志",
+  "report.privacy": "密钥、私钥、邮箱和 IP 地址、用户名、计算机名及用户主目录始终会被移除。勾选隐藏名称后，任务名、文件名和文件夹名也会被移除。分享前请检查预览，也可以先保存为文本文件再编辑。",
+  "report.hide": "隐藏文件和文件夹名",
+  "report.logs": "包含近期日志",
+  "report.refresh": "刷新",
+  "report.preview": "诊断报告预览",
+  "report.github": "前往 GitHub 反馈",
+  "report.copy": "复制报告",
+  "report.save": "保存为文本文件",
+  "report.folder": "打开日志文件夹",
+  "report.email": "复制邮箱地址",
+  "report.truncated": "日志已截断，仅显示近期记录。",
+  "report.unavailable": "诊断报告不可用，请确认服务端支持此功能后刷新。",
+  "report.copied": "已复制到剪贴板",
+  "report.prefill": "自动填入 GitHub 表单",
+  "report.prefill_note": "默认关闭。开启后，报告会写入网页地址发送给 GitHub，即使不提交表单，也可能留在浏览器历史记录中。",
+  "report.paste": "已复制报告，请粘贴到 GitHub 表单的 Diagnostic Report 栏。",
+  "report.prefilled": "GitHub 表单已自动填入报告，提交前请检查。",
+  "report.prefill_too_long": "报告过长，无法自动填入。已复制报告，请粘贴到 Diagnostic Report 栏。",
+  "report.copy_failed": "复制失败，请手动选中文字复制。",
+  "report.copy_failed_open": "无法复制报告。请从预览中手动复制，再粘贴到 GitHub 表单。",
+  "report.github_failed": "无法打开 GitHub 表单。",
+  "report.save_failed": "无法保存文件。",
+  "report.folder_failed": "无法打开日志文件夹。"
+});
+
 export default zh;

@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import ipaddress
 import json
 import mimetypes
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
+from . import diagnostics
 from .api_context import APIContext
 from .api_http_utils import event_last_id, format_sse, parse_range
 from .api_system import delete_recording, health_response, publish_package_queue, recording_files, tools_install_snapshot
@@ -142,6 +144,58 @@ class CoreHTTPRoutes:
 
     def _route_static_file(self, matched: RouteMatch, _query: str) -> None:
         self._send_static_file(matched.params["asset_path"])
+
+    def _local_diagnostics_request(self) -> bool:
+        origin = self.headers.get("Origin")
+        host = self.headers.get("Host", "").lower()
+        local = ipaddress.ip_address(self.client_address[0]).is_loopback
+        if (not local or (origin is not None and origin.lower() != f"http://{host}")
+                or self.headers.get("Sec-Fetch-Site", "none") not in {"none", "same-origin"}):
+            self._json({"error": "local requests only"}, status=403)
+            return False
+        return True
+
+    def _route_diagnostics(self, _matched: RouteMatch, query: str) -> None:
+        if not self._local_diagnostics_request():
+            return
+        try:
+            args = parse_qs(query, keep_blank_values=True, max_num_fields=3, strict_parsing=True)
+            if any(len(v) != 1 or k not in {"hide_names", "include_logs", "job_id"} for k, v in args.items()):
+                raise ValueError
+            flags = {key: args.get(key, ["1"])[0] for key in ("hide_names", "include_logs")}
+            if any(value not in {"0", "1"} for value in flags.values()):
+                raise ValueError
+            job_id = args.get("job_id", [""])[0]
+            diagnostics.validate_job_id(job_id)
+        except ValueError:
+            self._json({"error": "invalid diagnostic parameters"}, status=400)
+            return
+        locale = self.headers.get("Accept-Language", "en").split(",")[0].split(";")[0]
+        theme = self.headers.get("X-UI-Theme", "")
+        try:
+            payload = diagnostics.report(
+                self.api_context.settings, hide_names=flags["hide_names"] == "1",
+                include_logs=flags["include_logs"] == "1", job_id=job_id,
+                locale="zh-CN" if locale.lower().startswith("zh") else "en",
+                theme=theme if theme in {"light", "dark"} else "unknown",
+            )
+        except Exception:  # report() isolates its sections; this is a last resort, and never echoes the error
+            self._json({"error": "diagnostic report unavailable"}, status=500)
+            return
+        self._json(payload)
+
+    def _route_open_logs(self, _matched: RouteMatch, _query: str) -> None:
+        if not self._local_diagnostics_request() or self._read_json() is None:
+            return
+        try:
+            diagnostics.open_logs(self.api_context.settings)
+        except FileNotFoundError:
+            self._json({"error": "log directory or file manager unavailable"}, status=404)
+            return
+        except OSError:
+            self._json({"error": "cannot open log directory"}, status=500)
+            return
+        self._json({"ok": True})
 
     def _route_health(self, _matched: RouteMatch, _query: str) -> None:
         payload = health_response(Settings.load())
@@ -397,6 +451,8 @@ class CoreHTTPRoutes:
         self._cors_headers()
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if self.path.startswith("/api/diagnostics"):
+            self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 

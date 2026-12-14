@@ -222,6 +222,16 @@ export const API = {
   async cancelJob(name) {
     return postJson(`/jobs/${encodeURIComponent(name)}/cancel`, {});
   },
+  getDiagnostics(hideNames, includeLogs, locale, signal) {
+    const query = new URLSearchParams({ hide_names: Number(hideNames), include_logs: Number(includeLogs) });
+    return requestJson('/api/diagnostics?' + query, {
+      signal, cache: "no-store", retries: 0,
+      headers: { "Accept-Language": locale, "X-UI-Theme": document.documentElement.dataset.theme || "light" },
+    });
+  },
+  openLogs() {
+    return postJson("/api/diagnostics/open-logs", {});
+  },
   async getHealth(options) {
     return requestJson("/health", options);
   },

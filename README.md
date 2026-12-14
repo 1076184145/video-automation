@@ -165,6 +165,8 @@ Each job is stored under `processing/jobs/<job-name>/`.
 
 ## Troubleshooting
 
+Open **Settings → Report an Issue** on the Python server. Review the redacted preview, omit logs or edit a saved text file before sharing. **Report on GitHub** copies the report and opens an empty form; paste it there and submit. Filling in the form for you is optional, because it puts the report in the page address.
+
 **The app says FFmpeg or FFprobe is missing**
 
 Open **Health** and use **Auto-fix Dependencies**. Source users can run:
