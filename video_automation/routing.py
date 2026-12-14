@@ -63,6 +63,8 @@ CORE_ROUTER = Router((
     Route("GET", "/", "root"),
     Route("GET", "/static/{asset_path:path}", "static_file"),
     Route("GET", "/health", "health"),
+    Route("GET", "/api/diagnostics", "diagnostics"),
+    Route("POST", "/api/diagnostics/open-logs", "open_logs"),
     Route("GET", "/recordings", "recordings"),
     Route("GET", "/publish/packages", "publish_packages"),
     Route("GET", "/events", "events"),

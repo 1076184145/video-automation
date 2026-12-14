@@ -1,12 +1,17 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import copy_metadata
 
 
 project_root = Path.cwd()
+sys.path.insert(0, str(project_root))
+from video_automation.build_info import write_build_info
+
 datas = [
+    (str(write_build_info(project_root, "standard")), "."),
     (str(project_root / "web"), "web"),
     (str(project_root / ".env.example"), "."),
 ]
