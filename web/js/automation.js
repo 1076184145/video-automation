@@ -1,5 +1,6 @@
 import { API } from "./api.js";
 import { confirmAction } from "./confirm-dialog.js";
+import { icon } from "./icons.js";
 import { t } from "./i18n.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { escapeHtml, formatDate } from "./utils.js";
@@ -79,8 +80,8 @@ function renderQueueItem(item, index, total) {
         ${item.error ? `<p class="queue-error">${escapeHtml(item.error)}</p>` : ""}
       </div>
       <div class="queue-row-actions">
-        <button class="button compact-button" type="button" data-queue-move="up" ${index === 0 ? "disabled" : ""} aria-label="${t("queue.move_up")}">↑</button>
-        <button class="button compact-button" type="button" data-queue-move="down" ${index === total - 1 ? "disabled" : ""} aria-label="${t("queue.move_down")}">↓</button>
+        <button class="button compact-button" type="button" data-queue-move="up" ${index === 0 ? "disabled" : ""} aria-label="${t("queue.move_up")}" title="${t("queue.move_up")}">${icon("arrow_up")}</button>
+        <button class="button compact-button" type="button" data-queue-move="down" ${index === total - 1 ? "disabled" : ""} aria-label="${t("queue.move_down")}" title="${t("queue.move_down")}">${icon("arrow_down")}</button>
         ${status === "pending" ? `<button class="button compact-button" type="button" data-queue-action="pause">${t("queue.pause")}</button>` : ""}
         ${status === "paused" ? `<button class="button compact-button" type="button" data-queue-action="resume">${t("queue.resume")}</button>` : ""}
         ${status === "failed" ? `

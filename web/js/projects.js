@@ -1,5 +1,6 @@
 import { API, isAbortError } from "./api.js";
 import { confirmAction } from "./confirm-dialog.js";
+import { icon } from "./icons.js";
 import { t } from "./i18n.js";
 import { removeWithMotion } from "./motion.js";
 import { setButtonLoading, showToast } from "./toast.js";
@@ -48,7 +49,7 @@ export function renderProjectsView({ projects = [], kits = [] } = {}) {
         <h1 class="page-title">${t("projects.title")}</h1>
         <p class="page-subtitle">${t("projects.subtitle")}</p>
       </div>
-      <a class="button primary" href="#/new">+ ${t("dashboard.new_job")}</a>
+      <a class="button primary" href="#/new">${icon("new")}${t("dashboard.new_job")}</a>
     </section>
     <section class="library-section">
       <div class="section-heading">

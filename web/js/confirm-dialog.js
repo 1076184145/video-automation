@@ -1,4 +1,5 @@
 import { escapeHtml } from "./utils.js";
+import { icon } from "./icons.js";
 import { removeWithMotion } from "./motion.js";
 
 export function confirmAction(message, options = {}) {
@@ -11,7 +12,7 @@ export function confirmAction(message, options = {}) {
   modal.id = "confirm-dialog";
   modal.innerHTML = `
     <section class="modal-card confirm-card" role="dialog" aria-modal="true" aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-message">
-      <div class="confirm-icon ${tone}" aria-hidden="true">${tone === "primary" ? "→" : "!"}</div>
+      <div class="confirm-icon ${tone}" aria-hidden="true">${tone === "primary" ? icon("arrow_right") : icon("alert")}</div>
       <div>
         <h2 id="confirm-dialog-title">${escapeHtml(options.title || "")}</h2>
         <p id="confirm-dialog-message"${options.scrollMessage ? ' class="scrollable-confirm-message"' : ""}>${escapeHtml(message)}</p>

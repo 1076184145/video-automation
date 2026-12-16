@@ -3,6 +3,7 @@ import { excludeDamagedRange } from "./damaged-range.js";
 import { syncKeptTranscript } from "./transcript-editor.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { formatClipTimeInput, parseClipTime } from "./clip-time.js";
+import { icon } from "./icons.js";
 import { renderAiDisclosure } from "./ai-disclosure.js";
 import { providerErrorMessageKey } from "./provider-errors.js";
 import { localizedErrorMessage, t } from "./i18n.js";
@@ -59,7 +60,7 @@ export function renderClips(cuts, feedback, llmStatus = { configured: true }) {
       <div id="clip-editor-message" role="status"></div>
     </div>
     <div class="clip-editor-horizontal-control">
-      <span class="clip-editor-scroll-hint">${t("job.horizontal_scroll")} →</span>
+      <span class="clip-editor-scroll-hint">${t("job.horizontal_scroll")}${icon("arrow_right")}</span>
       <div class="clip-editor-horizontal-scroll" data-clip-horizontal-scroll tabindex="0" aria-label="${t("job.horizontal_scroll")}">
         <div class="clip-editor-horizontal-track"></div>
       </div>
@@ -88,7 +89,7 @@ export function renderClipRow(clip, index, feedback) {
     <td><input class="reason-input" type="text" data-field="reason" value="${escapeHtml(clip.reason || "manual edit")}" /></td>
     <td><textarea class="content-input" data-field="content" data-original="${escapeHtml(clip.transcript_text || "")}" data-subtitle-override="${clip.subtitle_override ? "1" : ""}">${escapeHtml(clip.subtitle_text || clip.transcript_text || "")}</textarea></td>
     <td class="clip-actions">
-      <button class="button compact-button" type="button" data-seek-clip="${Number(clip.start || 0)}" title="${t("job.play_clip")}">▶</button>
+      <button class="button compact-button" type="button" data-seek-clip="${Number(clip.start || 0)}" title="${t("job.play_clip")}" aria-label="${t("job.play_clip")}">${icon("play")}</button>
       <button class="button compact-button feedback-button ${feedbackAction === "accepted" ? "active accepted" : ""}" type="button" data-clip-feedback="accepted" title="${t("job.feedback_accept")}">${t("job.feedback_accept_short")}</button>
       <button class="button compact-button feedback-button ${feedbackAction === "rejected" ? "active rejected" : ""}" type="button" data-clip-feedback="rejected" title="${t("job.feedback_reject")}">${t("job.feedback_reject_short")}</button>
       <button class="button compact-button danger" type="button" data-remove-clip>${t("common.delete")}</button>

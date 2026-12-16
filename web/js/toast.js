@@ -1,5 +1,6 @@
 import { t } from "./i18n.js";
 import { escapeHtml } from "./utils.js";
+import { icon } from "./icons.js";
 import { removeWithMotion } from "./motion.js";
 
 const DEFAULT_TIMEOUT_MS = 3200;
@@ -9,7 +10,7 @@ export function showToast(message, type = "info", options = {}) {
   const toast = document.createElement("div");
   toast.className = `toast ${type}`;
   toast.setAttribute("role", type === "error" ? "alert" : "status");
-  toast.innerHTML = `<span>${escapeHtml(String(message || ""))}</span><button type="button" aria-label="${escapeHtml(t("common.close"))}">×</button>`;
+  toast.innerHTML = `<span>${escapeHtml(String(message || ""))}</span><button type="button" aria-label="${escapeHtml(t("common.close"))}">${icon("x")}</button>`;
   container.appendChild(toast);
 
   const close = () => removeWithMotion(toast, { kind: "toast", duration: 180 });
