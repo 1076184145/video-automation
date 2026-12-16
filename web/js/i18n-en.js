@@ -633,8 +633,11 @@ Object.assign(en, {
   "new.profile_saved": "Preset saved.",
   "new.profile_deleted": "Preset deleted.",
   "new.profile_delete_confirm": "Delete this custom preset?",
-  "theme.toggle": "Toggle dark theme",
+  "theme.toggle": "Switch theme",
   "theme.changed": "Theme changed: ",
+  "theme.mode_system": "System",
+  "theme.mode_light": "Light",
+  "theme.mode_dark": "Dark",
   "layout.resize_panels": "Drag to resize transcript and clip panels"
 });
 

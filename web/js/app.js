@@ -10,7 +10,7 @@ import { applyTheme, nextThemePreference, savedThemePreference, saveThemePrefere
 import { showToast } from "./toast.js";
 import { escapeHtml } from "./utils.js";
 
-// Application shell: sidebar navigation (Home · New · Library · Settings), the tools slot, section tabs for
+// Application shell: the top bar (Home · New · Library · Settings), the tools slot, section tabs for
 // Library and Settings, the health pill, language/theme switching, the persistent activity bar and route
 // registration. Page logic lives in the lazily imported view modules.
 
@@ -72,10 +72,13 @@ function renderNav() {
   renderHealthPill();
   renderSectionTabs(hash);
   const switcher = document.getElementById("language-switch");
+  const themeTitle = `${t("theme.toggle")} · ${themeModeLabel()}`;
   switcher.innerHTML = `
-    <button class="lang-button theme-button" type="button" data-theme-toggle title="${t("theme.toggle")}" aria-label="${t("theme.toggle")}">${themeLabel()}</button>
-    <button class="lang-button ${language() === "zh" ? "active" : ""}" data-lang="zh">中</button>
-    <button class="lang-button ${language() === "en" ? "active" : ""}" data-lang="en">EN</button>
+    <button class="theme-button" type="button" data-theme-toggle title="${themeTitle}" aria-label="${themeTitle}">${icon(themeIcon())}</button>
+    <div class="lang-group" role="group" aria-label="Language / 语言">
+      <button class="lang-button ${language() === "zh" ? "active" : ""}" type="button" data-lang="zh" lang="zh-CN" aria-pressed="${language() === "zh"}">中</button>
+      <button class="lang-button ${language() === "en" ? "active" : ""}" type="button" data-lang="en" lang="en" aria-pressed="${language() === "en"}">EN</button>
+    </div>
   `;
   switcher.querySelector("[data-theme-toggle]")?.addEventListener("click", toggleTheme);
   switcher.querySelectorAll("[data-lang]").forEach((button) => {
@@ -122,7 +125,9 @@ function renderHealthPill() {
   pill.className = `health-pill ${tone}`;
   pill.title = label;
   pill.setAttribute("aria-label", `${t("nav.health")}: ${label}`);
-  pill.innerHTML = `<span class="health-dot" aria-hidden="true"></span><span class="nav-label">${escapeHtml(label)}</span>`;
+  // The count only shows when the label is hidden (below 1280px, see style.css), so issues still stand out there.
+  const issues = tone === "ok" ? "" : `<span class="health-count" aria-hidden="true">${count > 99 ? "99+" : String(count)}</span>`;
+  pill.innerHTML = `<span class="health-dot" aria-hidden="true"></span>${issues}<span class="nav-label">${escapeHtml(label)}</span>`;
 }
 
 async function loadHealthPill() {
@@ -139,14 +144,18 @@ async function loadHealthPill() {
   renderHealthPill();
 }
 
-function themeLabel() {
-  return { system: "A", light: "☀", dark: "☾" }[savedThemePreference()] || "A";
+function themeIcon() {
+  return { system: "monitor", light: "sun", dark: "moon" }[savedThemePreference()] || "monitor";
+}
+
+function themeModeLabel() {
+  return t(`theme.mode_${savedThemePreference()}`);
 }
 
 function toggleTheme() {
   saveThemePreference(nextThemePreference(savedThemePreference()));
   renderNav();
-  showToast(t("theme.changed"), "success");
+  showToast(`${t("theme.changed")}${themeModeLabel()}`, "success");
 }
 
 function redirectTo(target) {

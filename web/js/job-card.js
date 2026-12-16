@@ -1,8 +1,8 @@
 import { API } from "./api.js";
 import { FLOW_EDIT, FLOW_FINISH, FLOW_ROUGH, hasAssetPack, stageHref } from "./flow.js";
 import { icon } from "./icons.js";
-import { t } from "./i18n.js";
-import { basename, escapeHtml, fileMap, formatDate, jobName, progressForJob, statusGroup, statusLabelKey } from "./utils.js";
+import { t, uiLocale } from "./i18n.js";
+import { basename, escapeHtml, fileMap, formatDate, formatShortDate, jobName, progressForJob, statusGroup, statusLabelKey } from "./utils.js";
 
 // Dashboard job-card view layer: pure string builders for job cards, batch
 // groups, and bounded card collections. State, polling, and events live in
@@ -40,7 +40,7 @@ export function renderStageTrack(video) {
   const finish = !finishJob ? "locked" : finishGroup === "review" ? "needs" : TRACK_STATES[stateOf(finishJob)] || "done";
   const steps = [[FLOW_ROUGH, rough], [FLOW_EDIT, edit], [FLOW_FINISH, finish]];
   return `<span class="stage-track" aria-label="${escapeHtml(steps.map(([step, state]) => `${t(`stage.name_${step}`)}: ${t(`stage.track_${state}`)}`).join(", "))}">${steps
-    .map(([step, state]) => `<span class="stage-track-chip s${step} ${state}" aria-hidden="true">${state === "done" ? "✓" : state === "failed" ? "!" : step}</span>`)
+    .map(([step, state]) => `<span class="stage-track-chip s${step} ${state}" aria-hidden="true">${state === "done" ? icon("check") : state === "failed" ? icon("alert") : step}</span>`)
     .join("")}</span>`;
 }
 
@@ -164,24 +164,28 @@ export function renderJobCard(job, projectNames = new Map()) {
         ${icon("trash")}
       </button>`
     : "";
+  const created = formatShortDate(job.created_at, uiLocale());
   return `
     <article class="card job-card ${canDelete ? "has-delete" : ""} ${phase ? "is-flow" : ""}" data-motion-item data-motion-key="job:${escapeHtml(name)}">
       <a class="job-card-link" href="${href}">
-        <div>
-          <h2 class="job-title">${escapeHtml(sourceName || name)} <span class="badge ${group}">${badgeLabel}</span></h2>
-          ${phase && job.__video ? renderStageTrack(job.__video) : ""}
+        <div class="thumb">${thumb ? `<img src="${thumb}" alt="" loading="lazy" />` : icon("film")}</div>
+        <div class="job-main">
+          <h2 class="job-title" title="${escapeHtml(sourceName || name)}">${escapeHtml(sourceName || name)}</h2>
           <div class="meta">
-            <div class="job-project">${escapeHtml(projectName)}</div>
-            <div>${t("common.created")}: ${escapeHtml(formatDate(job.created_at))}</div>
+            ${phase && job.__video ? renderStageTrack(job.__video) : ""}
+            <span class="job-project">${escapeHtml(projectName)}</span>
+            ${created ? `<time class="job-time" datetime="${escapeHtml(String(job.created_at))}" title="${t("common.created")}: ${escapeHtml(formatDate(job.created_at))}">${escapeHtml(created)}</time>` : ""}
           </div>
+        </div>
+        <div class="job-state">
+          <span class="badge ${group}">${badgeLabel}</span>
           ${group === "processing" ? `
             <div class="job-progress-row">
               <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" aria-label="${t("dashboard.progress")}"><span style="width:${progress}%"></span></div>
               <strong>${progress}%</strong>
             </div>` : ""}
-          <span class="job-next-action">${t(actionKey)} <span aria-hidden="true">→</span></span>
         </div>
-        <div class="thumb">${thumb ? `<img src="${thumb}" alt="" loading="lazy" />` : ""}</div>
+        <span class="job-next-action">${t(actionKey)}${icon("arrow_right")}</span>
       </a>
       ${deleteControl}
     </article>

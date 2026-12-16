@@ -636,8 +636,11 @@ Object.assign(zh, {
   "new.profile_saved": "预设已保存。",
   "new.profile_deleted": "预设已删除。",
   "new.profile_delete_confirm": "确认删除这个自定义预设？",
-  "theme.toggle": "切换深色主题",
+  "theme.toggle": "切换主题",
   "theme.changed": "主题已切换：",
+  "theme.mode_system": "跟随系统",
+  "theme.mode_light": "浅色",
+  "theme.mode_dark": "深色",
   "layout.resize_panels": "拖拽调整转写和剪辑面板宽度"
 });
 

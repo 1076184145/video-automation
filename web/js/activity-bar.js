@@ -38,6 +38,7 @@ export function installActivityBar(root) {
   let jobsTimer = null;
   let eventUnsubscribers = [];
   let queueVersion = 0;
+  let renderedLogText = null;
 
   root.innerHTML = shellHtml();
   const strip = root.querySelector("[data-activity-strip]");
@@ -287,9 +288,20 @@ export function installActivityBar(root) {
     if (!target) return;
     if (!state.log.job) {
       target.textContent = t("activity.log_pick");
+      target.dataset.rendered = "";
       return;
     }
-    target.textContent = state.log.text || (state.log.loaded ? t("activity.log_empty") : t("common.loading"));
+    if (state.log.text) {
+      // Poll ticks without new bytes keep the rendered lines (and the reader's selection) as they are.
+      if (target.dataset.rendered !== "lines" || renderedLogText !== state.log.text) {
+        target.innerHTML = renderLogLines(state.log.text);
+        target.dataset.rendered = "lines";
+        renderedLogText = state.log.text;
+      }
+    } else {
+      target.textContent = state.log.loaded ? t("activity.log_empty") : t("common.loading");
+      target.dataset.rendered = "";
+    }
     if (state.log.follow || scroll) target.scrollTop = target.scrollHeight;
   }
 
@@ -467,6 +479,26 @@ function createLogState() {
     error: "",
     decoder: null,
   };
+}
+
+// ----- Log lines -----
+
+const LOG_LINE = /^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[,.]\d+)?)\s+\[([A-Za-z]+)\]\s?(.*)$/;
+const LOG_LEVELS = { CRITICAL: "error", ERROR: "error", WARNING: "warning", WARN: "warning", INFO: "info", DEBUG: "debug" };
+
+/**
+ * job.log text (`%(asctime)s [%(levelname)s] %(message)s`) as escaped, level-tinted lines. A line without the
+ * prefix (a traceback, a wrapped message) keeps the level of the line above it.
+ */
+export function renderLogLines(text) {
+  let level = "info";
+  const lines = String(text || "").replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n");
+  return lines.map((line) => {
+    const match = LOG_LINE.exec(line);
+    if (!match) return `<span class="log-line is-${level}">${escapeHtml(line)}</span>`;
+    level = LOG_LEVELS[match[2].toUpperCase()] || "info";
+    return `<span class="log-line is-${level}"><span class="log-ts">${escapeHtml(match[1])}</span> <span class="log-lvl">${escapeHtml(match[2])}</span> ${escapeHtml(match[3])}</span>`;
+  }).join("");
 }
 
 // ----- Range tail, exported for tests -----

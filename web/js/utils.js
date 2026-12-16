@@ -81,6 +81,18 @@ export function formatDate(value) {
   return date.toLocaleString();
 }
 
+/**
+ * A compact date and time for dense rows ("Dec 16, 08:50 AM" / "12月16日 08:50"); the full value belongs in a
+ * title attribute. Pass the UI locale (uiLocale() in i18n.js) so the month name matches the surrounding text.
+ * Missing or unparseable values give "", so a row leaves the cell out instead of showing raw text.
+ */
+export function formatShortDate(value, locale = undefined) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
 export function progressForJob(job) {
   if (["done", "needs_review", "failed", "canceled"].includes(job?.status)) return 100;
   const stage = job?.current_stage || stageForStatus(job?.status);

@@ -14,10 +14,15 @@ export function language() {
   return currentLanguage;
 }
 
+/** The UI language as a BCP 47 tag, so dates shown next to UI text match it rather than the OS locale. */
+export function uiLocale() {
+  return currentLanguage === "zh" ? "zh-CN" : "en";
+}
+
 export function setLanguage(nextLanguage) {
   currentLanguage = nextLanguage === "en" ? "en" : "zh";
   localStorage.setItem("videoAutomationLanguage", currentLanguage);
-  document.documentElement.lang = currentLanguage === "zh" ? "zh-CN" : "en";
+  document.documentElement.lang = uiLocale();
   window.dispatchEvent(new CustomEvent("languagechange"));
 }
 
