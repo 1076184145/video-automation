@@ -421,11 +421,3 @@ function cleanup(timeout, externalSignal, abortListener) {
   if (timeout) clearTimeout(timeout);
   if (externalSignal && abortListener) externalSignal.removeEventListener("abort", abortListener);
 }
-
-window.addEventListener("offline", () => {
-  document.body.classList.add("offline");
-});
-
-window.addEventListener("online", () => {
-  document.body.classList.remove("offline");
-});

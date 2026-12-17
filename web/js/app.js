@@ -5,6 +5,7 @@ import { addRoute, lazyView, startRouter } from "./router.js";
 import { icon } from "./icons.js";
 import { installBrowserNotifications } from "./notifications.js";
 import { installMotionSystem } from "./motion.js";
+import { installOfflineBanner } from "./offline-banner.js";
 import { installShortcutHelp } from "./shortcut-help.js";
 import { applyTheme, nextThemePreference, savedThemePreference, saveThemePreference, watchSystemTheme } from "./theme.js";
 import { showToast } from "./toast.js";
@@ -194,6 +195,7 @@ renderNav();
 installActivityBar(document.getElementById("activity-bar"));
 startRouter();
 installShortcutHelp();
+installOfflineBanner(document.getElementById("offline-banner"));
 installBrowserNotifications();
 loadHealthPill();
 setInterval(() => {

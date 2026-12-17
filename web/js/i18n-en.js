@@ -7,6 +7,7 @@ export const en = {
   "nav.settings": "Settings",
   "app.title": "Video Automation",
   "app.subtitle": "Prioritize the work that needs your decision",
+  "app.offline_banner": "Offline: the local service is temporarily unreachable",
   "projects.title": "Projects",
   "projects.subtitle": "Organize series, jobs, and reusable creator settings.",
   "projects.section_note": "Group jobs into series and assign a default creator kit.",
