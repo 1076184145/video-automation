@@ -247,6 +247,14 @@ export const API = {
   openEvents() {
     return new EventSource("/events");
   },
+  /** job.log tail for polling: `offset` asks for the bytes after it; `tail` sizes the first read and a reset. */
+  jobLogUrl(name, { offset = null, tail = null } = {}) {
+    const params = new URLSearchParams();
+    if (offset !== null && offset !== undefined) params.set("offset", String(offset));
+    if (tail) params.set("tail", String(tail));
+    const query = params.toString();
+    return `/jobs/${encodeURIComponent(name)}/log${query ? `?${query}` : ""}`;
+  },
   jobFileUrl(name, filename, download = false, cacheKey = "") {
     const params = new URLSearchParams();
     if (download) params.set("download", "1");

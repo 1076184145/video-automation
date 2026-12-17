@@ -7,9 +7,9 @@ import { icon } from "./icons.js";
 import { basename, escapeHtml, jobName, progressForJob, stageForStatus, statusLabelKey } from "./utils.js";
 
 // Persistent activity bar under every page: a one-line summary (what is running, how far), and on demand a
-// Queue tab (reorder, pause, cancel, rerun a stage) and a Log tab that tails one job's job.log with HTTP
-// Range requests. Pages open it on a job's log with a `data-open-log="<job>"` button or a `va:show-log`
-// event; it reports how many videos wait for the creator with a `va:needs-you` event (the Home badge).
+// Queue tab (reorder, pause, cancel, rerun a stage) and a Log tab that tails one job's job.log by polling
+// GET /jobs/<job>/log?offset=N. Pages open it on a job's log with a `data-open-log="<job>"` button or a
+// `va:show-log` event; it reports how many videos wait for the creator with a `va:needs-you` event (the Home badge).
 
 const STORAGE_KEY = "videoAutomationActivityBar";
 const QUEUE_POLL_MS = 2000;
@@ -478,6 +478,7 @@ function createLogState() {
     follow: true,
     error: "",
     decoder: null,
+    partial: false,
   };
 }
 
@@ -501,102 +502,68 @@ export function renderLogLines(text) {
   }).join("");
 }
 
-// ----- Range tail, exported for tests -----
+// ----- Log tail, exported for tests -----
 
 /**
- * The next Range request for a log tail: the last `tailBytes` on the first read, then everything after the
- * bytes already shown.
+ * The next tail request (GET /jobs/<job>/log): the last `tailBytes` on the first read, then the bytes after those
+ * already shown. The server answers 200 even when nothing is new, so polling an idle or empty log is not an error.
  */
-export function logRangeHeader(log, tailBytes = LOG_TAIL_BYTES) {
-  return log.loaded ? `bytes=${log.offset}-` : `bytes=-${tailBytes}`;
+export function logTailRequest(log, tailBytes = LOG_TAIL_BYTES) {
+  return { offset: log.loaded ? log.offset : null, tail: tailBytes };
 }
 
 /**
- * Read a Content-Range header: `bytes start-end/size` for a 206, `bytes *\/size` for a 416. Returns null for
- * anything else.
+ * Read a tail response's headers: X-Log-Start (offset of the first byte sent), X-Log-Size (the log's size) and
+ * X-Log-Reset ("1": replace the text). A missing start reads as a reset from byte 0.
  */
-export function parseContentRange(value) {
-  const text = String(value || "").trim();
-  let match = text.match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
-  if (match) {
-    return { start: Number(match[1]), end: Number(match[2]), size: match[3] === "*" ? null : Number(match[3]) };
-  }
-  match = text.match(/^bytes\s+\*\/(\d+)$/i);
-  if (match) return { start: null, end: null, size: Number(match[1]) };
-  return null;
+export function parseLogTailHeaders(headers) {
+  const number = (name) => {
+    const value = String(headers.get(name) ?? "").trim();
+    return /^\d+$/.test(value) ? Number(value) : null;
+  };
+  const start = number("X-Log-Start");
+  return { start: start ?? 0, size: number("X-Log-Size"), reset: start === null || headers.get("X-Log-Reset") === "1" };
 }
 
 async function fetchLogChunk(job, log) {
-  const response = await fetch(API.jobFileUrl(job, "job.log"), {
-    headers: { Range: logRangeHeader(log) },
-    cache: "no-store",
-  });
-  if (response.status === 404) {
-    const error = new Error("not found");
-    error.status = 404;
-    throw error;
-  }
-  const range = parseContentRange(response.headers.get("Content-Range"));
-  if (response.status === 416) return { status: 416, range, bytes: new Uint8Array() };
+  const response = await fetch(API.jobLogUrl(job, logTailRequest(log)), { cache: "no-store" });
   if (!response.ok) {
-    const error = new Error(`${response.status} ${response.statusText}`);
+    const error = new Error(response.status === 404 ? "not found" : `${response.status} ${response.statusText}`);
     error.status = response.status;
     throw error;
   }
   const bytes = new Uint8Array(await response.arrayBuffer());
-  return { status: response.status, range, bytes };
+  return { ...parseLogTailHeaders(response.headers), bytes };
 }
 
 /**
- * Apply one Range response to the tail state.
- * - 206: append the slice (first read: a suffix, so the partial first line is dropped).
- * - 200: the server sent the whole file (no Range support, or the file changed): replace the text.
- * - 416: nothing new past the offset; when the file got shorter (rotated), the next read starts again from
- *   its tail.
+ * Apply one tail response to the log state.
+ * - A reset (the first read, or the log was rotated or truncated) replaces the text. A tail that starts mid-file
+ *   starts mid-line (maybe mid-character), so everything before its first full line is dropped; when that line has
+ *   not ended yet, the rest of it is dropped from the next appends too.
+ * - Otherwise the new bytes are appended; there are none when nothing was written since the last poll.
  */
-export function applyLogChunk(log, { status, range, bytes }, decoderFactory = () => new TextDecoder("utf-8")) {
-  if (status === 416) {
-    const size = range?.size ?? null;
-    if (!log.loaded) {
-      // An empty file answers a suffix range with 416: show it as empty and read from byte 0 next time.
-      log.loaded = true;
-      log.offset = 0;
-      log.size = size || 0;
-      return log;
-    }
-    if (size !== null && size < log.offset) {
-      // The log rotated: start over from its tail.
-      log.loaded = false;
-      log.offset = 0;
-      log.size = size;
-      log.text = "";
-      log.decoder = null;
-    } else if (size !== null) {
-      log.size = size;
-    }
-    return log;
-  }
-  if (status === 200) {
+export function applyLogChunk(log, { start, size, reset, bytes }, decoderFactory = () => new TextDecoder("utf-8")) {
+  if (reset || !log.loaded) {
     log.decoder = decoderFactory();
-    log.text = trimLog(log.decoder.decode(bytes, { stream: true }));
-    log.offset = bytes.length;
-    log.size = bytes.length;
-    log.loaded = true;
-    return log;
+    log.partial = start > 0;
+    log.text = trimLog(withoutPartialLine(log, log.decoder.decode(bytes, { stream: true })));
+  } else if (bytes.length) {
+    if (!log.decoder) log.decoder = decoderFactory();
+    log.text = trimLog(log.text + withoutPartialLine(log, log.decoder.decode(bytes, { stream: true })));
   }
-  const firstRead = !log.loaded;
-  if (firstRead || !log.decoder) log.decoder = decoderFactory();
-  let text = log.decoder.decode(bytes, { stream: true });
-  if (firstRead && range && range.start > 0) {
-    // A suffix starts mid-line (maybe mid-character): drop everything before the first full line.
-    const newline = text.indexOf("\n");
-    text = newline >= 0 ? text.slice(newline + 1) : "";
-  }
-  log.text = trimLog(firstRead ? text : log.text + text);
-  log.offset = range && Number.isFinite(range.end) ? range.end + 1 : log.offset + bytes.length;
-  log.size = range?.size ?? Math.max(log.size, log.offset);
+  log.offset = start + bytes.length;
+  log.size = size ?? log.offset;
   log.loaded = true;
   return log;
+}
+
+function withoutPartialLine(log, text) {
+  if (!log.partial) return text;
+  const newline = text.indexOf("\n");
+  if (newline < 0) return "";
+  log.partial = false;
+  return text.slice(newline + 1);
 }
 
 function trimLog(text) {
