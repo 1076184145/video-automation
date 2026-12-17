@@ -642,18 +642,6 @@ Object.assign(en, {
   "layout.resize_panels": "Drag to resize transcript and clip panels"
 });
 
-Object.assign(en, {
-  "video.play": "Play",
-  "video.pause": "Pause",
-  "video.seek": "Seek",
-  "video.mute": "Mute",
-  "video.unmute": "Unmute",
-  "video.volume": "Volume",
-  "video.fullscreen": "Fullscreen",
-  "video.exit_fullscreen": "Exit fullscreen",
-  "video.sound_short": "Vol",
-  "video.muted_short": "Mute"
-});
 
 Object.assign(en, {
   "new.cover_hint": "Cover generation is available on the job detail page. Create and process a job first, then open that job and use the AI Video Covers panel below the preview to enter a title, choose a style, and generate cover candidates."

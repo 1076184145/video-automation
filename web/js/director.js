@@ -1,7 +1,7 @@
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
 
-// Placeholder for the Recording Director (a guided recording tool that ships separately). The sidebar's Tools
+// Placeholder for the Recording Director (a guided recording tool that ships separately). The top bar's tools
 // slot and Home's start card link here; the feature replaces this module and keeps the #/director route.
 
 export function renderDirectorPlaceholder() {

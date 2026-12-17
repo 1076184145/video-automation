@@ -1094,13 +1094,6 @@ canvas.timeline.is-panning { cursor: grabbing; }
 .video-preview { width: 100%; max-height: 70vh; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--media-bg); object-fit: contain; }
 .video-preview.is-portrait { width: min(100%, calc(70vh * 9 / 16)); aspect-ratio: 9 / 16; }
 .video-preview.is-landscape { width: 100%; aspect-ratio: 16 / 9; }
-.video-controls { display: grid; grid-template-columns: auto auto minmax(160px, 1fr) auto minmax(90px, 140px) auto; align-items: center; gap: var(--space-2); width: 100%; padding: 4px 6px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-raised); }
-.video-controls.is-disabled { opacity: 0.6; }
-.video-control-button { display: inline-grid; place-items: center; min-width: var(--control-sm); height: var(--control-sm); border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--text-primary); background: transparent; font-weight: 600; }
-.video-control-button:hover { background: var(--surface-hover); }
-.video-control-button:disabled, .video-scrubber:disabled, .volume-slider:disabled { cursor: not-allowed; opacity: 0.55; }
-.video-time { display: inline-flex; align-items: center; gap: 4px; min-width: 104px; color: var(--text-secondary); font: var(--text-xs)/1 var(--font-mono); }
-.video-scrubber, .volume-slider { width: 100%; }
 .preview-source { align-self: flex-start; margin: 0; color: var(--text-muted); font-size: var(--text-xs); overflow-wrap: anywhere; }
 
 /* Tables */
@@ -1736,10 +1729,6 @@ details[data-motion-busy="1"] > :not(summary) { will-change: opacity, translate;
   .health-recovery-panel .panel-head { flex-direction: column; }
   .health-recovery-actions { width: 100%; justify-content: stretch; }
   .health-recovery-actions .button { flex: 1 1 220px; }
-  .video-controls { grid-template-columns: auto 1fr auto; }
-  .video-time { order: 3; grid-column: 1 / -1; }
-  .video-scrubber { grid-column: 2; }
-  .volume-slider { display: none; }
   .clip-editor-wrapper { overflow-x: auto; }
   .inline-input { grid-template-columns: 1fr; }
   .inline-actions { justify-content: flex-start; }

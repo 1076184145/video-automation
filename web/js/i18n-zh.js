@@ -645,18 +645,6 @@ Object.assign(zh, {
   "layout.resize_panels": "拖拽调整转写和剪辑面板宽度"
 });
 
-Object.assign(zh, {
-  "video.play": "播放",
-  "video.pause": "暂停",
-  "video.seek": "调整播放进度",
-  "video.mute": "静音",
-  "video.unmute": "取消静音",
-  "video.volume": "音量",
-  "video.fullscreen": "全屏",
-  "video.exit_fullscreen": "退出全屏",
-  "video.sound_short": "声",
-  "video.muted_short": "静"
-});
 
 Object.assign(zh, {
   "new.cover_hint": "封面生成在任务详情页使用。先创建并处理任务，完成后打开该任务，在视频预览下方的 AI 视频封面面板里填写标题、选择风格并生成候选封面。"
