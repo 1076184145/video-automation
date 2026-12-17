@@ -5,12 +5,12 @@ import { eventHub } from "./event-hub.js";
 import { errorHintHtml } from "./error-hints.js";
 import { icon } from "./icons.js";
 import { groupVideos, stageHref, videoPhase } from "./flow.js";
-import { t } from "./i18n.js";
+import { t, uiLocale } from "./i18n.js";
 import { cardGroup, compareJobs, groupedBatches, MAX_RENDERED_JOBS, renderJobCard, renderJobCollection, renderStageTrack } from "./job-card.js";
 import { animateContentRefresh, removeWithMotion } from "./motion.js";
 import { showToast } from "./toast.js";
 import { emptyState, errorState, skeletonGrid } from "./ui-states.js";
-import { basename, escapeHtml, fileMap, jobName } from "./utils.js";
+import { basename, escapeHtml, fileMap, formatDate, formatShortDate, jobName } from "./utils.js";
 
 // Home controller: owns job/health state, polling, SSE updates and section composition (start cards, the
 // List/Board views). Card markup lives in job-card.js; shared loading / empty / error states live in
@@ -280,7 +280,7 @@ function pageShell() {
           <button type="button" data-home-view="list" aria-pressed="${view === "list"}" class="${view === "list" ? "on" : ""}">${icon("list")}<span>${t("home.view_list")}</span></button>
           <button type="button" data-home-view="board" aria-pressed="${view === "board"}" class="${view === "board" ? "on" : ""}">${icon("board")}<span>${t("home.view_board")}</span></button>
         </div>`}
-        <a class="button primary" href="#/new">+ ${t("dashboard.new_job") || t("nav.new")}</a>
+        <a class="button primary" href="#/new">${icon("new")}${t("dashboard.new_job") || t("nav.new")}</a>
       </div>
     </section>
     ${library ? "" : renderStartCards()}
@@ -453,7 +453,7 @@ export function renderDashboardJobsForTest(jobs, state = {}) {
           <a href="#/new"><span>2</span>${t("dashboard.empty_step_profile")}</a>
           <span><span>3</span>${t("dashboard.empty_step_review")}</span>
         </div>`,
-      actionHtml: `<a class="button primary" href="#/new">+ ${t("dashboard.new_job")}</a>
+      actionHtml: `<a class="button primary" href="#/new">${icon("new")}${t("dashboard.new_job")}</a>
         <a class="onboarding-health-link" href="#/health">${t("dashboard.empty_step_health")}</a>`
     });
   }
@@ -499,7 +499,7 @@ export function renderDashboardJobsForTest(jobs, state = {}) {
           <strong>${t("dashboard.clear_title")}</strong>
           <p>${t("dashboard.clear_note")}</p>
         </div>
-        <a class="button primary" href="#/new">+ ${t("dashboard.new_job")}</a>
+        <a class="button primary" href="#/new">${icon("new")}${t("dashboard.new_job")}</a>
       </div>`;
   const history = completed.length
     ? `
@@ -595,11 +595,12 @@ function renderBoardCard(video, phase) {
   const needs = phase.state === "needs" || phase.state === "failed";
   const href = video.kind === "flow" ? stageHref(job, phase.step) : `#/jobs/${encodeURIComponent(jobName(job))}`;
   const line = t(`home.phase_${phase.action}`);
+  const created = formatShortDate(job.created_at, uiLocale());
   return `
     <a class="home-board-card ${needs ? "needs" : ""} ${phase.state}" href="${href}" data-motion-item data-motion-key="video:${escapeHtml(video.key)}">
       <b class="home-board-title" title="${escapeHtml(title)}">${escapeHtml(title)}</b>
       ${video.kind === "flow" ? renderStageTrack(video) : `<span class="stage-track-legacy">${t("home.single_step")}</span>`}
-      <span class="home-board-line ${phase.state}">${escapeHtml(line)}</span>
+      <span class="home-board-foot"><span class="home-board-line ${phase.state}">${escapeHtml(line)}</span>${created ? `<time class="home-board-time" datetime="${escapeHtml(String(job.created_at))}" title="${t("common.created")}: ${escapeHtml(formatDate(job.created_at))}">${escapeHtml(created)}</time>` : ""}</span>
     </a>`;
 }
 

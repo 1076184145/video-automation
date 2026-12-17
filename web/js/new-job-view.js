@@ -1,4 +1,5 @@
 import { t } from "./i18n.js";
+import { icon } from "./icons.js";
 import { loadingState } from "./ui-states.js";
 import { basename, escapeHtml } from "./utils.js";
 
@@ -85,7 +86,7 @@ export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsH
             </div>
           </div>
           <div class="upload-dropzone" id="upload-dropzone" tabindex="0" role="button" aria-label="${t("new.drop_aria")}">
-            <div class="upload-icon">+</div>
+            <div class="upload-icon" aria-hidden="true">${icon("upload")}</div>
             <div>
               <strong>${t("new.drop_title")}</strong>
               <p>${t("new.drop_note")}</p>
@@ -124,7 +125,7 @@ export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsH
                 <strong>${t("new.more_sources_title")}</strong>
                 <small>${t("new.more_sources_note")}</small>
               </span>
-              <span class="disclosure-chevron" aria-hidden="true">⌄</span>
+              <span class="disclosure-chevron" aria-hidden="true">${icon("chevron_down")}</span>
             </summary>
             <div class="new-job-disclosure-body">
               <div class="recording-picker" id="recording-picker">
@@ -189,7 +190,7 @@ export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsH
                 <strong>${t("new.advanced_options_title")}</strong>
                 <small>${t("new.advanced_options_note")}</small>
               </span>
-              <span class="disclosure-chevron" aria-hidden="true">⌄</span>
+              <span class="disclosure-chevron" aria-hidden="true">${icon("chevron_down")}</span>
             </summary>
             <div class="new-job-disclosure-body">
               <div class="profile-actions">
@@ -300,7 +301,7 @@ export function batchListHtml(paths, limit) {
       ${paths.map((path) => `
         <div class="batch-item" data-motion-item data-motion-key="batch-path:${escapeHtml(path)}">
           <span>${escapeHtml(basename(path))}</span>
-          <button class="batch-remove-button" type="button" data-remove-batch="${escapeHtml(path)}" aria-label="${t("new.batch_remove")}" title="${t("new.batch_remove")}">×</button>
+          <button class="batch-remove-button" type="button" data-remove-batch="${escapeHtml(path)}" aria-label="${t("new.batch_remove")}" title="${t("new.batch_remove")}">${icon("x")}</button>
         </div>
       `).join("")}
     </div>
@@ -326,7 +327,7 @@ export function recordingListHtml(recordings, showAll) {
           <span>${escapeHtml(file.relative_path || basename(file.path))}</span>
           <small>${formatBytes(file.size_bytes)}</small>
         </button>
-        <button class="button compact-button danger" type="button" data-delete-recording="${escapeHtml(file.relative_path || file.name || "")}" title="${t("new.delete_recording")}" aria-label="${escapeHtml(t("new.delete_recording") + ': ' + (file.relative_path || file.name || ""))}">×</button>
+        <button class="button compact-button danger" type="button" data-delete-recording="${escapeHtml(file.relative_path || file.name || "")}" title="${t("new.delete_recording")}" aria-label="${escapeHtml(t("new.delete_recording") + ': ' + (file.relative_path || file.name || ""))}">${icon("x")}</button>
         </div>
       `).join("")}
       ${!showAll && recordings.length > visible.length ? `<button class="button" id="show-all-recordings" type="button">${t("new.show_all_recordings")} (${recordings.length})</button>` : ""}

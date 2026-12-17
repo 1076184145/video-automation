@@ -1,4 +1,5 @@
 import { t } from "./i18n.js";
+import { icon } from "./icons.js";
 import {
   escapeHtml,
   formatDate,
@@ -17,7 +18,7 @@ export function renderStage(stage, job, files) {
   );
   const failed = job.status === "failed";
   return `<div class="stage ${failed ? "failed" : current ? "current" : complete ? "done" : ""}" title="${stage}" data-motion-item data-motion-key="stage:${escapeHtml(stage)}">
-    <div class="stage-dot">${failed ? "!" : complete ? "✓" : ""}</div>
+    <div class="stage-dot">${failed ? icon("exclaim") : complete ? icon("check") : ""}</div>
     <div class="stage-label">${t(`stage.${stage}`)}</div>
   </div>`;
 }
@@ -79,7 +80,7 @@ export function jobPhaseStates(job, files) {
 
 export function renderJobPhases(job, files) {
   return `<ol class="job-phases" aria-label="${t("job.phases_label")}">${jobPhaseStates(job, files).map(([phase, state]) => `
-    <li class="job-phase phase-${phase} ${state}"><span class="job-phase-dot" aria-hidden="true">${state === "done" ? "✓" : state === "failed" ? "!" : ""}</span><span class="job-phase-label">${t(`job.phase.${phase}`)}</span><span class="sr-only">${t(`job.phase_state.${state}`)}</span></li>`).join("")}
+    <li class="job-phase phase-${phase} ${state}"><span class="job-phase-dot" aria-hidden="true">${state === "done" ? icon("check") : state === "failed" ? icon("exclaim") : ""}</span><span class="job-phase-label">${t(`job.phase.${phase}`)}</span><span class="sr-only">${t(`job.phase_state.${state}`)}</span></li>`).join("")}
   </ol>`;
 }
 

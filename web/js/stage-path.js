@@ -189,7 +189,7 @@ export function renderStageHeader(ctx) {
       ${items.map((item) => {
         const content = `
           <span class="stage-num" ${item.state === "running" && item.percent !== null ? `style="--p:${item.percent}%"` : ""}>
-            <span>${item.state === "done" ? icon("check") : item.state === "failed" ? "!" : item.state === "locked" ? icon("lock") : item.step}</span>
+            <span>${item.state === "done" ? icon("check") : item.state === "failed" ? icon("exclaim") : item.state === "locked" ? icon("lock") : item.step}</span>
           </span>
           <span class="stage-text"><b>${escapeHtml(item.name)}</b><small>${escapeHtml(item.line)}</small></span>`;
         return `
@@ -656,7 +656,7 @@ function tuneDrawerHtml(detection) {
             <p class="stage-eyebrow">${t("stage.name_1")}</p>
             <h2 id="stage-drawer-title">${t("stage.tune")}</h2>
           </div>
-          <button class="button compact-button" type="button" data-drawer-close aria-label="${t("common.close")}">×</button>
+          <button class="button compact-button" type="button" data-drawer-close aria-label="${t("common.close")}" title="${t("common.close")}">${icon("x")}</button>
         </header>
         <div class="stage-drawer-body">
           <section>

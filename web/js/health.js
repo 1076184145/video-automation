@@ -1,5 +1,6 @@
 import { API, isAbortError } from "./api.js";
 import { t } from "./i18n.js";
+import { icon } from "./icons.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { errorState, loadingState } from "./ui-states.js";
 import { escapeHtml } from "./utils.js";
@@ -278,7 +279,7 @@ export function renderHealthPayloadForTest(payload = {}) {
       </div>
     </section>
     <section class="panel health-overview ${ready ? "ready" : "needs-attention"}">
-      <div class="health-overview-icon" aria-hidden="true">${ready ? "✓" : "!"}</div>
+      <div class="health-overview-icon" aria-hidden="true">${ready ? icon("check") : icon("exclaim")}</div>
       <div class="health-overview-copy">
         <span class="eyebrow">${ready ? t("health.ready") : requiredMissing.length ? t("health.missing") : t("health.attention")}</span>
         <h2>${escapeHtml(title)}</h2>
