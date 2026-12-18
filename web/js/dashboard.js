@@ -5,7 +5,7 @@ import { eventHub } from "./event-hub.js";
 import { errorHintHtml } from "./error-hints.js";
 import { icon } from "./icons.js";
 import { groupVideos, stageHref, videoPhase } from "./flow.js";
-import { t, uiLocale } from "./i18n.js";
+import { t, tCount, uiLocale } from "./i18n.js";
 import { cardGroup, compareJobs, groupedBatches, MAX_RENDERED_JOBS, renderJobCard, renderJobCollection, renderStageTrack } from "./job-card.js";
 import { animateContentRefresh, removeWithMotion } from "./motion.js";
 import { showToast } from "./toast.js";
@@ -398,7 +398,7 @@ function updateHealth(health) {
     return;
   }
   const missing = missingChecks.map((check) => check.name).join(", ");
-  const message = t("dashboard.health_missing_count").replace("{count}", String(missingChecks.length));
+  const message = tCount("dashboard.health_missing_count", missingChecks.length);
   target.innerHTML = dashboardHealthBanner(message, "danger", `${t("health.missing")}: ${missing || "unknown"}`);
 }
 

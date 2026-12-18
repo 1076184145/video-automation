@@ -30,6 +30,15 @@ export function t(key) {
   return dictionaries[currentLanguage][key] || en[key] || key;
 }
 
+/**
+ * A "{count} …" message: `<key>_one` when the UI language's plural rules call 1 a singular (English: "1 setup
+ * issue"), otherwise `key`. Chinese has no singular form, so it always takes `key`.
+ */
+export function tCount(key, count) {
+  const one = new Intl.PluralRules(uiLocale()).select(count) === "one" ? dictionaries[currentLanguage][`${key}_one`] : "";
+  return (one || t(key)).replace("{count}", String(count));
+}
+
 export function localizedErrorMessage(error, fallback = "") {
   const code = String(error?.payload?.error?.code || "").trim();
   if (code) {

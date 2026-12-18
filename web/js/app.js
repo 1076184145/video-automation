@@ -1,6 +1,6 @@
 import { API } from "./api.js";
 import { installActivityBar } from "./activity-bar.js";
-import { language, setLanguage, t } from "./i18n.js";
+import { language, setLanguage, t, tCount } from "./i18n.js";
 import { addRoute, lazyView, startRouter } from "./router.js";
 import { icon } from "./icons.js";
 import { installBrowserNotifications } from "./notifications.js";
@@ -121,7 +121,7 @@ function renderHealthPill() {
     return;
   }
   const { tone, count } = healthState;
-  const label = tone === "ok" ? t("health.pill_ready") : t("health.pill_issues").replace("{count}", String(count));
+  const label = tone === "ok" ? t("health.pill_ready") : tCount("health.pill_issues", count);
   pill.hidden = false;
   pill.className = `health-pill ${tone}`;
   pill.title = label;
