@@ -20,6 +20,10 @@ const LOG_TAIL_BYTES = 64 * 1024;
 const LOG_KEEP_CHARS = 256 * 1024;
 const LOG_JOB_LIMIT = 30;
 
+// Why the Log tab shows the job it does, weakest reason first. `final` is the user's own choice, or the dock's once
+// the queue has answered.
+const PICK = { none: 0, waiting: 1, newest: 2, page: 3, running: 4, final: 5 };
+
 export function installActivityBar(root) {
   if (!root) return () => {};
   const saved = readSaved();
@@ -29,15 +33,20 @@ export function installActivityBar(root) {
     queue: { paused: false, items: [] },
     queueKey: "",
     queueError: "",
+    queueLoaded: false,
     jobs: new Map(),
+    jobsLoaded: false,
+    jobsFailed: false,
     needsYou: -1,
     log: createLogState(),
+    logPick: PICK.none,
   };
   let queueTimer = null;
   let logTimer = null;
   let jobsTimer = null;
   let eventUnsubscribers = [];
   let queueVersion = 0;
+  let logPoll = 0;
   let renderedLogText = null;
 
   root.innerHTML = shellHtml();
@@ -143,6 +152,7 @@ export function installActivityBar(root) {
       if (version !== queueVersion) return;
       state.queue = next && typeof next === "object" ? next : { paused: false, items: [] };
       state.queueError = "";
+      state.queueLoaded = true;
     } catch (error) {
       if (version !== queueVersion || isAbortError(error)) return;
       state.queueError = error?.message || t("common.error");
@@ -171,6 +181,7 @@ export function installActivityBar(root) {
         const name = jobName(job);
         state.jobs.set(name, { ...(previous.get(name) || {}), ...job, files: job.files || previous.get(name)?.files });
       }
+      state.jobsLoaded = true;
     } else {
       for (const job of list) {
         const name = jobName(job);
@@ -196,8 +207,10 @@ export function installActivityBar(root) {
       const jobs = await API.getJobs({ timeout: 15000, retries: 0 });
       if (Array.isArray(jobs)) mergeJobs(jobs, { replace: true });
       renderStrip();
-      if (state.tab === "log" && state.expanded) syncLogOptions();
-    } catch {}
+    } catch {
+      state.jobsFailed = true;
+    }
+    if (state.tab === "log" && state.expanded) syncLogOptions();
   }
 
   function startEvents() {
@@ -233,20 +246,53 @@ export function installActivityBar(root) {
     for (const item of activeItems()) add(item.job_name);
     const pageJob = currentPageJob();
     if (pageJob) add(pageJob);
-    [...state.jobs.values()]
-      .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")))
-      .forEach((job) => add(jobName(job)));
+    newestJobs().forEach((job) => add(jobName(job)));
     return names;
   }
 
+  function newestJobs() {
+    return [...state.jobs.values()].sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+  }
+
+  /** The log to show when nobody chose one, and why: the running job, else the open page's, else the newest. */
   function defaultLogJob() {
-    const running = activeItems().find((item) => item.status === "running");
-    return running?.job_name || currentPageJob() || logChoices()[0] || "";
+    const items = activeItems().filter((item) => item.job_name);
+    const running = items.find((item) => item.status === "running");
+    if (running) return { job: running.job_name, pick: PICK.running };
+    const pageJob = currentPageJob();
+    if (pageJob) return { job: pageJob, pick: PICK.page };
+    const newest = newestJobs()[0];
+    if (newest) return { job: jobName(newest), pick: PICK.newest };
+    // An entry that only waits in the queue may have no log yet: it counts once the job list has nothing better.
+    if (items.length && (state.jobsLoaded || state.jobsFailed)) return { job: items[0].job_name, pick: PICK.waiting };
+    return { job: "", pick: PICK.none };
+  }
+
+  /**
+   * Pick the log to show while the dock starts up; true when that changed the job. The queue, the job list and the
+   * event stream answer in any order, so an early pick is provisional: it shows at once, and a better reason
+   * replaces it until the queue has answered. After that, and after any choice by the user, refreshes keep the job.
+   */
+  function autoPickLogJob({ render = true } = {}) {
+    if (state.logPick === PICK.final) return false;
+    const { job, pick } = defaultLogJob();
+    const better = pick > state.logPick || (pick === PICK.page && state.logPick === PICK.page);
+    const changed = better && job !== state.log.job;
+    if (better) state.logPick = pick;
+    if (state.queueLoaded && state.logPick > (state.jobsLoaded ? PICK.none : PICK.waiting)) state.logPick = PICK.final;
+    if (changed) selectLogJob(job, { render });
+    return changed;
+  }
+
+  /** The user's own choice, which no later answer overrides. */
+  function chooseLogJob(name, options) {
+    state.logPick = PICK.final;
+    selectLogJob(name, options);
   }
 
   function renderLogPanel() {
-    if (!state.log.job) selectLogJob(defaultLogJob(), { render: false });
-    const choices = logChoices();
+    autoPickLogJob({ render: false });
+    const choices = state.log.job ? logChoices() : [];
     logMount.innerHTML = `
       <div class="activity-log-head">
         <label class="activity-log-job">
@@ -266,13 +312,9 @@ export function installActivityBar(root) {
   }
 
   function syncLogOptions() {
-    // A Log tab restored open on reload renders before the queue and jobs arrive, with no job to tail yet:
-    // pick the default one as soon as there is one, which renders the panel and starts polling.
-    if (!state.log.job) {
-      const job = defaultLogJob();
-      if (job) selectLogJob(job);
-      return;
-    }
+    // A Log tab restored open on reload renders before the queue and jobs arrive, with no job to tail yet. A new
+    // pick renders the whole panel, options included, and starts polling.
+    if (autoPickLogJob() || !state.log.job) return;
     const select = logMount.querySelector("[data-log-job]");
     if (!select) return;
     const choices = logChoices();
@@ -323,15 +365,18 @@ export function installActivityBar(root) {
   async function pollLog() {
     clearTimeout(logTimer);
     if (!state.expanded || state.tab !== "log" || !state.log.job || document.visibilityState !== "visible") return;
-    const job = state.log.job;
+    // Only the latest poll counts. One still in flight when the job changes or the panel renders again must neither
+    // apply its bytes (a second time) nor schedule the next poll (a second loop).
+    const poll = ++logPoll;
     const token = state.log.token;
+    const stale = () => poll !== logPoll || state.log.token !== token;
     try {
-      const chunk = await fetchLogChunk(job, state.log);
-      if (state.log.token !== token || state.log.job !== job) return;
+      const chunk = await fetchLogChunk(state.log.job, state.log);
+      if (stale()) return;
       applyLogChunk(state.log, chunk);
       state.log.error = "";
     } catch (error) {
-      if (state.log.token !== token) return;
+      if (stale()) return;
       state.log.loaded = true;
       state.log.error = error?.status === 404 ? t("activity.log_missing") : (error?.message || t("common.error"));
     }
@@ -358,7 +403,7 @@ export function installActivityBar(root) {
   };
 
   const handleLogChange = (event) => {
-    if (event.target.matches?.("[data-log-job]")) selectLogJob(event.target.value);
+    if (event.target.matches?.("[data-log-job]")) chooseLogJob(event.target.value);
     if (event.target.matches?.("[data-log-follow]")) {
       state.log.follow = event.target.checked;
       if (state.log.follow) renderLogText(true);
@@ -380,7 +425,7 @@ export function installActivityBar(root) {
 
   function openLog(name) {
     state.tab = "log";
-    if (name) selectLogJob(name, { render: false });
+    if (name) chooseLogJob(name, { render: false });
     setExpanded(true, { force: true });
   }
 
