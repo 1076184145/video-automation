@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -42,7 +43,7 @@ from .jobs import (
     normalize_source_path,
 )
 from .profiles import job_encoder_override
-from .library_api import attach_job_context, automation_repository_for
+from .library_api import apply_job_context, automation_repository_for, validate_job_context
 from .media import run_command
 from .routing import RouteMatch
 from .runtime_config import snapshot_runtime_settings
@@ -157,6 +158,17 @@ def _capture_streams(info: dict[str, Any], kind: str) -> list[dict[str, Any]]:
             continue
         matches.append(stream)
     return matches
+
+
+@dataclass(frozen=True)
+class _PreparedProcess:
+    payload: dict[str, Any]
+    source: Path
+    flow: dict[str, Any]
+    force: bool
+    priority: int
+    context: dict[str, str | None]
+    recipe: dict[str, Any] | None
 
 
 class SystemRoutes:
@@ -293,7 +305,7 @@ class SystemRoutes:
         if payload is None:
             return
         try:
-            job, status, queue_item = self._submit_process_payload(payload)
+            job, status, queue_item = self._submit_prepared_process(self._prepare_process_payload(payload))
         except ValueError as exc:
             self._json({"error": str(exc)}, status=400)
             return
@@ -310,7 +322,7 @@ class SystemRoutes:
         raw_items = payload.get("items")
         if raw_items is None:
             raw_paths = payload.get("paths") or []
-            raw_items = [{"path": path} for path in raw_paths]
+            raw_items = [{"path": path} for path in raw_paths] if isinstance(raw_paths, list) else []
         if not isinstance(raw_items, list) or not raw_items:
             self._json({"error": "items must be a non-empty list"}, status=400)
             return
@@ -322,7 +334,7 @@ class SystemRoutes:
             return
         batch_id = f"batch-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
         batch_size = len(raw_items)
-        item_payloads: list[dict[str, Any]] = []
+        prepared_items: list[_PreparedProcess] = []
         flow_keys: set[tuple[str, int]] = set()
         for batch_index, raw_item in enumerate(raw_items, start=1):
             if isinstance(raw_item, str):
@@ -341,14 +353,10 @@ class SystemRoutes:
             item_payload["batch_id"] = batch_id
             item_payload["batch_index"] = batch_index
             item_payload["batch_size"] = batch_size
-            # Check every item's flow link and encoder override before any job is created, so a bad item does not
-            # leave the items before it queued. Two items may not claim the same stage of one flow.
+            # Complete validation of the entire batch before the first write.
             try:
-                flow = flow_fields_from_payload(settings.jobs_dir, item_payload)
-                if flow:
-                    flow_job_payload(item_payload)
-                job_encoder_override(item_payload.get("render_video_encoder"))
-                _force_new(item_payload)
+                prepared = self._prepare_process_payload(item_payload)
+                flow = prepared.flow
             except ValueError as exc:
                 self._json({"error": f"item {batch_index}: {exc}"}, status=400)
                 return
@@ -358,11 +366,11 @@ class SystemRoutes:
                     self._json({"error": f"item {batch_index}: flow_id repeats another item's flow stage"}, status=400)
                     return
                 flow_keys.add(key)
-            item_payloads.append(item_payload)
+            prepared_items.append(prepared)
         jobs: list[dict[str, Any]] = []
-        for item_payload in item_payloads:
+        for prepared in prepared_items:
             try:
-                job, status, queue_item = self._submit_process_payload(item_payload)
+                job, status, queue_item = self._submit_prepared_process(prepared)
             except ValueError as exc:
                 self._json({"error": str(exc)}, status=400)
                 return
@@ -383,14 +391,17 @@ class SystemRoutes:
             status=202,
         )
 
-    def _submit_process_payload(
-        self,
-        payload: dict[str, Any],
-    ) -> tuple[Job, int, dict[str, Any] | None]:
+    def _prepare_process_payload(self, payload: dict[str, Any]) -> _PreparedProcess:
         settings = self.api_context.settings
         source = payload.get("path") or payload.get("source_path")
-        if not source:
+        if not isinstance(source, str) or not source.strip().strip("\"'").strip():
             raise ValueError("missing path")
+        if "\x00" in source:
+            raise ValueError("invalid path")
+        try:
+            source_path = normalize_source_path(source).resolve()
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(str(exc)) from exc
         if "unattended_highlights" in payload and type(payload["unattended_highlights"]) is not bool:
             raise ValueError("unattended_highlights must be a JSON boolean")
         flow = flow_fields_from_payload(settings.jobs_dir, payload)
@@ -400,57 +411,64 @@ class SystemRoutes:
         if payload.get("unattended_highlights", getattr(settings, "unattended_highlights_enabled", False)) and payload.get("skip_transcribe"):
             raise ValueError("Unattended highlights require transcription")
         job_encoder_override(payload.get("render_video_encoder"))
-        force = bool(payload.get("force", False))
-        # force_new: a new job even when this file has one in this mode ("Bring back another edit" of an MP4 exported
-        # over the same path); unlike force, it does not make the new job's pipeline recompute on a durable retry.
-        new_job = force or _force_new(payload)
-        # From "is there a job?" through queueing it, identical requests take turns: the second finds the first's job.
-        with job_creation_lock(settings.jobs_dir):
-            return self._create_and_queue_job(payload, source, flow, force=new_job)
-
-    def _create_and_queue_job(
-        self,
-        payload: dict[str, Any],
-        source: Any,
-        flow: dict[str, Any],
-        *,
-        force: bool,
-    ) -> tuple[Job, int, dict[str, Any] | None]:
-        settings = self.api_context.settings
-        queue_repository = self.api_context.queue_repository
-        try:
-            source_path = normalize_source_path(str(source))
-            job_args = {
-                "batch_id": bounded_text(payload.get("batch_id"), 80) or None,
-                "batch_index": safe_int(payload.get("batch_index")),
-                "batch_size": safe_int(payload.get("batch_size")),
-                **flow,
-            }
-            # Reuse matches the file and its mode: the same stage of the same flow (and, for a finish, the same rough
-            # cut), or an unlinked (Full Auto) job.
-            job = create_job(settings, source_path, force=force, **job_args)
-        except OSError as exc:
-            raise ValueError(str(exc)) from exc
-        attach_job_context(settings, job, payload)
-        if job.status in TERMINAL_STATUSES and not force:
-            return job, 200, queue_repository.get_by_job(job.job_dir.name)
-        if job.status != "pending" and not force:
-            return job, 202, queue_repository.get_by_job(job.job_dir.name)
-        job.set_status("queued")
-        queued_payload = dict(payload)
-        queued_payload.pop("force_new", None)
-        queued_payload["path"] = str(job.source_path)
-        queued_payload["_runtime_settings_snapshot"] = snapshot_runtime_settings(settings)
-        recipe_id = str(queued_payload.get("recipe_id") or "").strip()
+        new_job = _force_new(payload) or bool(payload.get("force", False))
+        raw_priority = payload.get("priority")
+        if raw_priority is None or raw_priority == "":
+            raw_priority = 0
+        priority = safe_int(raw_priority) if type(raw_priority) in (int, str) else None
+        if priority is None or not -(2**63) <= priority < 2**63:
+            raise ValueError("priority must be a signed 64-bit integer")
+        context = validate_job_context(settings, payload)
+        recipe_id = context.get("recipe_id")
+        recipe = None
         if recipe_id:
             recipe = automation_repository_for(settings).get_recipe(recipe_id)
             if recipe is None:
                 raise ValueError(f"recipe not found: {recipe_id}")
-            queued_payload["_recipe_snapshot"] = recipe
+        return _PreparedProcess(payload, source_path, flow, new_job, priority, context, recipe)
+
+    def _submit_prepared_process(self, prepared: _PreparedProcess) -> tuple[Job, int, dict[str, Any] | None]:
+        # Serialize reuse and enqueue so identical requests find the same queue entry.
+        with job_creation_lock(self.api_context.settings.jobs_dir):
+            return self._create_and_queue_job(prepared)
+
+    def _create_and_queue_job(self, prepared: _PreparedProcess) -> tuple[Job, int, dict[str, Any] | None]:
+        settings = self.api_context.settings
+        queue_repository = self.api_context.queue_repository
+        payload = prepared.payload
+        try:
+            job_args = {
+                "batch_id": bounded_text(payload.get("batch_id"), 80) or None,
+                "batch_index": safe_int(payload.get("batch_index")),
+                "batch_size": safe_int(payload.get("batch_size")),
+                **prepared.flow,
+            }
+            # Reuse matches the file and its mode: the same stage of the same flow (and, for a finish, the same rough
+            # cut), or an unlinked (Full Auto) job.
+            job = create_job(settings, prepared.source, force=prepared.force, **job_args)
+        except OSError as exc:
+            raise ValueError(str(exc)) from exc
+        apply_job_context(settings, job, prepared.context)
+        if job.status != "pending" and not prepared.force:
+            existing = queue_repository.get_by_job(job.job_dir.name)
+            if job.status in TERMINAL_STATUSES:
+                return job, 200, existing
+            # Older versions could mark a job queued before rejecting its recipe.
+            if job.status != "queued" or existing is not None:
+                return job, 202, existing
+        if job.status != "queued":
+            job.set_status("queued")
+        queued_payload = dict(payload)
+        queued_payload.pop("force_new", None)
+        queued_payload["path"] = str(job.source_path)
+        queued_payload["_runtime_settings_snapshot"] = snapshot_runtime_settings(settings)
+        queued_payload.pop("_recipe_snapshot", None)
+        if prepared.recipe is not None:
+            queued_payload["_recipe_snapshot"] = prepared.recipe
         queue_item = queue_repository.enqueue(
             job.job_dir.name,
             queued_payload,
-            priority=int(payload.get("priority") or 0),
+            priority=prepared.priority,
         )
         return job, 202, queue_item
 
