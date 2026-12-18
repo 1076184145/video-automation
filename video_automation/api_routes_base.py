@@ -308,18 +308,29 @@ class CoreHTTPRoutes:
             return None
         return job_dir
 
-    def _send_job_file(self, job_name: str, filename: str, query: str = "") -> None:
+    def _safe_job_file(self, job_name: str, filename: str) -> Path | None:
+        """The resolved path of a file in a job's directory, or None once the error response is sent.
+
+        Links are followed before the containment check, so callers must open the returned path. One that leads out
+        of the directory, or that cannot be resolved, is a 400; a missing file is a 404.
+        """
         job_dir = self._safe_job_dir(job_name)
         if job_dir is None:
-            return
-        path = (job_dir / filename).resolve()
+            return None
         try:
+            path = (job_dir / filename).resolve()
             path.relative_to(job_dir)
-        except ValueError:
+        except (OSError, RuntimeError, ValueError):
             self._json({"error": "invalid file"}, status=400)
-            return
+            return None
         if not path.is_file():
             self._json({"error": "file not found"}, status=404)
+            return None
+        return path
+
+    def _send_job_file(self, job_name: str, filename: str, query: str = "") -> None:
+        path = self._safe_job_file(job_name, filename)
+        if path is None:
             return
         content_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
         self._send_file(path, content_type, attachment=("download=1" in query))
@@ -334,12 +345,8 @@ class CoreHTTPRoutes:
         ``X-Log-Reset: 1`` tells the client to replace what it shows. ``X-Log-Start`` is the offset of the first
         byte sent and ``X-Log-Size`` the log's size when it was read.
         """
-        job_dir = self._safe_job_dir(job_name)
-        if job_dir is None:
-            return
-        path = job_dir / "job.log"
-        if not path.is_file():
-            self._json({"error": "file not found"}, status=404)
+        path = self._safe_job_file(job_name, "job.log")
+        if path is None:
             return
         params = parse_qs(query)
         offset = _query_int(params, "offset")

@@ -1,9 +1,12 @@
 """GET /jobs/<job>/log: the activity dock's job.log tail answers 200 for every poll, so the browser logs no 416."""
 from __future__ import annotations
 
+import json
+import os
 import threading
 from dataclasses import replace
 from http.client import HTTPConnection
+from pathlib import Path
 
 import pytest
 
@@ -180,6 +183,69 @@ def test_missing_log_and_bad_job(get, make_job):
     assert get("/jobs/job-without-log/log")[0] == 404
     assert get("/jobs/no-such-job/log")[0] == 404
     assert get("/jobs/..%2F..%2Fetc/log")[0] == 400
+
+
+@pytest.fixture
+def link_log(log):
+    """Replace job.log with a link. Windows needs Developer Mode or an elevated account for that; without either the
+    link tests cannot run there, and CI's VA_TESTS_FORBID_SKIPS turns the skip into a failure."""
+
+    def link(target):
+        log.unlink()
+        try:
+            os.symlink(target, log)
+        except OSError as error:
+            pytest.skip(f"this account cannot create symbolic links: {error}")
+
+    return link
+
+
+@pytest.mark.parametrize("route", ["/log", "/log?offset=0", "/files/job.log"])
+def test_a_log_link_out_of_the_job_folder_is_rejected(get, link_log, tmp_path, route):
+    outside = tmp_path / "outside" / "job.log"
+    outside.parent.mkdir()
+    outside.write_bytes(b"synthetic text outside the job folder\n")
+    link_log(outside)
+    status, headers, body = get("/jobs/job-log-tail" + route)
+    assert (status, json.loads(body)) == (400, {"error": "invalid file"})
+    assert "x-log-size" not in headers
+
+
+def test_a_log_link_inside_the_job_folder_is_served(get, log, link_log):
+    target = log.with_name("job.20261218.log")
+    target.write_bytes(b"linked\n")
+    link_log(target)
+    assert tail(get) == (0, 7, True, b"linked\n")
+    target.unlink()
+    assert get("/jobs/job-log-tail/log")[0] == 404
+
+
+@pytest.mark.parametrize("error", [OSError, RuntimeError, ValueError])
+@pytest.mark.parametrize("route", ["/log", "/files/job.log"])
+def test_a_log_path_that_cannot_be_resolved_is_rejected(get, log, monkeypatch, route, error):
+    """A link loop, for example. The client gets an answer, not a dropped connection."""
+    resolve = Path.resolve
+
+    def fail_for_the_log(path, strict=False):
+        if path.name == "job.log":
+            raise error("cannot resolve")
+        return resolve(path, strict)
+
+    monkeypatch.setattr(Path, "resolve", fail_for_the_log)
+    status, _, body = get("/jobs/job-log-tail" + route)
+    assert (status, json.loads(body)) == (400, {"error": "invalid file"})
+
+
+def test_a_log_that_disappears_before_the_read_is_missing(get, log, monkeypatch):
+    open_file = Path.open
+
+    def gone(path, *args, **kwargs):
+        if path.name == "job.log":
+            raise FileNotFoundError(path.name)
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", gone)
+    assert get("/jobs/job-log-tail/log")[0] == 404
 
 
 def test_the_tail_headers_are_exposed(get, log):
