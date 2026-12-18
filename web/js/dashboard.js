@@ -490,10 +490,13 @@ export function renderDashboardJobsForTest(jobs, state = {}) {
         ${renderJobCollection(ready, projectNames)}
       </section>`
     : "";
-  const actionableCount = visible.filter((job) => cardGroup(job) !== "done").length;
-  const actionableContent = actionableCount
+  // The badge counts the rows listed here. With nothing to review while jobs still run, say so briefly; the
+  // "all complete" clear state is for when nothing is running either.
+  const actionableContent = actionable.length
     ? renderJobCollection(actionable, projectNames)
-    : `
+    : processing.length
+      ? `<p class="dashboard-actionable-none">${t("dashboard.actionable_none")}</p>`
+      : `
       <div class="dashboard-clear-state">
         <div>
           <strong>${t("dashboard.clear_title")}</strong>
@@ -534,7 +537,7 @@ export function renderDashboardJobsForTest(jobs, state = {}) {
           <h2>${t("dashboard.actionable")}</h2>
           <p>${t("dashboard.actionable_note")}</p>
         </div>
-        <span class="badge optional">${actionableCount}</span>
+        <span class="badge optional">${actionable.length}</span>
       </div>
       ${actionableContent}
     </section>

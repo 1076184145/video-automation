@@ -911,6 +911,7 @@ kbd {
 .dashboard-clear-state { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) var(--space-4); border: 1px dashed var(--border-hover); border-radius: var(--radius-lg); }
 .dashboard-clear-state strong { color: var(--text-primary); font-weight: 500; }
 .dashboard-clear-state p { margin: 2px 0 0; color: var(--text-muted); font-size: var(--text-xs); }
+.dashboard-actionable-none { margin: 0; padding: var(--space-3) var(--space-4); border: 1px dashed var(--border-hover); border-radius: var(--radius-lg); color: var(--text-muted); font-size: var(--text-sm); }
 
 .dashboard-history { margin-top: 0; padding-top: var(--space-2); border-top: 1px solid var(--border); }
 .dashboard-history > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-2) 2px; color: var(--text-primary); cursor: pointer; list-style: none; }

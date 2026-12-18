@@ -131,6 +131,7 @@ export const zh = {
   "dashboard.no_jobs": "暂无任务",
   "dashboard.progress": "处理进度",
   "dashboard.actionable": "待你审核",
+  "dashboard.actionable_none": "暂时没有需要你审核的内容。",
   "dashboard.actionable_note": "优先处理需要你决策或修复的内容。",
   "dashboard.processing_title": "处理中",
   "dashboard.processing_note": "任务正在本机后台运行。",

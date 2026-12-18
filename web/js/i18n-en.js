@@ -132,6 +132,7 @@ export const en = {
   "dashboard.no_jobs": "No jobs yet",
   "dashboard.progress": "Progress",
   "dashboard.actionable": "Needs review",
+  "dashboard.actionable_none": "Nothing needs your review right now.",
   "dashboard.actionable_note": "Review decisions and fixes that need your attention.",
   "dashboard.processing_title": "Processing",
   "dashboard.processing_note": "These jobs are running locally in the background.",
