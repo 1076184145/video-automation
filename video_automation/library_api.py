@@ -210,7 +210,30 @@ def _publish_connector_policy_error(
     return None
 
 
+def validate_job_context(settings: Any, payload: dict[str, Any]) -> dict[str, str | None]:
+    """Resolve explicit changes and project defaults without indexing a job or creating snapshots."""
+    context = {
+        key: str(payload[key] or "").strip() or None
+        for key in ("project_id", "creator_kit_id", "recipe_id") if key in payload
+    }
+    project_id = context.get("project_id")
+    if project_id:
+        project = repository_for(settings).get_project(project_id)
+        if project is None:
+            raise ValueError("project not found")
+        if not context.get("creator_kit_id") and project.get("default_kit_id"):
+            context["creator_kit_id"] = project["default_kit_id"]
+    kit_id = context.get("creator_kit_id")
+    if kit_id and repository_for(settings).get_creator_kit(kit_id) is None:
+        raise ValueError("creator kit not found")
+    return context
+
+
 def attach_job_context(settings: Any, job: Any, payload: dict[str, Any]) -> dict[str, Any]:
+    return apply_job_context(settings, job, validate_job_context(settings, payload))
+
+
+def apply_job_context(settings: Any, job: Any, context: dict[str, str | None]) -> dict[str, Any]:
     repository = repository_for(settings)
     job_name = Path(job.job_dir).name
     repository.index_job(
@@ -222,41 +245,18 @@ def attach_job_context(settings: Any, job: Any, payload: dict[str, Any]) -> dict
         updated_at=str(job.updated_at),
     )
     current = repository.get_indexed_job(job_name) or {}
-    context_keys = {"project_id", "creator_kit_id", "recipe_id"}
-    if not context_keys.intersection(payload):
+    if not context:
         return current
-
-    project_id = (
-        str(payload.get("project_id") or "").strip() or None
-        if "project_id" in payload
-        else current.get("project_id")
-    )
-    creator_kit_id = str(payload.get("creator_kit_id") or "").strip() or None
-    recipe_id = (
-        str(payload.get("recipe_id") or "").strip() or None
-        if "recipe_id" in payload
-        else current.get("recipe_id")
-    )
-
-    project = repository.get_project(project_id) if project_id else None
-    if project_id and project is None:
-        raise ValueError("project not found")
-    if not creator_kit_id and project and "project_id" in payload:
-        creator_kit_id = project.get("default_kit_id") or None
-    if creator_kit_id and repository.get_creator_kit(creator_kit_id) is None:
-        raise ValueError("creator kit not found")
-
     snapshot_id = current.get("creator_kit_snapshot_id")
-    if "creator_kit_id" in payload or ("project_id" in payload and creator_kit_id):
-        snapshot_id = repository.snapshot_creator_kit(creator_kit_id)["id"] if creator_kit_id else None
-
-    attached = repository.assign_job(
+    if "creator_kit_id" in context:
+        kit_id = context["creator_kit_id"]
+        snapshot_id = repository.snapshot_creator_kit(kit_id)["id"] if kit_id else None
+    return repository.assign_job(
         job_name,
-        project_id=project_id,
+        project_id=context.get("project_id", current.get("project_id")),
         creator_kit_snapshot_id=snapshot_id,
-        recipe_id=recipe_id,
-    )
-    return attached or {}
+        recipe_id=context.get("recipe_id", current.get("recipe_id")),
+    ) or {}
 
 
 def job_library_fields(settings: Any, job_name: str) -> dict[str, Any]:
