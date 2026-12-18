@@ -196,6 +196,7 @@ export function installActivityBar(root) {
       const jobs = await API.getJobs({ timeout: 15000, retries: 0 });
       if (Array.isArray(jobs)) mergeJobs(jobs, { replace: true });
       renderStrip();
+      if (state.tab === "log" && state.expanded) syncLogOptions();
     } catch {}
   }
 
@@ -205,6 +206,7 @@ export function installActivityBar(root) {
       eventHub.subscribe("hello", (payload) => {
         if (Array.isArray(payload?.jobs)) mergeJobs(payload.jobs, { replace: true });
         renderStrip();
+        if (state.tab === "log" && state.expanded) syncLogOptions();
       }),
       eventHub.subscribe("job", (job) => {
         if (!job?.job_dir) return;
@@ -264,6 +266,13 @@ export function installActivityBar(root) {
   }
 
   function syncLogOptions() {
+    // A Log tab restored open on reload renders before the queue and jobs arrive, with no job to tail yet:
+    // pick the default one as soon as there is one, which renders the panel and starts polling.
+    if (!state.log.job) {
+      const job = defaultLogJob();
+      if (job) selectLogJob(job);
+      return;
+    }
     const select = logMount.querySelector("[data-log-job]");
     if (!select) return;
     const choices = logChoices();
