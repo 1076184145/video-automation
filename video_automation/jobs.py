@@ -276,28 +276,7 @@ def find_existing_job(
             continue
         stored = stored_flow_fields(data)
         if (stored["flow_id"], stored["flow_stage"], stored["parent_job"]) == wanted:
-            return Job(
-                source_path=Path(data["source_path"]),
-                # Trust the state file location, not the serialized job_dir.
-                # A tampered job.json should not redirect API file
-                # enumeration or future saves outside the jobs directory.
-                job_dir=state_path.parent,
-                batch_id=data.get("batch_id"),
-                batch_index=data.get("batch_index"),
-                batch_size=data.get("batch_size"),
-                **stored,
-                status=data.get("status", "pending"),
-                error=data.get("error"),
-                error_advice=data.get("error_advice") if isinstance(data.get("error_advice"), dict) else None,
-                created_at=data.get("created_at") or datetime.now().isoformat(timespec="seconds"),
-                updated_at=data.get("updated_at") or datetime.now().isoformat(timespec="seconds"),
-                current_stage=data.get("current_stage"),
-                stage_progress=data.get("stage_progress"),
-                stage_message=data.get("stage_message"),
-                stage_started_at=data.get("stage_started_at"),
-                stage_estimate_seconds=data.get("stage_estimate_seconds"),
-                state_version=int(data.get("state_version") or 0),
-            )
+            return _job_from_state(state_path, data, stored)
     return None
 
 
@@ -377,32 +356,46 @@ def safe_job_dir(jobs_dir: Path, job_name: str) -> Path | None:
 def load_job(state_path: Path) -> Job | None:
     try:
         data = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError):
         return None
+    if not isinstance(data, dict) or not isinstance(data.get("source_path"), str):
+        return None
+    return _job_from_state(state_path, data, stored_flow_fields(data))
+
+
+def _job_from_state(state_path: Path, data: dict[str, Any], flow: dict[str, Any]) -> Job:
+    """Use the same metadata fallbacks for listing and reusing a saved job."""
     try:
-        return Job(
-            source_path=Path(data["source_path"]),
-            # The caller selected this state file; keep the job rooted beside
-            # it even if a stale or tampered payload contains another job_dir.
-            job_dir=state_path.parent,
-            batch_id=data.get("batch_id"),
-            batch_index=data.get("batch_index"),
-            batch_size=data.get("batch_size"),
-            **stored_flow_fields(data),
-            status=data.get("status", "pending"),
-            error=data.get("error"),
-            error_advice=data.get("error_advice") if isinstance(data.get("error_advice"), dict) else None,
-            created_at=data.get("created_at") or datetime.now().isoformat(timespec="seconds"),
-            updated_at=data.get("updated_at") or datetime.now().isoformat(timespec="seconds"),
-            current_stage=data.get("current_stage"),
-            stage_progress=data.get("stage_progress"),
-            stage_message=data.get("stage_message"),
-            stage_started_at=data.get("stage_started_at"),
-            stage_estimate_seconds=data.get("stage_estimate_seconds"),
-            state_version=int(data.get("state_version") or 0),
-        )
-    except (TypeError, KeyError):
-        return None
+        version = int(data.get("state_version") or 0)
+    except (TypeError, ValueError, OverflowError):
+        version = 0
+
+    # Unknown dates sort last instead of making an old job look newly created.
+    created = data.get("created_at")
+    updated = data.get("updated_at")
+    created = created if isinstance(created, str) else ""
+    updated = updated if isinstance(updated, str) and updated else created
+    return Job(
+        source_path=Path(data["source_path"]),
+        # The caller selected this state file; keep the job rooted beside
+        # it even if a stale or tampered payload contains another job_dir.
+        job_dir=state_path.parent,
+        batch_id=data.get("batch_id"),
+        batch_index=data.get("batch_index"),
+        batch_size=data.get("batch_size"),
+        **flow,
+        status=data.get("status", "pending"),
+        error=data.get("error"),
+        error_advice=data.get("error_advice") if isinstance(data.get("error_advice"), dict) else None,
+        created_at=created,
+        updated_at=updated,
+        current_stage=data.get("current_stage"),
+        stage_progress=data.get("stage_progress"),
+        stage_message=data.get("stage_message"),
+        stage_started_at=data.get("stage_started_at"),
+        stage_estimate_seconds=data.get("stage_estimate_seconds"),
+        state_version=version,
+    )
 
 
 def list_jobs(settings: Settings) -> list[Job]:

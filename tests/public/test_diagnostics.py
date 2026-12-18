@@ -405,7 +405,8 @@ def test_one_damaged_job_keeps_the_other_names_hidden(settings, logs, make_job):
     job.save()
     broken = settings.jobs_dir / "Broken Holiday Job"
     broken.mkdir()
-    # Readable JSON that the job list cannot load: it raises for every job, not just this one.
+    # A malformed version must not suppress the healthy job's log or either file name's redaction.
+    job.log_path.write_text("failed render marker", encoding="utf8")
     (broken / "job.json").write_text('{"source_path": "D:/Clips/Broken Holiday.mp4", "state_version": "corrupt"}')
     logs.write_text("\n".join([
         "Loaded My Wedding 2024.mp4 from the library",
@@ -413,12 +414,24 @@ def test_one_damaged_job_keeps_the_other_names_hidden(settings, logs, make_job):
         "Job Broken Holiday Job failed",
     ]), encoding="utf8")
     text = diagnostics.report(settings)["markdown"]
-    assert "- Job log unavailable (ValueError)" in text and "Job list unavailable" not in text
+    assert "failed render marker" in text
+    assert "Job log unavailable" not in text and "Job list unavailable" not in text
     assert not [name for name in ("Wedding", "Broken", "Holiday") if name in text], text
     assert text.count(".mp4 from the library") == 2
     (broken / "job.json").write_text("{not json")
     text = diagnostics.report(settings)["markdown"]
     assert "Wedding" not in text and "Broken Holiday Job" not in text
+
+
+def test_failed_job_lookup_preserves_redacted_worker_log(settings, logs, monkeypatch):
+    def broken_lookup(_settings):
+        raise ValueError("private details")
+
+    monkeypatch.setattr(diagnostics, "list_jobs", broken_lookup)
+    logs.write_text("worker marker token=FAKE", encoding="utf8")
+    text = diagnostics.report(settings)["markdown"]
+    assert "- Job log unavailable (ValueError)" in text and "worker marker" in text
+    assert "private details" not in text and "FAKE" not in text
 
 
 def test_report_survives_broken_logs(settings, logs, monkeypatch):
