@@ -30,6 +30,9 @@ const { installOfflineBanner } = await import("../../web/js/offline-banner.js");
 const { en } = await import("../../web/js/i18n-en.js");
 const { zh } = await import("../../web/js/i18n-zh.js");
 
+const EN_TEXT = "You appear to be offline. Local features may still work. Some online features may be unavailable.";
+const ZH_TEXT = "当前网络似乎已断开。本地功能可能仍可使用，部分在线功能可能受限。";
+
 const banner = () => ({ hidden: false, textContent: "stale" });
 
 test("online at start: the banner is hidden and empty", () => {
@@ -52,7 +55,7 @@ test("offline and online events show and hide it", () => {
   installOfflineBanner(element, { win, nav: { onLine: true } });
   win.fire("offline");
   assert.equal(element.hidden, false);
-  assert.equal(element.textContent, "Offline: the local service is temporarily unreachable");
+  assert.equal(element.textContent, EN_TEXT);
   win.fire("online");
   assert.equal(element.hidden, true);
   assert.equal(element.textContent, "");
@@ -64,10 +67,10 @@ test("switching the language while offline re-words it live", () => {
   window.fire("offline");
   try {
     i18n.setLanguage("zh");
-    assert.equal(element.textContent, "离线：暂时无法连接本地服务");
+    assert.equal(element.textContent, ZH_TEXT);
     assert.equal(element.hidden, false);
     i18n.setLanguage("en");
-    assert.equal(element.textContent, "Offline: the local service is temporarily unreachable");
+    assert.equal(element.textContent, EN_TEXT);
   } finally {
     i18n.setLanguage("en");
     window.fire("online");
@@ -79,6 +82,12 @@ test("both languages carry the text, each in its own language", () => {
   assert.match(en["app.offline_banner"], /^[\x20-\x7e]+$/, "English is plain ASCII");
   assert.match(zh["app.offline_banner"], /[\u4e00-\u9fff]/, "Chinese is Chinese");
   assert.notEqual(en["app.offline_banner"], zh["app.offline_banner"]);
+});
+
+test("the text never claims that the local service is down", () => {
+  // `offline` is about the network: the API on this computer may well still answer.
+  assert.doesNotMatch(en["app.offline_banner"], /unreachable|service|server|API/i);
+  assert.doesNotMatch(zh["app.offline_banner"], /无法连接|服务|接口/);
 });
 
 test("no English banner text is hard-coded in the stylesheet any more", async () => {

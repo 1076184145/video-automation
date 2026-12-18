@@ -1,7 +1,8 @@
 import { t } from "./i18n.js";
 
 // Offline banner: while the browser reports no network (the window `offline` event), a status line under the top
-// bar says the local service cannot be reached. Its text follows the UI language, also while it is showing.
+// bar says so. That event is about the network, not about the API, which runs on this computer and may well still
+// answer, so the text must not call the local service unreachable. It follows the UI language, also while showing.
 
 /**
  * Drive the banner element (#offline-banner in index.html). Returns the render function, for tests.

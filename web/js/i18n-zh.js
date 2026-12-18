@@ -7,7 +7,7 @@ export const zh = {
   "nav.settings": "设置",
   "app.title": "Video Automation",
   "app.subtitle": "优先处理需要你决策的内容",
-  "app.offline_banner": "离线：暂时无法连接本地服务",
+  "app.offline_banner": "当前网络似乎已断开。本地功能可能仍可使用，部分在线功能可能受限。",
   "projects.title": "项目库",
   "projects.subtitle": "集中管理系列内容、任务和复用配置。",
   "projects.section_note": "按系列组织任务，并为每个项目绑定默认创作者套件。",
