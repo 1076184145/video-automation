@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
+from .cuts import CLICK_SECONDS
 from .io_utils import read_json_file, write_json_atomic
 from . import native_waveform
 
@@ -24,6 +25,8 @@ MEDIA_EXTENSIONS = {".mp4", ".mkv", ".mov", ".flv", ".avi", ".m4v", ".webm", ".m
 NATIVE_WAVEFORM_MAX_BYTES = 512 * 1024 * 1024
 MAX_COMMAND_OUTPUT_BYTES = 4 * 1024 * 1024
 MAX_VISUAL_EVENTS = 10_000
+# The sound track of a recording often stops a little before the picture. A longer rest may be shown without sound on purpose.
+SOUNDLESS_REST_SECONDS = 0.6
 logger = logging.getLogger(__name__)
 SILENCE_START_RE = re.compile(r"silence_start:\s*([\d.]+)")
 SILENCE_END_RE = re.compile(r"silence_end:\s*([\d.]+)\s*\|\s*silence_duration:\s*([\d.]+)")
@@ -645,6 +648,7 @@ def detect_silence(settings: Settings, audio_path: Path, duration: float, silenc
     ], timeout=3600)
     text = "\n".join([result.stdout, result.stderr])
     silences = parse_silence_output(text)
+    _extend_last_silence_over_soundless_rest(silences, audio_path, duration)
     payload = {
         "threshold_db": settings.silence_threshold_db,
         "min_silence_length_seconds": settings.silence_min_length_seconds,
@@ -654,6 +658,22 @@ def detect_silence(settings: Settings, audio_path: Path, duration: float, silenc
     }
     write_json_atomic(silence_path, payload)
     return payload
+
+
+def _extend_last_silence_over_soundless_rest(silences: list[dict[str, float]], audio_path: Path, duration: float) -> None:
+    """Let a pause that lasts to the end of the sound track also cover the short rest of the picture. FFmpeg only sees the
+    sound track, so to the cut planner that rest would be a sound after the pause: a short word to keep."""
+    if not silences:
+        return
+    try:
+        with wave.open(str(audio_path), "rb") as track:
+            sound_end = track.getnframes() / track.getframerate()
+    except (OSError, EOFError, ValueError, wave.Error):
+        return
+    last = silences[-1]
+    if round(sound_end - last["end"], 3) <= CLICK_SECONDS and 0 < round(duration - sound_end, 3) <= SOUNDLESS_REST_SECONDS:
+        last["end"] = round(duration, 3)
+        last["duration"] = round(last["end"] - last["start"], 3)
 
 
 def detect_visual_events(
