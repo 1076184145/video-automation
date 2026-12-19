@@ -269,6 +269,7 @@ export const zh = {
   "quality.advisory": "发布前建议检查",
   "quality.expected": "要求",
   "quality.actual": "当前",
+  "quality.check.cut_plan_empty": "剪辑单没有保留任何片段，因此没有可审核的新视频。",
   "quality.check.render_missing": "需要先生成最终视频或审核预览视频。",
   "quality.check.render_ready": "渲染视频已生成。",
   "quality.check.clip_refinement_required": "剪辑边界检查未通过，需要人工确认。",

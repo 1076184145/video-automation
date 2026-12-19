@@ -293,6 +293,7 @@ export const en = {
   "quality.advisory": "Recommended before publishing",
   "quality.expected": "Expected",
   "quality.actual": "Current",
+  "quality.check.cut_plan_empty": "The cut plan keeps no clips, so there is no current video to approve.",
   "quality.check.render_missing": "A final or review video is required.",
   "quality.check.render_ready": "Rendered video is available.",
   "quality.check.clip_refinement_required": "Clip-boundary checks require manual review.",

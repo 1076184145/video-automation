@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import threading
+from dataclasses import replace
+from http.client import HTTPConnection
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from video_automation.api import create_server
 from video_automation.api_routes_jobs import JobRoutes
 from video_automation.cuts_version import has_empty_cut_plan
 
@@ -108,3 +112,51 @@ def test_empty_plan_rejected_before_queueing_direct_commands(make_job, settings,
     assert routes._json.call_args.kwargs["status"] == 409
     queue.enqueue.assert_not_called()
     assert read_json(job.state_path)["status"] == "needs_review"
+
+
+@pytest.fixture
+def approve(settings):
+    server = create_server(replace(settings, api_host="127.0.0.1", api_port=0), start_queue_worker=False)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+
+    def send(job):
+        client = HTTPConnection(*server.server_address, timeout=10)
+        try:
+            client.request("POST", f"/jobs/{job.job_dir.name}/approve", "{}", {"Content-Type": "application/json"})
+            response = client.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            client.close()
+
+    try:
+        yield send
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+@pytest.mark.parametrize("keeps_a_clip", [False, True])
+def test_the_video_of_an_earlier_plan_cannot_approve_an_empty_one(make_job, run_job, fake_media, approve, keeps_a_clip):
+    job = make_job()
+    (job.job_dir / "manifest.json").write_text(json.dumps({"duration_seconds": 8}), encoding="utf-8")
+    (job.job_dir / "clip_refinement.json").write_text(json.dumps({"status": "accepted"}), encoding="utf-8")
+    (job.job_dir / "final.mp4").write_bytes(b"video of the earlier plan")
+    write_empty_cuts(job.job_dir, 8)
+    if keeps_a_clip:
+        (job.job_dir / "cuts.json").write_text(json.dumps({"clips": [{"start": 0, "end": 8, "keep": True}]}), encoding="utf-8")
+    run_job(
+        job, selected_stages=["render_final"], expand_selected_dependencies=False,
+        render_final_enabled=True, completion_status="needs_review",
+    )
+
+    status, body = approve(job)
+
+    if keeps_a_clip:
+        assert (status, body["status"]) == (200, "done")
+        return
+    assert status == 409
+    assert [item["code"] for item in body["error"]["details"]["blocking"]] == ["cut_plan_empty"]
+    assert read_json(job.state_path)["status"] == "needs_review"
+    assert (job.job_dir / "final.mp4").read_bytes() == b"video of the earlier plan"

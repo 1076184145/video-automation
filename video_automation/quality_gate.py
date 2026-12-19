@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .cuts_version import has_empty_cut_plan
+
 
 def _read_json(path: Path) -> dict[str, Any]:
     try:
@@ -89,6 +91,12 @@ def _check_refinement(context: _GateContext) -> None:
         context.blocking.append(_item(
             "clip_refinement_required", "Clip-boundary checks require manual review.", **details,
         ))
+
+
+def _check_cut_plan(context: _GateContext) -> None:
+    # Nothing is rendered from an empty plan, so a video in the folder is from an earlier one.
+    if has_empty_cut_plan(context.root):
+        context.blocking.append(_item("cut_plan_empty", "The cut plan keeps no clips, so there is no current video to approve."))
 
 
 def _check_render(context: _GateContext) -> None:
@@ -217,7 +225,7 @@ def evaluate_quality_gate(job_dir: Path | str, policy: dict[str, Any] | None = N
         passed=[],
     )
     for check in (
-        _check_refinement, _check_render, _check_duration, _check_aspect,
+        _check_cut_plan, _check_refinement, _check_render, _check_duration, _check_aspect,
         _check_subtitles, _check_cover, _check_loudness,
     ):
         check(context)
