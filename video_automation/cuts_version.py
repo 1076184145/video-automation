@@ -62,6 +62,15 @@ def read_cuts_snapshot(job_dir: Path) -> CutsSnapshot:
     return CutsSnapshot(cuts=parsed, version=hashlib.sha256(raw).hexdigest())
 
 
+def has_empty_cut_plan(job_dir: Path) -> bool:
+    """Only an explicit empty clip list needs review. Let consumers report invalid or missing plans."""
+    try:
+        cuts = read_cuts_snapshot(job_dir).cuts
+    except ValueError:
+        return False
+    return cuts is not None and cuts.get("clips") == []
+
+
 def read_cuts_file_version(job_dir: Path) -> str:
     """The version of cuts.json's exact bytes, without parsing them.
 

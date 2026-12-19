@@ -31,6 +31,7 @@ from .cuts import update_cuts_from_editor
 from .cuts_version import (
     MISSING_CUTS_VERSION,
     CutsVersionConflict,
+    has_empty_cut_plan,
     is_cuts_version,
     read_cuts_snapshot,
     require_cuts_version,
@@ -824,6 +825,9 @@ class JobRoutes:
                 {"error": "another managed task is already active for this job"},
                 status=409,
             )
+            return None
+        if command in {"generate_project_export", "render_translated_subtitles"} and has_empty_cut_plan(job.job_dir):
+            self._json({"error": "No clips to render or export. Review the cuts first."}, status=409)
             return None
         payload = {
             "path": str(job.source_path),
