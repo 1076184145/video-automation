@@ -15,12 +15,11 @@ import json
 import random
 import wave
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Callable
 
 import pytest
 
-from video_automation import cuts, media, native_cuts
+from video_automation import cuts, native_cuts
 from video_automation.clip_evaluator import ExcludedWindow, WordWindow, evaluate_clip_windows
 from video_automation.clip_refinement import refine_clip_boundaries
 from video_automation.clip_state import ClipWindow
@@ -72,8 +71,12 @@ def plan(request, settings, tmp_path, monkeypatch) -> Plan:
     numbers = iter(range(10_000))
 
     def run(silences: list[Range], *, freezes: list[Range] | None = None, duration: float = DURATION, min_gap: float = MIN_GAP,
-            min_clip: float = MIN_CLIP, merge_gap: float = MERGE_GAP) -> list[dict[str, Any]]:
+            min_clip: float = MIN_CLIP, merge_gap: float = MERGE_GAP, sound: float | None = None) -> list[dict[str, Any]]:
         job_dir = write_job(tmp_path / "plans" / str(next(numbers)), silences, freezes, min_gap)
+        if sound is not None:
+            with wave.open(str(job_dir / "audio.wav"), "wb") as track:
+                track.setparams((1, 2, 16000, 0, "NONE", ""))
+                track.writeframes(bytes(2 * round(sound * 16000)))
         return cuts.generate_cuts(job_dir, duration, force=True, min_clip_seconds=min_clip, merge_gap_seconds=merge_gap)["clips"]
 
     return run
@@ -291,35 +294,20 @@ def test_media_without_silence_is_kept_whole(plan):
 
 
 # --- a sound track that ends before the picture ------------------------------------------------------
+# ``sound`` is the length of the job's audio.wav. silence.json holds what FFmpeg finds in it, also in jobs scanned by v0.2.37.
 
 
-@pytest.fixture
-def detect(settings, tmp_path, monkeypatch) -> Callable[..., list[Range]]:
-    """detect_silence for a sound track of ``sound`` seconds in which FFmpeg finds the pauses ``found``."""
-    def run(found: list[Range], sound: float, duration: float) -> list[Range]:
-        audio = tmp_path / "audio.wav"
-        with wave.open(str(audio), "wb") as track:
-            track.setparams((1, 2, 16000, 0, "NONE", ""))
-            track.writeframes(bytes(2 * round(sound * 16000)))
-        lines = [f"silence_start: {start}\nsilence_end: {end} | silence_duration: {round(end - start, 3)}" for start, end in found]
-        monkeypatch.setattr(media, "run_command", lambda *args, **kwargs: SimpleNamespace(stdout="", stderr="\n".join(lines)))
-        silences = media.detect_silence(settings, audio, duration, tmp_path / "silence.json", force=True)["silences"]
-        assert all(item["duration"] == round(item["end"] - item["start"], 3) for item in silences)
-        return bounds(silences)
-
-    return run
-
-
+@pytest.mark.parametrize("freezes", [None, [(0.0, 8.0)]], ids=["sound", "sound-and-still-picture"])
 @pytest.mark.parametrize("rest", [0.1, 0.2, 0.5, 0.6])
-def test_a_silent_recording_whose_sound_ends_first_keeps_nothing(plan, detect, rest):
+def test_a_silent_recording_whose_sound_ends_first_keeps_nothing(plan, rest, freezes):
     # The rest of the picture has no sound at all. It was planned as a short word and rendered as half a second of video.
     sound = round(8.0 - rest, 3)
-    assert plan(detect([(0.0, sound)], sound, 8.0), duration=8.0) == []
+    assert plan([(0.0, sound)], freezes=freezes, duration=8.0, sound=sound) == []
 
 
 @pytest.mark.parametrize("found_until", [7.7, 7.69, 7.6], ids=["to-the-end", "rounded", "click-at-the-end"])
-def test_a_pause_at_the_end_is_cut_to_the_end_of_the_picture(plan, detect, found_until):
-    assert bounds(plan(detect([(4.0, found_until)], 7.7, 8.0), duration=8.0)) == [(0.0, 4.175)]
+def test_a_pause_at_the_end_is_cut_to_the_end_of_the_picture(plan, found_until):
+    assert bounds(plan([(4.0, found_until)], duration=8.0, sound=7.7)) == [(0.0, 4.175)]
 
 
 @pytest.mark.parametrize(
@@ -332,8 +320,8 @@ def test_a_pause_at_the_end_is_cut_to_the_end_of_the_picture(plan, detect, found
         pytest.param([], 7.7, id="no-pause"),
     ],
 )
-def test_other_endings_are_left_as_detected(detect, found, sound):
-    assert detect(found, sound, 8.0) == found
+def test_other_endings_are_planned_as_detected(plan, found, sound):
+    assert plan(found, duration=8.0, sound=sound) == plan(found, duration=8.0)
 
 
 # --- silence and freeze detections -------------------------------------------------------------------

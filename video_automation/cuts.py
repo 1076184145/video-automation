@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 # A sound no longer than this between two pauses is a click, not speech. Keep in step with cuts.rs.
 CLICK_SECONDS = 0.12
+# The sound track of a recording often stops a little before the picture. A longer rest may be shown without sound on purpose.
+SOUNDLESS_REST_SECONDS = 0.6
 
 
 def snap_to_silence_valley(audio_path: str, raw_time: float, is_start: bool, window_sec: float = .3) -> float:
@@ -30,7 +33,6 @@ def snap_to_silence_valley(audio_path: str, raw_time: float, is_start: bool, win
     """
     import math
     import struct
-    import wave
 
     if not math.isfinite(raw_time) or raw_time < 0 or not math.isfinite(window_sec) or not 0 <= window_sec <= 1:
         raise ValueError("Invalid acoustic boundary/search window.")
@@ -135,6 +137,7 @@ def generate_cuts(
         return cached
 
     silence_payload = _read_json(job_dir / "silence.json")
+    _extend_last_silence_over_soundless_rest(silence_payload, job_dir / "audio.wav", duration)
     freeze_payload = _read_json(job_dir / "freeze.json")
     scene_payload = _read_json(job_dir / "scene.json")
     transcript_payload = _read_json(job_dir / "transcript.json")
@@ -317,6 +320,20 @@ def _editor_subtitle_override(clip: dict[str, Any]) -> dict[str, Any]:
 
 def _read_json(path: Path) -> dict[str, Any]:
     return read_json_file(path) or {}
+
+
+def _extend_last_silence_over_soundless_rest(silence_payload: dict[str, Any], audio_path: Path, duration: float) -> None:
+    """Let a pause that lasts to the end of the sound track also cover the short rest of the picture. Silence detection
+    only sees the sound track, so that rest would be a sound after the pause: a short word to keep."""
+    try:
+        last = silence_payload["silences"][-1]
+        pause_end = float(last["end"])
+        with wave.open(str(audio_path), "rb") as track:
+            sound_end = track.getnframes() / track.getframerate()
+    except (OSError, EOFError, wave.Error, LookupError, TypeError, ValueError):
+        return
+    if round(sound_end - pause_end, 3) <= CLICK_SECONDS and 0 < round(duration - sound_end, 3) <= SOUNDLESS_REST_SECONDS:
+        last["end"] = duration
 
 
 def build_invalid_segments(duration: float, silence_payload: dict[str, Any], freeze_payload: dict[str, Any], native_enabled: bool = False) -> list[dict[str, Any]]:
