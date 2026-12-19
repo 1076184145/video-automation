@@ -8,7 +8,7 @@ import { basename, escapeHtml, jobName, progressForJob, stageForStatus, statusLa
 
 // Persistent activity bar under every page: a one-line summary (what is running, how far), and on demand a
 // Queue tab (reorder, pause, cancel, rerun a stage) and a Log tab that tails one job's job.log by polling
-// GET /jobs/<job>/log?offset=N. Pages open it on a job's log with a `data-open-log="<job>"` button or a
+// GET /jobs/<job>/log?offset=N&log_id=<file>. Pages open it on a job's log with a `data-open-log="<job>"` button or a
 // `va:show-log` event; it reports how many videos wait for the creator with a `va:needs-you` event (the Home badge).
 
 const STORAGE_KEY = "videoAutomationActivityBar";
@@ -525,6 +525,7 @@ function createLogState() {
   return {
     job: "",
     token: Symbol("log"),
+    fileId: "",
     offset: 0,
     size: 0,
     text: "",
@@ -560,15 +561,17 @@ export function renderLogLines(text) {
 
 /**
  * The next tail request (GET /jobs/<job>/log): the last `tailBytes` on the first read, then the bytes after those
- * already shown. The server answers 200 even when nothing is new, so polling an idle or empty log is not an error.
+ * already shown, in the file they came from. The server answers 200 even when nothing is new, so polling an idle or
+ * empty log is not an error.
  */
 export function logTailRequest(log, tailBytes = LOG_TAIL_BYTES) {
-  return { offset: log.loaded ? log.offset : null, tail: tailBytes };
+  return log.loaded ? { offset: log.offset, logId: log.fileId, tail: tailBytes } : { offset: null, logId: "", tail: tailBytes };
 }
 
 /**
- * Read a tail response's headers: X-Log-Start (offset of the first byte sent), X-Log-Size (the log's size) and
- * X-Log-Reset ("1": replace the text). A missing start reads as a reset from byte 0.
+ * Read a tail response's headers: X-Log-Id (which file was read; it changes when the log is rotated), X-Log-Start
+ * (offset of the first byte sent), X-Log-Size (the log's size) and X-Log-Reset ("1": replace the text). A missing
+ * start reads as a reset from byte 0.
  */
 export function parseLogTailHeaders(headers) {
   const number = (name) => {
@@ -576,7 +579,12 @@ export function parseLogTailHeaders(headers) {
     return /^\d+$/.test(value) ? Number(value) : null;
   };
   const start = number("X-Log-Start");
-  return { start: start ?? 0, size: number("X-Log-Size"), reset: start === null || headers.get("X-Log-Reset") === "1" };
+  return {
+    fileId: headers.get("X-Log-Id") || "",
+    start: start ?? 0,
+    size: number("X-Log-Size"),
+    reset: start === null || headers.get("X-Log-Reset") === "1",
+  };
 }
 
 async function fetchLogChunk(job, log) {
@@ -597,7 +605,7 @@ async function fetchLogChunk(job, log) {
  *   not ended yet, the rest of it is dropped from the next appends too.
  * - Otherwise the new bytes are appended; there are none when nothing was written since the last poll.
  */
-export function applyLogChunk(log, { start, size, reset, bytes }, decoderFactory = () => new TextDecoder("utf-8")) {
+export function applyLogChunk(log, { fileId = "", start, size, reset, bytes }, decoderFactory = () => new TextDecoder("utf-8")) {
   if (reset || !log.loaded) {
     log.decoder = decoderFactory();
     log.partial = start > 0;
@@ -606,6 +614,7 @@ export function applyLogChunk(log, { start, size, reset, bytes }, decoderFactory
     if (!log.decoder) log.decoder = decoderFactory();
     log.text = trimLog(log.text + withoutPartialLine(log, log.decoder.decode(bytes, { stream: true })));
   }
+  log.fileId = fileId;
   log.offset = start + bytes.length;
   log.size = size ?? log.offset;
   log.loaded = true;

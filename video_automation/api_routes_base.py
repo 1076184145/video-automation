@@ -5,9 +5,10 @@ import hashlib
 import ipaddress
 import json
 import mimetypes
+import os
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import diagnostics
@@ -51,6 +52,18 @@ def _if_range_matches(if_range: str | None, etag: str) -> bool:
     a weak tag never matches, and neither does a date, because static files are sent without Last-Modified."""
     return if_range is None or if_range.strip() == etag
 
+
+
+def _file_identity(handle: BinaryIO) -> str:
+    """An opaque name for the file an open handle reads, whatever its path names by now. It comes from the volume and
+    file numbers alone, so appends and truncation keep it and a file created in its place gets another.
+
+    Limit: ext4 and some other filesystems give a new file the number of a deleted one. The job logger keeps three
+    rotated files, so there a new log can pass for the old one only after four rotations between two polls, or when
+    job.log itself was deleted.
+    """
+    info = os.fstat(handle.fileno())
+    return hashlib.sha256(f"{info.st_dev}:{info.st_ino}".encode()).hexdigest()[:16]
 
 
 def _query_int(params: dict[str, list[str]], name: str) -> int | None:
@@ -340,21 +353,28 @@ class CoreHTTPRoutes:
         nothing new is not an error: every answer is 200.
 
         ``?offset=N`` asks for the bytes written after byte N, so the body is empty when nothing was appended.
-        Without an offset, when the log is now shorter than N (rotated or truncated), or when more than
-        LOG_TAIL_MAX_BYTES were appended since, the body is the log's last ``?tail=`` bytes instead and
+        Without an offset, when the log was replaced (see below) or is now shorter than N (truncated), or when more
+        than LOG_TAIL_MAX_BYTES were appended since, the body is the log's last ``?tail=`` bytes instead and
         ``X-Log-Reset: 1`` tells the client to replace what it shows. ``X-Log-Start`` is the offset of the first
         byte sent and ``X-Log-Size`` the log's size when it was read.
+
+        ``X-Log-Id`` names the file that was read. A client sends it back as ``?log_id=`` with its offset, which
+        shows a rotation even when the new log has already grown past N. Without ``log_id`` only the size is compared.
+        A log rewritten in place that has regrown past N by the next poll is not detected: it is still the same file.
         """
         path = self._safe_job_file(job_name, "job.log")
         if path is None:
             return
         params = parse_qs(query)
         offset = _query_int(params, "offset")
+        known_id = params.get("log_id", [""])[0]
         tail = min(_query_int(params, "tail") or LOG_TAIL_DEFAULT_BYTES, LOG_TAIL_MAX_BYTES)
         try:
             with path.open("rb") as handle:
+                log_id = _file_identity(handle)
                 size = handle.seek(0, 2)
-                reset = offset is None or offset > size or size - offset > LOG_TAIL_MAX_BYTES
+                replaced = bool(known_id) and known_id != log_id
+                reset = offset is None or replaced or offset > size or size - offset > LOG_TAIL_MAX_BYTES
                 start = max(0, size - tail) if reset else offset
                 handle.seek(start)
                 body = handle.read(size - start)
@@ -370,6 +390,7 @@ class CoreHTTPRoutes:
         self.send_header("X-Log-Start", str(start))
         self.send_header("X-Log-Size", str(size))
         self.send_header("X-Log-Reset", "1" if reset else "0")
+        self.send_header("X-Log-Id", log_id)
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -530,7 +551,8 @@ class CoreHTTPRoutes:
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Range")
         self.send_header(
             "Access-Control-Expose-Headers",
-            "Accept-Ranges, Content-Range, Content-Length, Content-Disposition, X-Log-Start, X-Log-Size, X-Log-Reset",
+            "Accept-Ranges, Content-Range, Content-Length, Content-Disposition, "
+            "X-Log-Start, X-Log-Size, X-Log-Reset, X-Log-Id",
         )
 
     def _require_allowed_origin(self) -> bool:

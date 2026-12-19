@@ -3,15 +3,19 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from dataclasses import replace
 from http.client import HTTPConnection
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from urllib.parse import urlencode
 
 import pytest
 
 from video_automation.api import create_server
 from video_automation.api_routes_base import LOG_TAIL_MAX_BYTES
+from video_automation.jobs import close_job_logger, configure_job_logger
 
 
 @pytest.fixture
@@ -98,6 +102,149 @@ def test_rotated_log_resets(get, log):
     log.write_bytes(b"new log\n")
     assert tail(get, f"?offset={old_size}") == (0, 8, True, b"new log\n")
     assert tail(get, "?offset=8") == (8, 8, False, b"")
+
+
+@pytest.fixture
+def follow(get):
+    """One client that polls like the dock: it echoes the offset and X-Log-Id of the last answer and starts over on a
+    reset. ``poll`` returns that answer's (reset, body); ``shown`` is what the client displays by then."""
+
+    class Follower:
+        offset = log_id = None
+        shown = b""
+
+        def poll(self, **params):
+            if self.offset is not None:
+                params = {"offset": self.offset, "log_id": self.log_id, **params}
+            status, headers, body = get("/jobs/job-log-tail/log?" + urlencode(params))
+            assert status == 200, (status, body)
+            reset = headers["x-log-reset"] == "1"
+            self.shown = body if reset else self.shown + body
+            self.offset = int(headers["x-log-start"]) + len(body)
+            self.log_id = headers.get("x-log-id", "")
+            return reset, body
+
+    return Follower()
+
+
+def rotate(log, content):
+    """What RotatingFileHandler does: rename job.log to job.log.1 and start a new job.log."""
+    log.replace(log.with_name("job.log.1"))
+    log.write_bytes(content)
+
+
+def append(log, content):
+    with log.open("ab") as handle:
+        handle.write(content)
+
+
+@pytest.mark.parametrize("new", [b"", b"new\n", b"new log\n", b"new log\nnext\n", b"new log\n" * 1000],
+                         ids=["empty", "shorter", "equal", "larger", "much-larger"])
+def test_a_rotated_log_resets_whatever_its_size(follow, log, new):
+    """The new file may have reached the old offset by the next poll, so its size alone does not show the rotation."""
+    log.write_bytes(b"old log\n")
+    assert follow.poll() == (True, b"old log\n")
+    old_id = follow.log_id
+    rotate(log, new)
+    assert follow.poll() == (True, new)
+    new_id = follow.log_id
+    assert new_id != old_id
+    assert follow.poll() == (False, b"")
+    append(log, "下一行\n".encode("utf-8"))
+    assert follow.poll() == (False, "下一行\n".encode("utf-8"))
+    assert follow.poll() == (False, b"")
+    assert follow.shown == log.read_bytes()
+    assert follow.log_id == new_id
+
+
+def test_the_tail_of_a_rotated_log_is_bounded(follow, log):
+    log.write_bytes(b"old log\n")
+    follow.poll()
+    rotate(log, b"".join(f"line {i:05d}\n".encode() for i in range(10000)))
+    assert log.stat().st_size < LOG_TAIL_MAX_BYTES  # so only the identity can ask for the reset
+    assert follow.poll(tail=110) == (True, log.read_bytes()[-110:])
+    assert follow.offset == log.stat().st_size
+
+
+def test_every_rotation_resets_once(follow, log):
+    log.write_bytes(b"file 0\n")
+    follow.poll()
+    for number in range(1, 4):
+        rotate(log, b"file %d\n" % number)
+        assert follow.poll() == (True, b"file %d\n" % number)
+        assert follow.poll() == (False, b"")
+
+
+def test_a_rotation_by_the_job_logger_resets(follow, make_job):
+    """The handler that writes job.log (video_automation/jobs.py), rolled over by hand instead of after 2 MiB."""
+    logger = configure_job_logger(make_job(status="running", name="job-log-tail"))
+    try:
+        logger.info("before the rotation")
+        assert b"[INFO] before the rotation" in follow.poll()[1]
+        next(item for item in logger.handlers if isinstance(item, RotatingFileHandler)).doRollover()
+        logger.info("after the rotation, and longer than the old log")
+        logger.info("second line")
+        reset, body = follow.poll()
+        assert reset and body.count(b"[INFO]") == 2 and b"before the rotation" not in body
+        logger.info("third line")
+        reset, body = follow.poll()
+        assert not reset and body.count(b"[INFO]") == 1 and b"third line" in body
+    finally:
+        close_job_logger(logger)
+
+
+def test_appends_keep_the_identity_and_send_only_new_bytes(follow, log):
+    assert follow.poll() == (True, b"")
+    log_id = follow.log_id
+    assert log_id
+    second = "第二行\n".encode("utf-8")
+    for text in (b"first\n", b"half a li", b"ne\n", second[:4], second[4:], b"x" * 70000):
+        append(log, text)
+        assert follow.poll() == (False, text)
+        assert follow.log_id == log_id
+    assert follow.shown == log.read_bytes()
+
+
+def test_truncation_in_place_still_resets(follow, log):
+    """It stays the same file, so only its size can tell."""
+    log.write_bytes(b"a long first log\n")
+    follow.poll()
+    log_id = follow.log_id
+    log.write_bytes(b"short\n")
+    assert follow.poll() == (True, b"short\n")
+    assert follow.log_id == log_id
+
+
+def test_the_identity_is_opaque_and_names_the_file_that_was_read(follow, log, monkeypatch):
+    """A rotation right after the log was opened: by then the path names the new file, but the handle reads the old."""
+    log.write_bytes(b"old log\n")
+    follow.poll()
+    old_id = follow.log_id
+    assert re.fullmatch(r"[0-9a-f]{16}", old_id)
+    rotate(log, b"new log\n")
+    open_file = Path.open
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", lambda path, *args: open_file(path.with_name("job.log.1"), *args))
+        assert follow.poll() == (False, b"")
+        assert follow.log_id == old_id
+    assert follow.poll() == (True, b"new log\n")
+
+
+def test_clients_that_send_only_an_offset_are_served_as_before(get, log):
+    log.write_bytes(b"first\n")
+    append(log, b"second\n")
+    assert tail(get, "?offset=6") == (6, 13, False, b"second\n")
+    assert tail(get, "?offset=6&log_id=") == (6, 13, False, b"second\n")
+    rotate(log, b"other\n" * 3)
+    assert tail(get, "?offset=13") == (13, 18, False, b"ther\n")  # an offset alone cannot show the rotation
+
+
+@pytest.mark.parametrize("log_id", ["0" * 16, "x", "%00", "..%2F..%2Fjob.log", "%E6%97%A5%E5%BF%97", "a" * 5000],
+                         ids=["other", "short", "nul", "path", "chinese", "long"])
+def test_an_unknown_identity_reads_as_a_replaced_log(get, log, log_id):
+    log.write_bytes(b"line\n")
+    assert tail(get, f"?offset=5&log_id={log_id}") == (0, 5, True, b"line\n")
+    assert tail(get, f"?log_id={log_id}") == (0, 5, True, b"line\n")
 
 
 def test_a_poll_sequence_never_leaves_200(get, log):
@@ -251,7 +398,7 @@ def test_a_log_that_disappears_before_the_read_is_missing(get, log, monkeypatch)
 def test_the_tail_headers_are_exposed(get, log):
     _, headers, _ = get("/jobs/job-log-tail/log")
     exposed = {name.strip() for name in headers["access-control-expose-headers"].split(",")}
-    assert {"X-Log-Start", "X-Log-Size", "X-Log-Reset"} <= exposed
+    assert {"X-Log-Start", "X-Log-Size", "X-Log-Reset", "X-Log-Id"} <= exposed
 
 
 def test_the_file_endpoint_keeps_its_range_semantics(get, log):

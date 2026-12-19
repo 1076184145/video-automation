@@ -247,10 +247,14 @@ export const API = {
   openEvents() {
     return new EventSource("/events");
   },
-  /** job.log tail for polling: `offset` asks for the bytes after it; `tail` sizes the first read and a reset. */
-  jobLogUrl(name, { offset = null, tail = null } = {}) {
+  /**
+   * job.log tail for polling: `offset` asks for the bytes after it; `logId` names the file it counts in, so that a
+   * rotated log starts over; `tail` sizes the first read and a reset.
+   */
+  jobLogUrl(name, { offset = null, logId = "", tail = null } = {}) {
     const params = new URLSearchParams();
     if (offset !== null && offset !== undefined) params.set("offset", String(offset));
+    if (logId) params.set("log_id", logId);
     if (tail) params.set("tail", String(tail));
     const query = params.toString();
     return `/jobs/${encodeURIComponent(name)}/log${query ? `?${query}` : ""}`;

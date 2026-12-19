@@ -1,7 +1,7 @@
 // The activity dock restored open on its Log tab (a page reload): it renders before the queue and the job list
 // arrive, and must start tailing a job once they do instead of staying on "Pick a video to see its log". Whatever
 // order the answers arrive in, it settles on the running job, else the open page's, else the newest; it never
-// overrides the user's choice, and afterwards no refresh switches the job.
+// overrides the user's choice, and afterwards no refresh switches the job. A log rotated while it is shown starts over.
 // Drives installActivityBar with a minimal fake DOM, fetch and EventSource. Run by
 // tests/public/test_activity_log_restore_ui.py, or directly: node --test tests/public/test_activity_log_restore.mjs
 import assert from "node:assert/strict";
@@ -52,8 +52,21 @@ const RUNNING = "20261217-0950-podcast";
 const PAGE_JOB = "20261217-0800-tutorial";
 const logLine = (text) => `2026-12-17 10:00:00,000 [INFO] ${text}\n`;
 
+/** Like the DOM, setting innerHTML or textContent replaces what the other one set. */
 function element() {
-  return { ...eventTarget(), hidden: false, innerHTML: "", textContent: "", dataset: {}, scrollTop: 0, scrollHeight: 0 };
+  let html = "";
+  let text = "";
+  return {
+    ...eventTarget(),
+    hidden: false,
+    dataset: {},
+    scrollTop: 0,
+    scrollHeight: 0,
+    get innerHTML() { return html; },
+    set innerHTML(value) { html = String(value); text = ""; },
+    get textContent() { return text; },
+    set textContent(value) { text = String(value); html = ""; },
+  };
 }
 
 function selectElement(inner) {
@@ -97,14 +110,16 @@ function gate() {
 /**
  * fetch for one dock. The first queue answer waits for `gates.queue`, the job list for `gates.jobs`, and a job's log
  * answers for `server.hold[job]` when a test sets one. `server.queue` and `server.jobs` are read when the answer is
- * sent; FAIL answers 500. A job's log is one line naming the job until a test changes `server.logs[job]`.
+ * sent; FAIL answers 500. A job's log is one line naming the job until a test changes `server.logs[job]` (text or
+ * bytes); `server.files[job]` names the file, and a rotation changes both. Log requests are answered like the real
+ * endpoint does (video_automation/api_routes_base.py, tested by tests/public/test_job_log_tail.py).
  */
 const FAIL = Symbol("HTTP 500");
 function serve({ queue = [], jobs = [] }) {
   const gates = { queue: gate(), jobs: gate() };
   const requests = [];
   const answered = [];
-  const server = { gates, requests, answered, queue, jobs, logs: {}, hold: {} };
+  const server = { gates, requests, answered, queue, jobs, logs: {}, files: {}, hold: {} };
   const json = (body) => (body === FAIL
     ? new Response('{"error": "boom"}', { status: 500 })
     : new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }));
@@ -123,13 +138,17 @@ function serve({ queue = [], jobs = [] }) {
     }
     const log = /^\/jobs\/([^/]+)\/log\?(.*)$/.exec(url);
     if (log) {
-      const bytes = new TextEncoder().encode(server.logs[log[1]] ?? logLine(`tail of ${log[1]}`));
-      const asked = new URLSearchParams(log[2]).get("offset");
-      const start = Number(asked ?? 0);
+      const content = server.logs[log[1]] ?? logLine(`tail of ${log[1]}`);
+      const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
+      const file = server.files[log[1]] ?? `${log[1]}.1`;
+      const params = new URLSearchParams(log[2]);
+      const asked = params.get("offset");
+      const reset = asked === null || Number(asked) > bytes.length || (params.has("log_id") && params.get("log_id") !== file);
+      const start = reset ? 0 : Number(asked);
       await server.hold[log[1]]?.promise;
       return new Response(bytes.slice(start), {
         status: 200,
-        headers: { "X-Log-Start": String(start), "X-Log-Size": String(bytes.length), "X-Log-Reset": asked === null ? "1" : "0" },
+        headers: { "X-Log-Id": file, "X-Log-Start": String(start), "X-Log-Size": String(bytes.length), "X-Log-Reset": reset ? "1" : "0" },
       });
     }
     return new Response("{}", { status: 404 });
@@ -450,6 +469,106 @@ test("the provisional job's late answer neither shows nor keeps polling", async 
     await settle();
     await assertTailing(server, dock, RUNNING, "after the late answer");
     assert.equal(server.logRequests("newer").length, 1);
+  } finally {
+    await close(server, dock);
+  }
+});
+
+/** The visible log, one entry per line (for lines without a timestamp). */
+const shownLines = (dock) => [...dock.text().innerHTML.matchAll(/<span class="log-line is-info">([^<]*)<\/span>/g)].map((match) => match[1]);
+
+/** A dock that tails the job `newer`, whose log so far is `content`. */
+async function tailing(content) {
+  restoreLogTab();
+  const server = serve({ jobs: JOBS });
+  server.logs.newer = content;
+  const dock = install();
+  await answerQueue(server);
+  await answerJobs(server);
+  return { server, dock };
+}
+
+function rotate(server, content) {
+  server.files.newer = "newer.2";
+  server.logs.newer = content;
+}
+
+for (const { name, content, lines } of [
+  { name: "as large as the old one", content: "new log\n", lines: ["new log"] },
+  { name: "larger than the old one", content: "new log\nnext\n", lines: ["new log", "next"] },
+  { name: "smaller than the old one", content: "new\n", lines: ["new"] },
+  { name: "that is still empty", content: "", lines: [] },
+]) {
+  test(`a rotated log ${name} replaces the shown text, and later lines show once`, async () => {
+    const { server, dock } = await tailing("old log\n");
+    try {
+      assert.deepEqual(shownLines(dock), ["old log"]);
+      rotate(server, content);
+      const requests = await tick(server);
+      assert.deepEqual(shownLines(dock), lines, "the new log");
+      assert.deepEqual(requests, ["/jobs/newer/log?offset=8&log_id=newer.1&tail=65536"]);
+      if (!lines.length) assert.equal(dock.text().textContent, t("activity.log_empty"));
+
+      assert.deepEqual(await tick(server), [`/jobs/newer/log?offset=${content.length}&log_id=newer.2&tail=65536`]);
+      assert.deepEqual(shownLines(dock), lines, "unchanged");
+      server.logs.newer += "后来的行\n";
+      for (const poll of ["appended", "unchanged again"]) {
+        assert.equal((await tick(server)).length, 1, `${poll}: one polling loop`);
+        assert.deepEqual(shownLines(dock), [...lines, "后来的行"], poll);
+      }
+    } finally {
+      await close(server, dock);
+    }
+  });
+}
+
+test("a rotation in the middle of a character leaves nothing of the old log", async () => {
+  const { server, dock } = await tailing(new TextEncoder().encode("旧日志\n旧").slice(0, -1));
+  try {
+    assert.deepEqual(shownLines(dock), ["旧日志"]);
+    rotate(server, "新日志\n第二行\n");
+    await tick(server);
+    assert.deepEqual(shownLines(dock), ["新日志", "第二行"]);
+  } finally {
+    await close(server, dock);
+  }
+});
+
+test("each job is polled with its own file, also when the log rotates during a switch", async () => {
+  const { server, dock } = await tailing("old log\n");
+  try {
+    server.hold.newer = gate();
+    assert.equal((await tick(server)).length, 1);
+    dock.choose("older");
+    await settle();
+    rotate(server, "new log\n");
+    server.hold.newer.open();
+    await settle();
+    await assertTailing(server, dock, "older", "after the first job's late answer");
+    assert.match(server.logRequests("older").at(-1), /&log_id=older\.1&/);
+
+    dock.choose("newer");
+    await settle();
+    assert.equal(server.logRequests("newer").at(-1), "/jobs/newer/log?tail=65536", "a job chosen again is read afresh");
+    assert.deepEqual(shownLines(dock), ["new log"]);
+    assert.deepEqual(await tick(server), ["/jobs/newer/log?offset=8&log_id=newer.2&tail=65536"]);
+  } finally {
+    await close(server, dock);
+  }
+});
+
+test("a language switch while a rotation is being read shows the new log once", async () => {
+  const { server, dock } = await tailing("old log\n");
+  try {
+    server.hold.newer = gate();
+    await tick(server); // reads the old file; its answer arrives after the switch
+    rotate(server, "new log\nnext\n");
+    window.dispatchEvent({ type: "languagechange" });
+    server.hold.newer.open();
+    await settle();
+    assert.deepEqual(shownLines(dock), ["new log", "next"]);
+    assert.deepEqual(await tick(server), ["/jobs/newer/log?offset=13&log_id=newer.2&tail=65536"], "one loop, on the new file");
+    assert.deepEqual(shownLines(dock), ["new log", "next"]);
   } finally {
     await close(server, dock);
   }

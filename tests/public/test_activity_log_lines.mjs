@@ -46,16 +46,16 @@ test("lines without a timestamp before any level render as plain info lines", ()
 // ---------- job.log tail ----------
 
 const encoder = new TextEncoder();
-const freshLog = () => ({ loaded: false, offset: 0, size: 0, text: "", decoder: null });
-const chunk = (start, size, reset, text) => ({ start, size, reset, bytes: encoder.encode(text) });
+const freshLog = () => ({ loaded: false, fileId: "", offset: 0, size: 0, text: "", decoder: null });
+const chunk = (start, size, reset, text, fileId = "f1") => ({ fileId, start, size, reset, bytes: encoder.encode(text) });
 
 test("the first tail read asks for the last bytes and drops a partial first line", () => {
   const log = freshLog();
-  assert.deepEqual(logTailRequest(log, 1000), { offset: null, tail: 1000 });
+  assert.deepEqual(logTailRequest(log, 1000), { offset: null, logId: "", tail: 1000 });
   applyLogChunk(log, chunk(5000, 5017, true, "tial line\nline 2\n"));
   assert.equal(log.text, "line 2\n");
   assert.equal(log.offset, 5017);
-  assert.deepEqual(logTailRequest(log, 1000), { offset: 5017, tail: 1000 });
+  assert.deepEqual(logTailRequest(log, 1000), { offset: 5017, logId: "f1", tail: 1000 });
 });
 
 test("an empty log is loaded and empty, and the next poll asks from byte 0", () => {
@@ -63,7 +63,7 @@ test("an empty log is loaded and empty, and the next poll asks from byte 0", () 
   applyLogChunk(log, chunk(0, 0, true, ""));
   assert.equal(log.loaded, true);
   assert.equal(log.text, "");
-  assert.deepEqual(logTailRequest(log, 1000), { offset: 0, tail: 1000 });
+  assert.deepEqual(logTailRequest(log, 1000), { offset: 0, logId: "f1", tail: 1000 });
   applyLogChunk(log, chunk(0, 6, false, "first\n"));
   assert.equal(log.text, "first\n");
 });
@@ -123,18 +123,39 @@ test("a reset after truncation or rotation replaces the text", () => {
   assert.equal(log.size, 8);
 });
 
-test("tail headers: start, size and reset, and a missing start reads as a reset from 0", () => {
+test("a rotated log starts clean after a cut character and a cut line", () => {
+  const line = encoder.encode("日志\n");
+  for (const [name, cut] of [["inside a character", line.slice(0, 4)], ["inside a line", line.slice(0, 3)]]) {
+    const log = applyLogChunk(freshLog(), { fileId: "f1", start: 0, size: cut.length, reset: true, bytes: cut });
+    assert.equal(log.text, "日", name);
+    applyLogChunk(log, chunk(0, 8, true, "new log\n", "f2"));
+    assert.equal(log.text, "new log\n", name);
+    assert.deepEqual(logTailRequest(log, 1000), { offset: 8, logId: "f2", tail: 1000 }, name);
+    applyLogChunk(log, { fileId: "f2", start: 8, size: 8 + line.length, reset: false, bytes: line });
+    assert.equal(log.text, "new log\n日志\n", name);
+  }
+});
+
+test("a rotated log is read from its first line even when the old tail was still inside a line", () => {
+  const log = applyLogChunk(freshLog(), chunk(500, 520, true, "no line break so far", "f1"));
+  assert.equal(log.text, "");
+  applyLogChunk(log, chunk(0, 8, true, "new log\n", "f2"));
+  assert.equal(log.text, "new log\n");
+});
+
+test("tail headers: file, start, size and reset, and a missing start reads as a reset from 0", () => {
   const headers = (values) => ({ get: (name) => values[name] ?? null });
-  assert.deepEqual(parseLogTailHeaders(headers({ "X-Log-Start": "10", "X-Log-Size": "25", "X-Log-Reset": "0" })),
-    { start: 10, size: 25, reset: false });
+  assert.deepEqual(parseLogTailHeaders(headers({ "X-Log-Id": "f1", "X-Log-Start": "10", "X-Log-Size": "25", "X-Log-Reset": "0" })),
+    { fileId: "f1", start: 10, size: 25, reset: false });
   assert.deepEqual(parseLogTailHeaders(headers({ "X-Log-Start": "0", "X-Log-Size": "8", "X-Log-Reset": "1" })),
-    { start: 0, size: 8, reset: true });
-  assert.deepEqual(parseLogTailHeaders(headers({})), { start: 0, size: null, reset: true });
-  assert.deepEqual(parseLogTailHeaders(headers({ "X-Log-Start": "-3", "X-Log-Size": "x" })), { start: 0, size: null, reset: true });
+    { fileId: "", start: 0, size: 8, reset: true });
+  assert.deepEqual(parseLogTailHeaders(headers({})), { fileId: "", start: 0, size: null, reset: true });
+  assert.deepEqual(parseLogTailHeaders(headers({ "X-Log-Start": "-3", "X-Log-Size": "x" })), { fileId: "", start: 0, size: null, reset: true });
 });
 
 test("the tail URL asks the log endpoint, never a Range on /files/", () => {
   assert.equal(API.jobLogUrl("job a/b", { offset: null, tail: 65536 }), "/jobs/job%20a%2Fb/log?tail=65536");
   assert.equal(API.jobLogUrl("job", { offset: 0, tail: 65536 }), "/jobs/job/log?offset=0&tail=65536");
+  assert.equal(API.jobLogUrl("job", { offset: 0, logId: "a1&b", tail: 65536 }), "/jobs/job/log?offset=0&log_id=a1%26b&tail=65536");
   assert.equal(API.jobLogUrl("job"), "/jobs/job/log");
 });
