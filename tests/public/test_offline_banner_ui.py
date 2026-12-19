@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_offline_banner_under_node():
-    """Shown offline, hidden online, worded in the UI language and re-worded live (web/js/offline-banner.js)."""
+    """Shown offline, hidden online, worded in the UI language, in a row of its own (web/js/offline-banner.js)."""
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node.js is not installed")

@@ -1,6 +1,7 @@
 // The offline banner (web/js/offline-banner.js): shown on the window `offline` event, hidden on `online`, worded in
-// the UI language and re-worded live when the language changes. Run by tests/public/test_offline_banner_ui.py, or
-// directly: node --test tests/public/test_offline_banner.mjs
+// the UI language and re-worded live when the language changes; its height is reserved only while it shows. Run by
+// tests/public/test_offline_banner_ui.py, or directly: node --test tests/public/test_offline_banner.mjs
+// There is no layout here: tools/check_offline_banner_layout.py measures the rendered page in a real browser.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -27,6 +28,7 @@ globalThis.document = { documentElement: {} };
 
 const i18n = await import("../../web/js/i18n.js");
 const { installOfflineBanner } = await import("../../web/js/offline-banner.js");
+const { renderDashboard, renderVideoLibrary } = await import("../../web/js/dashboard.js");
 const { en } = await import("../../web/js/i18n-en.js");
 const { zh } = await import("../../web/js/i18n-zh.js");
 
@@ -76,6 +78,102 @@ test("switching the language while offline re-words it live", () => {
     window.fire("online");
   }
   assert.equal(element.hidden, true);
+});
+
+test("the height it takes is published while it shows, however the text wraps", () => {
+  const observers = [];
+  globalThis.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; observers.push(this); }
+    observe(element) { this.element = element; }
+  };
+  try {
+    let lineHeight = 30.4;
+    const element = { ...banner(), getBoundingClientRect() { return { height: this.hidden ? 0 : lineHeight }; } };
+    const published = new Map();
+    const root = { style: { setProperty: (name, value) => published.set(name, value) } };
+    const win = fakeWindow();
+    installOfflineBanner(element, { win, nav: { onLine: true }, root });
+    assert.equal(observers.length, 1);
+    assert.equal(observers[0].element, element);
+    const height = () => { observers[0].callback(); return published.get("--offline-banner-height"); };
+    assert.equal(height(), "0px");
+    win.fire("offline");
+    assert.equal(height(), "30.4px");
+    lineHeight = 47.8; // wrapped on a narrow window, or by a longer translation
+    assert.equal(height(), "47.8px");
+    win.fire("online");
+    assert.equal(height(), "0px", "nothing stays reserved");
+  } finally {
+    delete globalThis.ResizeObserver;
+  }
+});
+
+test("the banner is a row of the page, and what sticks below the top bar follows it", async () => {
+  const css = (await readFile(new URL("../../web/css/style.css", import.meta.url), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = /\.offline-banner\s*\{([^}]*)\}/.exec(css)[1];
+  assert.match(rule, /position:\s*sticky;/);
+  assert.match(css, /--offline-banner-height:\s*0px;/);
+  assert.match(css, /--header-height:\s*calc\(var\(--topbar-height\) \+ var\(--offline-banner-height\)\);/);
+  // The top bar's own height and the banner under it. Anything else placed below the top bar needs --header-height.
+  const uses = css.split("\n").filter((line) => line.includes("var(--topbar-height)") && !line.includes("--header-height:"));
+  assert.deepEqual(uses.map((line) => line.trim()), ["top: var(--topbar-height);", "height: var(--topbar-height);"]);
+});
+
+/** Just enough of the page for Home to draw itself: #app, whose new markup brings a new search field without focus. */
+function fakePage() {
+  const page = { search: null, activeElement: null };
+  const app = {
+    set innerHTML(html) {
+      page.activeElement = null;
+      page.search = {
+        id: "search",
+        value: /id="search"[^>]* value="([^"]*)"/.exec(html)[1],
+        selectionStart: 0,
+        selectionEnd: 0,
+        addEventListener(type, listener) { this[type] = listener; },
+        focus() { page.activeElement = this; },
+        setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
+      };
+    },
+  };
+  return Object.assign(page, {
+    documentElement: {},
+    visibilityState: "hidden",
+    getElementById: (id) => ({ app, search: page.search })[id] || null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  });
+}
+
+test("reconnecting draws the page again without interrupting a search", async () => {
+  // router.js renders the route again on `online`, and dashboard.js keeps what is being typed.
+  const original = { document: globalThis.document, fetch: globalThis.fetch };
+  const page = fakePage();
+  globalThis.document = page;
+  globalThis.fetch = async () => { throw new TypeError("Failed to fetch"); };
+  const context = { signal: AbortSignal.abort() }; // draw the page only: no data, no polling
+  try {
+    const leave = await renderDashboard(null, context);
+    assert.equal(page.activeElement, null, "opening Home does not take the focus");
+    const first = page.search;
+    first.focus();
+    first.value = "podcast";
+    first.input();
+    first.setSelectionRange(3, 5);
+
+    leave(); // the router ends the old view before it draws the new one
+    await renderDashboard(null, context);
+    assert.notEqual(page.search, first, "the page was drawn again");
+    assert.equal(page.activeElement, page.search, "the new field has the focus");
+    assert.deepEqual([page.search.value, page.search.selectionStart, page.search.selectionEnd], ["podcast", 3, 5]);
+
+    await renderVideoLibrary(null, context);
+    assert.equal(page.activeElement, null, "another page does not take the focus");
+  } finally {
+    Object.assign(globalThis, original);
+  }
 });
 
 test("both languages carry the text, each in its own language", () => {

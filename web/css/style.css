@@ -171,10 +171,11 @@
   --z-overlay: 100;
   --z-modal: 120;
   --z-toast: 1000;
-  --z-banner: 3000;
 
   /* Layout */
   --topbar-height: 44px;
+  --offline-banner-height: 0px; /* measured by offline-banner.js while the banner shows */
+  --header-height: calc(var(--topbar-height) + var(--offline-banner-height));
   --section-tabs-height: 40px;
   --activity-bar-height: 36px;
   --content-max: 1440px;
@@ -249,7 +250,7 @@
 ::selection { background: var(--accent-ring); }
 
 html, body { height: 100%; }
-html { scroll-padding-top: calc(var(--topbar-height) + var(--space-4)); scroll-padding-bottom: calc(var(--activity-bar-height) + var(--space-4)); }
+html { scroll-padding-top: calc(var(--header-height) + var(--space-4)); scroll-padding-bottom: calc(var(--activity-bar-height) + var(--space-4)); }
 body {
   margin: 0;
   background: var(--canvas);
@@ -313,27 +314,22 @@ summary:focus-visible,
 }
 .spinner { width: 14px; height: 14px; border-width: 1.5px; vertical-align: -2px; }
 
-/* Offline banner (offline-banner.js): centred under the top bar, as wide as its text but never wider than the
-   window, so a long translation wraps instead of running off a narrow screen. */
+/* Offline banner (offline-banner.js): a row of its own under the top bar, so it covers nothing, and a long
+   translation wraps. It stays in view while the page scrolls; whatever else sticks below the top bar uses
+   --header-height, which includes the banner. */
 .offline-banner {
-  position: fixed;
-  top: calc(var(--topbar-height) + var(--space-2));
-  left: 50%;
-  z-index: var(--z-banner);
-  width: max-content;
-  max-width: calc(100vw - 2 * var(--space-4));
-  transform: translateX(-50%);
-  padding: 6px 12px;
-  border: 1px solid var(--warning-border);
-  border-radius: var(--radius-md);
+  position: sticky;
+  top: var(--topbar-height);
+  z-index: var(--z-sticky);
+  flex: none;
+  padding: 6px var(--space-4);
+  border-bottom: 1px solid var(--warning-border);
   color: var(--warning-text);
   background: var(--surface-raised);
-  box-shadow: var(--shadow-overlay);
   font-size: var(--text-xs);
   font-weight: 600;
   line-height: 1.45;
   text-align: center;
-  pointer-events: none;
   animation: offline-banner-in var(--motion-page) var(--ease-enter) both;
 }
 .offline-banner[hidden] { display: none; }
@@ -485,7 +481,7 @@ summary:focus-visible,
 }
 .view-toggle button { height: 24px; padding: 0 10px; }
 
-.section-tabs { position: sticky; top: var(--topbar-height); z-index: var(--z-sticky); border-bottom: 1px solid var(--border); background: var(--canvas); }
+.section-tabs { position: sticky; top: var(--header-height); z-index: var(--z-sticky); border-bottom: 1px solid var(--border); background: var(--canvas); }
 .section-tabs[hidden] { display: none; }
 .section-tabs-inner { display: flex; align-items: center; gap: var(--space-5); width: min(var(--content-max), 100%); height: var(--section-tabs-height); margin: 0 auto; padding: 0 var(--page-gutter); }
 .section-title { flex: none; margin: 0; color: var(--text-muted); font-size: var(--text-xs); font-weight: 600; }
@@ -976,7 +972,7 @@ kbd {
 
 /* Approve stays reachable while scrolling Job Detail. The slot is a direct child of the page so
    the sticky range spans the whole workspace (a .panel would clip it). */
-.review-action-sticky { position: sticky; top: calc(var(--topbar-height) + var(--space-2)); z-index: var(--z-sticky); }
+.review-action-sticky { position: sticky; top: calc(var(--header-height) + var(--space-2)); z-index: var(--z-sticky); }
 .review-action-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin: 0 0 var(--space-4); padding: 6px 6px 6px var(--space-4); border: 1px solid var(--border-hover); border-radius: var(--radius-lg); background: var(--surface-raised); box-shadow: var(--shadow-overlay); }
 .review-action-bar > span { color: var(--text-secondary); font-weight: 500; }
 
@@ -1239,7 +1235,7 @@ canvas.timeline.is-panning { cursor: grabbing; }
 .wizard-rail-item.active { color: var(--text-primary); background: var(--control-bg); box-shadow: 0 0 0 1px var(--border-hover); }
 .wizard-rail-item.active span { border-color: var(--accent); color: var(--on-accent); background: var(--accent); }
 .new-job-wizard { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr); gap: var(--space-4); align-items: start; }
-.wizard-step-card { display: grid; gap: var(--space-4); padding: var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); scroll-margin-top: calc(var(--topbar-height) + var(--space-4)); }
+.wizard-step-card { display: grid; gap: var(--space-4); padding: var(--space-5); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); scroll-margin-top: calc(var(--header-height) + var(--space-4)); }
 .wizard-step-head { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: var(--space-3); }
 .wizard-step-index { display: grid; place-items: center; width: 22px; height: 22px; margin-top: 1px; border: 1px solid var(--border-strong); border-radius: 50%; color: var(--text-secondary); font: 500 var(--text-xs)/1 var(--font-mono); }
 .wizard-step-head h2 { margin: 0; color: var(--text-primary); font-size: var(--text-lg); font-weight: 600; }
@@ -1571,7 +1567,7 @@ details[open] > summary .settings-disclosure { border-color: var(--text-secondar
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* Toasts: a solid raised surface with a status dot; no blur. */
-.toast-container { position: fixed; top: calc(var(--topbar-height) + var(--space-2)); right: var(--space-4); z-index: var(--z-toast); display: grid; gap: var(--space-2); width: min(360px, calc(100vw - 32px)); pointer-events: none; }
+.toast-container { position: fixed; top: calc(var(--header-height) + var(--space-2)); right: var(--space-4); z-index: var(--z-toast); display: grid; gap: var(--space-2); width: min(360px, calc(100vw - 32px)); pointer-events: none; }
 .toast { display: grid; grid-template-columns: 1fr auto; align-items: start; gap: var(--space-3); position: relative; padding: var(--space-2) var(--space-2) var(--space-2) 26px; border: 1px solid var(--border-hover); border-radius: var(--radius-md); color: var(--text-primary); background: var(--surface-raised); box-shadow: var(--shadow-overlay); font-size: var(--text-sm); line-height: 1.45; pointer-events: auto; animation: toast-in var(--motion-item) var(--ease-enter) both; }
 .toast::before { content: ""; position: absolute; top: 14px; left: 11px; width: 6px; height: 6px; border-radius: 50%; background: var(--idle); }
 .toast > span { padding-top: 2px; }
@@ -2044,7 +2040,7 @@ details[data-motion-busy="1"] > :not(summary) { will-change: opacity, translate;
 /* Step ①: preview + summary; the export CTA sits right under the numbers. */
 .stage-rough { display: grid; grid-template-columns: minmax(0, 1fr) 340px; align-items: start; gap: var(--space-4); }
 .stage-media { overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--media-bg); }
-.stage-media.wide { width: min(100%, calc((100vh - var(--activity-bar-height) - var(--topbar-height) - 220px) * 1.7778)); min-width: min(100%, 320px); aspect-ratio: 16 / 9; }
+.stage-media.wide { width: min(100%, calc((100vh - var(--activity-bar-height) - var(--header-height) - 220px) * 1.7778)); min-width: min(100%, 320px); aspect-ratio: 16 / 9; }
 .stage-summary { display: flex; flex-direction: column; gap: var(--space-3); }
 .stage-ok, .stage-ready-line { display: flex; align-items: center; gap: var(--space-2); color: var(--ok-text); font-weight: 500; }
 .stage-ok svg, .stage-ready-line svg { width: 16px; height: 16px; }
@@ -2112,8 +2108,8 @@ details[data-motion-busy="1"] > :not(summary) { will-change: opacity, translate;
 
 /* Step ③: 9:16 preview beside the controls, sized to the window height. */
 .stage-finish { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: var(--space-6); }
-.stage-phone-col { position: sticky; top: calc(var(--topbar-height) + var(--space-3)); display: flex; justify-content: center; }
-.stage-phone { height: clamp(300px, calc(100vh - var(--activity-bar-height) - var(--topbar-height) - 210px), 640px); aspect-ratio: 9 / 16; overflow: hidden; border-radius: 18px; background: var(--media-bg); box-shadow: 0 0 0 5px var(--phone-bezel), 0 0 0 6px var(--border-hover); }
+.stage-phone-col { position: sticky; top: calc(var(--header-height) + var(--space-3)); display: flex; justify-content: center; }
+.stage-phone { height: clamp(300px, calc(100vh - var(--activity-bar-height) - var(--header-height) - 210px), 640px); aspect-ratio: 9 / 16; overflow: hidden; border-radius: 18px; background: var(--media-bg); box-shadow: 0 0 0 5px var(--phone-bezel), 0 0 0 6px var(--border-hover); }
 .stage-controls { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .stage-primary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
 .stage-primary-copy { display: grid; flex: 1 1 220px; gap: 2px; min-width: 0; }

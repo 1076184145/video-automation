@@ -58,8 +58,7 @@ async function renderVideos(nextMode, { signal } = {}) {
   const deletedJobNames = new Set();
   const isActive = () => !disposed && !signal?.aborted;
   lastJobsKey = "";
-  mode = nextMode;
-  app.innerHTML = pageShell();
+  renderShell(app, nextMode);
   const unbindControls = bindControls(() => updateJobs(jobs, projects, { animate: true }));
   const unbindJobList = bindJobListActions(load);
   const unbindDelete = bindJobDelete(async (button, name) => {
@@ -259,6 +258,18 @@ export function renderStartCards() {
         <span class="home-start-note">${t("home.start_director_note")}</span>
       </a>
     </section>`;
+}
+
+/** Draw the page around the list. Drawn again while the user types in its search (a reconnect), it keeps the caret. */
+function renderShell(app, nextMode) {
+  const typing = mode === nextMode && document.activeElement?.id === "search" ? document.activeElement : null;
+  const caret = typing ? [typing.selectionStart, typing.selectionEnd] : null;
+  mode = nextMode;
+  app.innerHTML = pageShell();
+  if (!caret) return;
+  const input = document.getElementById("search");
+  input.focus({ preventScroll: true });
+  input.setSelectionRange(...caret);
 }
 
 function pageShell() {
