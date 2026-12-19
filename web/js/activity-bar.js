@@ -7,9 +7,9 @@ import { icon } from "./icons.js";
 import { basename, escapeHtml, jobName, progressForJob, stageForStatus, statusLabelKey } from "./utils.js";
 
 // Persistent activity bar under every page: a one-line summary (what is running, how far), and on demand a
-// Queue tab (reorder, pause, cancel, rerun a stage) and a Log tab that tails one job's job.log with HTTP
-// Range requests. Pages open it on a job's log with a `data-open-log="<job>"` button or a `va:show-log`
-// event; it reports how many videos wait for the creator with a `va:needs-you` event (the Home badge).
+// Queue tab (reorder, pause, cancel, rerun a stage) and a Log tab that tails one job's job.log by polling
+// GET /jobs/<job>/log?offset=N&log_id=<file>. Pages open it on a job's log with a `data-open-log="<job>"` button or a
+// `va:show-log` event; it reports how many videos wait for the creator with a `va:needs-you` event (the Home badge).
 
 const STORAGE_KEY = "videoAutomationActivityBar";
 const QUEUE_POLL_MS = 2000;
@@ -20,6 +20,10 @@ const LOG_TAIL_BYTES = 64 * 1024;
 const LOG_KEEP_CHARS = 256 * 1024;
 const LOG_JOB_LIMIT = 30;
 
+// Why the Log tab shows the job it does, weakest reason first. `final` is the user's own choice, or the dock's once
+// the queue has answered.
+const PICK = { none: 0, waiting: 1, newest: 2, page: 3, running: 4, final: 5 };
+
 export function installActivityBar(root) {
   if (!root) return () => {};
   const saved = readSaved();
@@ -29,15 +33,20 @@ export function installActivityBar(root) {
     queue: { paused: false, items: [] },
     queueKey: "",
     queueError: "",
+    queueLoaded: false,
     jobs: new Map(),
+    jobsLoaded: false,
+    jobsFailed: false,
     needsYou: -1,
     log: createLogState(),
+    logPick: PICK.none,
   };
   let queueTimer = null;
   let logTimer = null;
   let jobsTimer = null;
   let eventUnsubscribers = [];
   let queueVersion = 0;
+  let logPoll = 0;
   let renderedLogText = null;
 
   root.innerHTML = shellHtml();
@@ -143,6 +152,7 @@ export function installActivityBar(root) {
       if (version !== queueVersion) return;
       state.queue = next && typeof next === "object" ? next : { paused: false, items: [] };
       state.queueError = "";
+      state.queueLoaded = true;
     } catch (error) {
       if (version !== queueVersion || isAbortError(error)) return;
       state.queueError = error?.message || t("common.error");
@@ -171,6 +181,7 @@ export function installActivityBar(root) {
         const name = jobName(job);
         state.jobs.set(name, { ...(previous.get(name) || {}), ...job, files: job.files || previous.get(name)?.files });
       }
+      state.jobsLoaded = true;
     } else {
       for (const job of list) {
         const name = jobName(job);
@@ -196,7 +207,10 @@ export function installActivityBar(root) {
       const jobs = await API.getJobs({ timeout: 15000, retries: 0 });
       if (Array.isArray(jobs)) mergeJobs(jobs, { replace: true });
       renderStrip();
-    } catch {}
+    } catch {
+      state.jobsFailed = true;
+    }
+    if (state.tab === "log" && state.expanded) syncLogOptions();
   }
 
   function startEvents() {
@@ -205,6 +219,7 @@ export function installActivityBar(root) {
       eventHub.subscribe("hello", (payload) => {
         if (Array.isArray(payload?.jobs)) mergeJobs(payload.jobs, { replace: true });
         renderStrip();
+        if (state.tab === "log" && state.expanded) syncLogOptions();
       }),
       eventHub.subscribe("job", (job) => {
         if (!job?.job_dir) return;
@@ -231,20 +246,53 @@ export function installActivityBar(root) {
     for (const item of activeItems()) add(item.job_name);
     const pageJob = currentPageJob();
     if (pageJob) add(pageJob);
-    [...state.jobs.values()]
-      .sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")))
-      .forEach((job) => add(jobName(job)));
+    newestJobs().forEach((job) => add(jobName(job)));
     return names;
   }
 
+  function newestJobs() {
+    return [...state.jobs.values()].sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")));
+  }
+
+  /** The log to show when nobody chose one, and why: the running job, else the open page's, else the newest. */
   function defaultLogJob() {
-    const running = activeItems().find((item) => item.status === "running");
-    return running?.job_name || currentPageJob() || logChoices()[0] || "";
+    const items = activeItems().filter((item) => item.job_name);
+    const running = items.find((item) => item.status === "running");
+    if (running) return { job: running.job_name, pick: PICK.running };
+    const pageJob = currentPageJob();
+    if (pageJob) return { job: pageJob, pick: PICK.page };
+    const newest = newestJobs()[0];
+    if (newest) return { job: jobName(newest), pick: PICK.newest };
+    // An entry that only waits in the queue may have no log yet: it counts once the job list has nothing better.
+    if (items.length && (state.jobsLoaded || state.jobsFailed)) return { job: items[0].job_name, pick: PICK.waiting };
+    return { job: "", pick: PICK.none };
+  }
+
+  /**
+   * Pick the log to show while the dock starts up; true when that changed the job. The queue, the job list and the
+   * event stream answer in any order, so an early pick is provisional: it shows at once, and a better reason
+   * replaces it until the queue has answered. After that, and after any choice by the user, refreshes keep the job.
+   */
+  function autoPickLogJob({ render = true } = {}) {
+    if (state.logPick === PICK.final) return false;
+    const { job, pick } = defaultLogJob();
+    const better = pick > state.logPick || (pick === PICK.page && state.logPick === PICK.page);
+    const changed = better && job !== state.log.job;
+    if (better) state.logPick = pick;
+    if (state.queueLoaded && state.logPick > (state.jobsLoaded ? PICK.none : PICK.waiting)) state.logPick = PICK.final;
+    if (changed) selectLogJob(job, { render });
+    return changed;
+  }
+
+  /** The user's own choice, which no later answer overrides. */
+  function chooseLogJob(name, options) {
+    state.logPick = PICK.final;
+    selectLogJob(name, options);
   }
 
   function renderLogPanel() {
-    if (!state.log.job) selectLogJob(defaultLogJob(), { render: false });
-    const choices = logChoices();
+    autoPickLogJob({ render: false });
+    const choices = state.log.job ? logChoices() : [];
     logMount.innerHTML = `
       <div class="activity-log-head">
         <label class="activity-log-job">
@@ -264,6 +312,9 @@ export function installActivityBar(root) {
   }
 
   function syncLogOptions() {
+    // A Log tab restored open on reload renders before the queue and jobs arrive, with no job to tail yet. A new
+    // pick renders the whole panel, options included, and starts polling.
+    if (autoPickLogJob() || !state.log.job) return;
     const select = logMount.querySelector("[data-log-job]");
     if (!select) return;
     const choices = logChoices();
@@ -314,15 +365,18 @@ export function installActivityBar(root) {
   async function pollLog() {
     clearTimeout(logTimer);
     if (!state.expanded || state.tab !== "log" || !state.log.job || document.visibilityState !== "visible") return;
-    const job = state.log.job;
+    // Only the latest poll counts. One still in flight when the job changes or the panel renders again must neither
+    // apply its bytes (a second time) nor schedule the next poll (a second loop).
+    const poll = ++logPoll;
     const token = state.log.token;
+    const stale = () => poll !== logPoll || state.log.token !== token;
     try {
-      const chunk = await fetchLogChunk(job, state.log);
-      if (state.log.token !== token || state.log.job !== job) return;
+      const chunk = await fetchLogChunk(state.log.job, state.log);
+      if (stale()) return;
       applyLogChunk(state.log, chunk);
       state.log.error = "";
     } catch (error) {
-      if (state.log.token !== token) return;
+      if (stale()) return;
       state.log.loaded = true;
       state.log.error = error?.status === 404 ? t("activity.log_missing") : (error?.message || t("common.error"));
     }
@@ -349,7 +403,7 @@ export function installActivityBar(root) {
   };
 
   const handleLogChange = (event) => {
-    if (event.target.matches?.("[data-log-job]")) selectLogJob(event.target.value);
+    if (event.target.matches?.("[data-log-job]")) chooseLogJob(event.target.value);
     if (event.target.matches?.("[data-log-follow]")) {
       state.log.follow = event.target.checked;
       if (state.log.follow) renderLogText(true);
@@ -371,7 +425,7 @@ export function installActivityBar(root) {
 
   function openLog(name) {
     state.tab = "log";
-    if (name) selectLogJob(name, { render: false });
+    if (name) chooseLogJob(name, { render: false });
     setExpanded(true, { force: true });
   }
 
@@ -471,6 +525,7 @@ function createLogState() {
   return {
     job: "",
     token: Symbol("log"),
+    fileId: "",
     offset: 0,
     size: 0,
     text: "",
@@ -478,6 +533,7 @@ function createLogState() {
     follow: true,
     error: "",
     decoder: null,
+    partial: false,
   };
 }
 
@@ -501,102 +557,76 @@ export function renderLogLines(text) {
   }).join("");
 }
 
-// ----- Range tail, exported for tests -----
+// ----- Log tail, exported for tests -----
 
 /**
- * The next Range request for a log tail: the last `tailBytes` on the first read, then everything after the
- * bytes already shown.
+ * The next tail request (GET /jobs/<job>/log): the last `tailBytes` on the first read, then the bytes after those
+ * already shown, in the file they came from. The server answers 200 even when nothing is new, so polling an idle or
+ * empty log is not an error.
  */
-export function logRangeHeader(log, tailBytes = LOG_TAIL_BYTES) {
-  return log.loaded ? `bytes=${log.offset}-` : `bytes=-${tailBytes}`;
+export function logTailRequest(log, tailBytes = LOG_TAIL_BYTES) {
+  return log.loaded ? { offset: log.offset, logId: log.fileId, tail: tailBytes } : { offset: null, logId: "", tail: tailBytes };
 }
 
 /**
- * Read a Content-Range header: `bytes start-end/size` for a 206, `bytes *\/size` for a 416. Returns null for
- * anything else.
+ * Read a tail response's headers: X-Log-Id (which file was read; it changes when the log is rotated), X-Log-Start
+ * (offset of the first byte sent), X-Log-Size (the log's size) and X-Log-Reset ("1": replace the text). A missing
+ * start reads as a reset from byte 0.
  */
-export function parseContentRange(value) {
-  const text = String(value || "").trim();
-  let match = text.match(/^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i);
-  if (match) {
-    return { start: Number(match[1]), end: Number(match[2]), size: match[3] === "*" ? null : Number(match[3]) };
-  }
-  match = text.match(/^bytes\s+\*\/(\d+)$/i);
-  if (match) return { start: null, end: null, size: Number(match[1]) };
-  return null;
+export function parseLogTailHeaders(headers) {
+  const number = (name) => {
+    const value = String(headers.get(name) ?? "").trim();
+    return /^\d+$/.test(value) ? Number(value) : null;
+  };
+  const start = number("X-Log-Start");
+  return {
+    fileId: headers.get("X-Log-Id") || "",
+    start: start ?? 0,
+    size: number("X-Log-Size"),
+    reset: start === null || headers.get("X-Log-Reset") === "1",
+  };
 }
 
 async function fetchLogChunk(job, log) {
-  const response = await fetch(API.jobFileUrl(job, "job.log"), {
-    headers: { Range: logRangeHeader(log) },
-    cache: "no-store",
-  });
-  if (response.status === 404) {
-    const error = new Error("not found");
-    error.status = 404;
-    throw error;
-  }
-  const range = parseContentRange(response.headers.get("Content-Range"));
-  if (response.status === 416) return { status: 416, range, bytes: new Uint8Array() };
+  const response = await fetch(API.jobLogUrl(job, logTailRequest(log)), { cache: "no-store" });
   if (!response.ok) {
-    const error = new Error(`${response.status} ${response.statusText}`);
+    const error = new Error(response.status === 404 ? "not found" : `${response.status} ${response.statusText}`);
     error.status = response.status;
     throw error;
   }
   const bytes = new Uint8Array(await response.arrayBuffer());
-  return { status: response.status, range, bytes };
+  return { ...parseLogTailHeaders(response.headers), bytes };
 }
 
 /**
- * Apply one Range response to the tail state.
- * - 206: append the slice (first read: a suffix, so the partial first line is dropped).
- * - 200: the server sent the whole file (no Range support, or the file changed): replace the text.
- * - 416: nothing new past the offset; when the file got shorter (rotated), the next read starts again from
- *   its tail.
+ * Apply one tail response to the log state.
+ * - A reset (the first read, or the log was rotated or truncated) replaces the text. A tail that starts mid-file
+ *   starts mid-line (maybe mid-character), so everything before its first full line is dropped; when that line has
+ *   not ended yet, the rest of it is dropped from the next appends too.
+ * - Otherwise the new bytes are appended; there are none when nothing was written since the last poll.
  */
-export function applyLogChunk(log, { status, range, bytes }, decoderFactory = () => new TextDecoder("utf-8")) {
-  if (status === 416) {
-    const size = range?.size ?? null;
-    if (!log.loaded) {
-      // An empty file answers a suffix range with 416: show it as empty and read from byte 0 next time.
-      log.loaded = true;
-      log.offset = 0;
-      log.size = size || 0;
-      return log;
-    }
-    if (size !== null && size < log.offset) {
-      // The log rotated: start over from its tail.
-      log.loaded = false;
-      log.offset = 0;
-      log.size = size;
-      log.text = "";
-      log.decoder = null;
-    } else if (size !== null) {
-      log.size = size;
-    }
-    return log;
-  }
-  if (status === 200) {
+export function applyLogChunk(log, { fileId = "", start, size, reset, bytes }, decoderFactory = () => new TextDecoder("utf-8")) {
+  if (reset || !log.loaded) {
     log.decoder = decoderFactory();
-    log.text = trimLog(log.decoder.decode(bytes, { stream: true }));
-    log.offset = bytes.length;
-    log.size = bytes.length;
-    log.loaded = true;
-    return log;
+    log.partial = start > 0;
+    log.text = trimLog(withoutPartialLine(log, log.decoder.decode(bytes, { stream: true })));
+  } else if (bytes.length) {
+    if (!log.decoder) log.decoder = decoderFactory();
+    log.text = trimLog(log.text + withoutPartialLine(log, log.decoder.decode(bytes, { stream: true })));
   }
-  const firstRead = !log.loaded;
-  if (firstRead || !log.decoder) log.decoder = decoderFactory();
-  let text = log.decoder.decode(bytes, { stream: true });
-  if (firstRead && range && range.start > 0) {
-    // A suffix starts mid-line (maybe mid-character): drop everything before the first full line.
-    const newline = text.indexOf("\n");
-    text = newline >= 0 ? text.slice(newline + 1) : "";
-  }
-  log.text = trimLog(firstRead ? text : log.text + text);
-  log.offset = range && Number.isFinite(range.end) ? range.end + 1 : log.offset + bytes.length;
-  log.size = range?.size ?? Math.max(log.size, log.offset);
+  log.fileId = fileId;
+  log.offset = start + bytes.length;
+  log.size = size ?? log.offset;
   log.loaded = true;
   return log;
+}
+
+function withoutPartialLine(log, text) {
+  if (!log.partial) return text;
+  const newline = text.indexOf("\n");
+  if (newline < 0) return "";
+  log.partial = false;
+  return text.slice(newline + 1);
 }
 
 function trimLog(text) {

@@ -70,6 +70,7 @@ CORE_ROUTER = Router((
     Route("GET", "/events", "events"),
     Route("GET", "/jobs", "jobs"),
     Route("GET", "/jobs/{job_name}/files/{filename:path}", "job_file"),
+    Route("GET", "/jobs/{job_name}/log", "job_log_tail"),
     Route("GET", "/jobs/{job_name}", "job"),
     Route("POST", "/health/install-tools", "install_tools"),
     Route("POST", "/settings", "update_settings"),

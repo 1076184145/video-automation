@@ -7,6 +7,7 @@ export const zh = {
   "nav.settings": "设置",
   "app.title": "Video Automation",
   "app.subtitle": "优先处理需要你决策的内容",
+  "app.offline_banner": "当前网络似乎已断开。本地功能可能仍可使用，部分在线功能可能受限。",
   "projects.title": "项目库",
   "projects.subtitle": "集中管理系列内容、任务和复用配置。",
   "projects.section_note": "按系列组织任务，并为每个项目绑定默认创作者套件。",
@@ -130,6 +131,7 @@ export const zh = {
   "dashboard.no_jobs": "暂无任务",
   "dashboard.progress": "处理进度",
   "dashboard.actionable": "待你审核",
+  "dashboard.actionable_none": "暂时没有需要你审核的内容。",
   "dashboard.actionable_note": "优先处理需要你决策或修复的内容。",
   "dashboard.processing_title": "处理中",
   "dashboard.processing_note": "任务正在本机后台运行。",
@@ -644,18 +646,6 @@ Object.assign(zh, {
   "layout.resize_panels": "拖拽调整转写和剪辑面板宽度"
 });
 
-Object.assign(zh, {
-  "video.play": "播放",
-  "video.pause": "暂停",
-  "video.seek": "调整播放进度",
-  "video.mute": "静音",
-  "video.unmute": "取消静音",
-  "video.volume": "音量",
-  "video.fullscreen": "全屏",
-  "video.exit_fullscreen": "退出全屏",
-  "video.sound_short": "声",
-  "video.muted_short": "静"
-});
 
 Object.assign(zh, {
   "new.cover_hint": "封面生成在任务详情页使用。先创建并处理任务，完成后打开该任务，在视频预览下方的 AI 视频封面面板里填写标题、选择风格并生成候选封面。"
@@ -741,6 +731,7 @@ Object.assign(zh, {
   "dashboard.empty_title": "从第一个视频开始",
   "dashboard.empty_step_health": "检查环境并一键修复缺失工具",
   "dashboard.health_missing_count": "环境需要处理 · 缺少 {count} 个必需工具",
+  "dashboard.health_missing_count_one": "环境需要处理 · 缺少 {count} 个必需工具",
   "dashboard.window_note": "还有 {count} 个任务未展开，请使用搜索快速定位",
   "dashboard.empty_step_new": "拖入录播或选择已有文件",
   "dashboard.empty_step_profile": "选择抖音、B 站或 YouTube Shorts 等预设，开始处理",
@@ -1205,6 +1196,7 @@ Object.assign(zh, {
   "nav.needs_you_count": "{count} 个待你处理",
   "health.pill_ready": "环境检查通过",
   "health.pill_issues": "{count} 项环境问题",
+  "health.pill_issues_one": "{count} 项环境问题",
   "library.tab_videos": "视频",
   "library.tab_projects": "项目",
   "library.tab_publish": "发布",

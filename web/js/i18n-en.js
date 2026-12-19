@@ -7,6 +7,7 @@ export const en = {
   "nav.settings": "Settings",
   "app.title": "Video Automation",
   "app.subtitle": "Prioritize the work that needs your decision",
+  "app.offline_banner": "You appear to be offline. Local features may still work. Some online features may be unavailable.",
   "projects.title": "Projects",
   "projects.subtitle": "Organize series, jobs, and reusable creator settings.",
   "projects.section_note": "Group jobs into series and assign a default creator kit.",
@@ -131,6 +132,7 @@ export const en = {
   "dashboard.no_jobs": "No jobs yet",
   "dashboard.progress": "Progress",
   "dashboard.actionable": "Needs review",
+  "dashboard.actionable_none": "Nothing needs your review right now.",
   "dashboard.actionable_note": "Review decisions and fixes that need your attention.",
   "dashboard.processing_title": "Processing",
   "dashboard.processing_note": "These jobs are running locally in the background.",
@@ -641,18 +643,6 @@ Object.assign(en, {
   "layout.resize_panels": "Drag to resize transcript and clip panels"
 });
 
-Object.assign(en, {
-  "video.play": "Play",
-  "video.pause": "Pause",
-  "video.seek": "Seek",
-  "video.mute": "Mute",
-  "video.unmute": "Unmute",
-  "video.volume": "Volume",
-  "video.fullscreen": "Fullscreen",
-  "video.exit_fullscreen": "Exit fullscreen",
-  "video.sound_short": "Vol",
-  "video.muted_short": "Mute"
-});
 
 Object.assign(en, {
   "new.cover_hint": "Cover generation is available on the job detail page. Create and process a job first, then open that job and use the AI Video Covers panel below the preview to enter a title, choose a style, and generate cover candidates."
@@ -738,6 +728,7 @@ Object.assign(en, {
   "dashboard.empty_title": "Start with your first video",
   "dashboard.empty_step_health": "Check the environment and repair missing tools",
   "dashboard.health_missing_count": "Setup needs attention · {count} required tools missing",
+  "dashboard.health_missing_count_one": "Setup needs attention · {count} required tool missing",
   "dashboard.window_note": "{count} more jobs are collapsed; use search to find one quickly",
   "dashboard.empty_step_new": "Drag in a recording or pick an existing file",
   "dashboard.empty_step_profile": "Choose a profile such as Douyin, Bilibili or YouTube Shorts, then start",
@@ -1202,6 +1193,7 @@ Object.assign(en, {
   "nav.needs_you_count": "{count} need you",
   "health.pill_ready": "All checks passed",
   "health.pill_issues": "{count} setup issues",
+  "health.pill_issues_one": "{count} setup issue",
   "library.tab_videos": "Videos",
   "library.tab_projects": "Projects",
   "library.tab_publish": "Publish",

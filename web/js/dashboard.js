@@ -5,7 +5,7 @@ import { eventHub } from "./event-hub.js";
 import { errorHintHtml } from "./error-hints.js";
 import { icon } from "./icons.js";
 import { groupVideos, stageHref, videoPhase } from "./flow.js";
-import { t, uiLocale } from "./i18n.js";
+import { t, tCount, uiLocale } from "./i18n.js";
 import { cardGroup, compareJobs, groupedBatches, MAX_RENDERED_JOBS, renderJobCard, renderJobCollection, renderStageTrack } from "./job-card.js";
 import { animateContentRefresh, removeWithMotion } from "./motion.js";
 import { showToast } from "./toast.js";
@@ -58,8 +58,7 @@ async function renderVideos(nextMode, { signal } = {}) {
   const deletedJobNames = new Set();
   const isActive = () => !disposed && !signal?.aborted;
   lastJobsKey = "";
-  mode = nextMode;
-  app.innerHTML = pageShell();
+  renderShell(app, nextMode);
   const unbindControls = bindControls(() => updateJobs(jobs, projects, { animate: true }));
   const unbindJobList = bindJobListActions(load);
   const unbindDelete = bindJobDelete(async (button, name) => {
@@ -261,6 +260,18 @@ export function renderStartCards() {
     </section>`;
 }
 
+/** Draw the page around the list. Drawn again while the user types in its search (a reconnect), it keeps the caret. */
+function renderShell(app, nextMode) {
+  const typing = mode === nextMode && document.activeElement?.id === "search" ? document.activeElement : null;
+  const caret = typing ? [typing.selectionStart, typing.selectionEnd] : null;
+  mode = nextMode;
+  app.innerHTML = pageShell();
+  if (!caret) return;
+  const input = document.getElementById("search");
+  input.focus({ preventScroll: true });
+  input.setSelectionRange(...caret);
+}
+
 function pageShell() {
   const library = mode === "library";
   return `
@@ -398,7 +409,7 @@ function updateHealth(health) {
     return;
   }
   const missing = missingChecks.map((check) => check.name).join(", ");
-  const message = t("dashboard.health_missing_count").replace("{count}", String(missingChecks.length));
+  const message = tCount("dashboard.health_missing_count", missingChecks.length);
   target.innerHTML = dashboardHealthBanner(message, "danger", `${t("health.missing")}: ${missing || "unknown"}`);
 }
 
@@ -490,10 +501,13 @@ export function renderDashboardJobsForTest(jobs, state = {}) {
         ${renderJobCollection(ready, projectNames)}
       </section>`
     : "";
-  const actionableCount = visible.filter((job) => cardGroup(job) !== "done").length;
-  const actionableContent = actionableCount
+  // The badge counts the rows listed here. With nothing to review while jobs still run, say so briefly; the
+  // "all complete" clear state is for when nothing is running either.
+  const actionableContent = actionable.length
     ? renderJobCollection(actionable, projectNames)
-    : `
+    : processing.length
+      ? `<p class="dashboard-actionable-none">${t("dashboard.actionable_none")}</p>`
+      : `
       <div class="dashboard-clear-state">
         <div>
           <strong>${t("dashboard.clear_title")}</strong>
@@ -534,7 +548,7 @@ export function renderDashboardJobsForTest(jobs, state = {}) {
           <h2>${t("dashboard.actionable")}</h2>
           <p>${t("dashboard.actionable_note")}</p>
         </div>
-        <span class="badge optional">${actionableCount}</span>
+        <span class="badge optional">${actionable.length}</span>
       </div>
       ${actionableContent}
     </section>

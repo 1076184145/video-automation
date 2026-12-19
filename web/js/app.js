@@ -1,10 +1,11 @@
 import { API } from "./api.js";
 import { installActivityBar } from "./activity-bar.js";
-import { language, setLanguage, t } from "./i18n.js";
+import { language, setLanguage, t, tCount } from "./i18n.js";
 import { addRoute, lazyView, startRouter } from "./router.js";
 import { icon } from "./icons.js";
 import { installBrowserNotifications } from "./notifications.js";
 import { installMotionSystem } from "./motion.js";
+import { installOfflineBanner } from "./offline-banner.js";
 import { installShortcutHelp } from "./shortcut-help.js";
 import { applyTheme, nextThemePreference, savedThemePreference, saveThemePreference, watchSystemTheme } from "./theme.js";
 import { showToast } from "./toast.js";
@@ -120,7 +121,7 @@ function renderHealthPill() {
     return;
   }
   const { tone, count } = healthState;
-  const label = tone === "ok" ? t("health.pill_ready") : t("health.pill_issues").replace("{count}", String(count));
+  const label = tone === "ok" ? t("health.pill_ready") : tCount("health.pill_issues", count);
   pill.hidden = false;
   pill.className = `health-pill ${tone}`;
   pill.title = label;
@@ -194,6 +195,7 @@ renderNav();
 installActivityBar(document.getElementById("activity-bar"));
 startRouter();
 installShortcutHelp();
+installOfflineBanner(document.getElementById("offline-banner"));
 installBrowserNotifications();
 loadHealthPill();
 setInterval(() => {

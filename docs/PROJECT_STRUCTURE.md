@@ -103,6 +103,7 @@ web/
     ├── new-job-view.js
     ├── new-job.js
     ├── notifications.js
+    ├── offline-banner.js
     ├── preview-player.js
     ├── projects.js
     ├── provider-errors.js
@@ -124,7 +125,7 @@ web/
 
 | Area | Files | Responsibility |
 |---|---|---|
-| App shell and navigation | `app.js`, `router.js`, `activity-bar.js`, `shortcut-help.js`, `notifications.js`, `theme.js`, `motion.js` | Routes, Home / New / Library / Settings navigation with section tabs, the bottom Queue / Log activity bar, shortcuts, notifications, themes, and motion |
+| App shell and navigation | `app.js`, `router.js`, `activity-bar.js`, `shortcut-help.js`, `notifications.js`, `offline-banner.js`, `theme.js`, `motion.js` | Routes, Home / New / Library / Settings navigation with section tabs, the bottom Queue / Log activity bar, shortcuts, notifications, the offline banner, themes, and motion |
 | Shared support and UI | `api.js`, `i18n.js`, `i18n-zh.js`, `i18n-en.js`, `utils.js`, `event-hub.js`, `error-hints.js`, `provider-errors.js`, `icons.js`, `ui-states.js`, `toast.js`, `confirm-dialog.js`, `ai-disclosure.js` | API/events, localization, formatting, error messages, shared controls, and AI disclosures |
 | Workflow pages | `dashboard.js`, `job-card.js`, `new-job.js`, `new-job-view.js`, `automation.js`, `projects.js`, `publish-center.js`, `library.js`, `director.js` | Home (list / board) and Library › Videos, job creation (3-step or Full Auto), the queue panel, projects, publish packages, Library › Capture and AI, and the Recording Director placeholder |
 | 3-step video flow | `flow.js`, `stage-path.js` | Flow links between a rough-cut job and its vertical-finish job (`flow_id`, `flow_stage`, `parent_job`), step payloads, video phases, and the ①②③ stage cards on the job page; jobs without flow fields keep the single-step page |
