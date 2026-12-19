@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from typing import Any, Iterable
 
@@ -254,7 +255,7 @@ def _boundary_issue(
             break
         if not (word.start + tolerance < boundary < word.end - tolerance):
             continue
-        if _boundary_in_pause_next_to_word(word, boundary, kind, excluded_windows):
+        if _boundary_in_pause_next_to_word(word, boundary, kind, excluded_windows, words):
             continue
         proposals = (
             (word.start, word.end)
@@ -293,14 +294,41 @@ def _boundary_issue(
 
 
 def _boundary_in_pause_next_to_word(
-    word: WordWindow, boundary: float, kind: str, excluded_windows: tuple[ExcludedWindow, ...]
+    word: WordWindow,
+    boundary: float,
+    kind: str,
+    excluded_windows: tuple[ExcludedWindow, ...],
+    words: tuple[WordWindow, ...],
 ) -> bool:
     """Word times often run on into the pause beside the word. A boundary inside that pause keeps all of the word's
     sound, so it needs no repair; moving it to the other side of the word would drop the whole word."""
     return any(
         pause.start <= boundary <= pause.end
-        and (word.end > pause.end if kind == "start" else word.start < pause.start)
+        and (
+            (word.end > pause.end if kind == "start" else word.start < pause.start)
+            or _belongs_to_sound_beside_pause(word, pause, kind, excluded_windows, words)
+        )
         for pause in excluded_windows
+    )
+
+
+def _belongs_to_sound_beside_pause(
+    word: WordWindow,
+    pause: ExcludedWindow,
+    kind: str,
+    excluded_windows: tuple[ExcludedWindow, ...],
+    words: tuple[WordWindow, ...],
+) -> bool:
+    """A short word on its own is sometimes timed wholly in the pause beside it. It is that word if the sound there is
+    short too and has no word of its own; otherwise something quiet was said in the pause and the cut does go through it."""
+    if kind == "end":
+        sound_start = max((other.end for other in excluded_windows if other.end < pause.start), default=0.0)
+        sound_end = pause.start
+    else:
+        sound_start = pause.end
+        sound_end = min((other.start for other in excluded_windows if other.start > pause.end), default=math.inf)
+    return sound_end - sound_start <= 2 * (word.end - word.start) and not any(
+        min(other.end, sound_end) - max(other.start, sound_start) >= 0.05 for other in words
     )
 
 

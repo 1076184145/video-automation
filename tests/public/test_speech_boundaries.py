@@ -2,7 +2,8 @@
 
 v0.2.37 and earlier widened every detected pause by half of SILENCE_MIN_GAP_SECONDS on both sides, so each
 cut removed up to 175 ms of speech per side and short words between two pauses disappeared. The setting is
-the room to keep: a cut lies inside its pause and leaves that much of it.
+the room to keep: a cut lies inside its pause and leaves that much of it. That holds beside a short word too:
+joining the word to its neighbour kept pauses of up to 2.65 s there.
 
 Every planning test goes through generate_cuts twice: once with the Python planner and once with the Rust one
 (``native`` marker). Neither can silently stand in for the other, see ``plan``. Inputs are synthetic times.
@@ -160,6 +161,104 @@ def test_a_short_word_between_two_pauses_is_kept(plan, word, pause):
     assert removed(clips), "a pause this long must still be shortened"
 
 
+def left_of(pauses: list[Range], clips: list[dict[str, Any]]) -> list[float]:
+    """How much of each pause is still there after the edit."""
+    gone = removed(clips)
+    return [
+        round(end - start - sum(max(0.0, min(end, b) - max(start, a)) for a, b in gone), 3) for start, end in pauses
+    ]
+
+
+@pytest.mark.parametrize(
+    ("pauses", "duration", "expected"),
+    [
+        # "Yes." (0.470 s) and "Stop." (0.549 s); before, 1.450 s and 2.240 s of pause stayed.
+        pytest.param(
+            [(0.0, 1.517), (3.242, 4.692), (6.449, 8.787), (9.257, 11.497), (13.145, 16.579), (17.128, 20.584), (22.71, 23.661), (24.832, 26.9)],
+            26.9,
+            [(1.342, 3.417), (4.517, 6.624), (8.612, 9.432), (11.322, 13.32), (16.404, 17.303), (20.409, 25.007)],
+            id="english",
+        ),
+        # "dui" (0.165 s) and "ting" (0.354 s); before, 2.222 s of pause stayed.
+        pytest.param(
+            [(0.0, 1.517), (4.763, 6.198), (8.76, 10.982), (11.147, 13.386), (16.209, 19.634), (19.988, 23.45), (25.595, 26.53), (27.879, 29.933)],
+            29.933,
+            [(1.342, 4.938), (6.023, 8.935), (10.807, 11.322), (13.211, 16.384), (19.459, 20.163), (23.275, 28.054)],
+            id="chinese",
+        ),
+    ],
+)
+def test_the_measured_recordings_keep_the_words_without_the_long_pauses(plan, pauses, duration, expected):
+    clips = plan(pauses, duration=duration)
+    assert_speech_is_kept(clips, pauses, duration)
+    assert bounds(clips) == expected
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "left"),
+    [
+        pytest.param(2.0, 2.0, [0.35, 0.35], id="long-long"),
+        pytest.param(2.222, 2.239, [0.35, 0.35], id="as-measured"),
+        pytest.param(2.65, 2.65, [0.35, 0.35], id="the-old-limit"),
+        pytest.param(1.151, 1.151, [0.35, 0.35], id="just-over-the-limit"),
+        pytest.param(1.15, 1.15, [1.15, 1.15], id="at-the-limit"),
+        pytest.param(0.8, 2.4, [0.8, 0.35], id="short-long"),
+        pytest.param(2.4, 0.8, [0.35, 0.8], id="long-short"),
+        pytest.param(1.4, 6.0, [0.35, 0.35], id="long-very-long"),
+        pytest.param(0.4, 0.5, [0.4, 0.5], id="short-short"),
+    ],
+)
+@pytest.mark.parametrize("word", [0.165, 0.6, 1.9], ids=["word-0.165s", "word-0.6s", "phrase-1.9s"])
+def test_each_pause_beside_a_short_word_is_shortened_on_its_own_merits(plan, word, before, after, left):
+    start = round(10.0 + before, 3)
+    end = round(start + word, 3)
+    pauses = [(10.0, start), (end, round(end + after, 3))]
+    clips = plan(pauses)
+    assert_speech_is_kept(clips, pauses)
+    assert left_of(pauses, clips) == left
+
+
+def test_consecutive_short_words_are_all_kept_and_every_long_pause_is_shortened(plan):
+    # "Yes." ... "No." . "Stop." ... "Go."
+    pauses = [(8.0, 10.0), (10.4, 12.2), (12.5, 13.1), (13.6, 15.4), (15.65, 18.0)]
+    clips = plan(pauses)
+    assert_speech_is_kept(clips, pauses)
+    assert left_of(pauses, clips) == [0.35, 0.35, 0.6, 0.35, 0.35]
+    assert bounds(clips) == [(0.0, 8.175), (9.825, 10.575), (12.025, 13.775), (15.225, 15.825), (17.825, 30.0)]
+
+
+def test_a_short_word_at_the_start_or_the_end_is_not_tied_to_its_neighbour(plan):
+    pauses = [(0.0, 1.0), (1.3, 3.5), (26.0, 28.0), (28.4, 30.0)]
+    clips = plan(pauses)
+    assert_speech_is_kept(clips, pauses)
+    assert bounds(clips) == [(0.825, 1.475), (3.325, 26.175), (27.825, 28.575)]
+
+
+@pytest.mark.parametrize(
+    ("min_gap", "min_clip", "merge_gap", "limit"),
+    [(0.5, 2.5, 2.0, 1.5), (0.35, 2.0, 1.5, 1.15), (0.25, 1.5, 1.0, 0.75)],
+    ids=["gentle", "normal", "tight"],
+)
+def test_every_preset_has_its_own_limit_beside_a_short_word(plan, min_gap, min_clip, merge_gap, limit):
+    for pause, left in ((limit, limit), (round(limit + 0.001, 3), min_gap), (2.2, min_gap)):
+        pauses = [(10.0, 10.0 + pause), (10.3 + pause, 10.3 + 2 * pause)]
+        pauses = [(round(start, 3), round(end, 3)) for start, end in pauses]
+        clips = plan(pauses, min_gap=min_gap, min_clip=min_clip, merge_gap=merge_gap)
+        assert_speech_is_kept(clips, pauses)
+        assert left_of(pauses, clips) == [left, left]
+
+
+def test_a_longer_shortest_segment_still_joins_a_short_word_across_a_longer_pause(plan):
+    # CUT_MIN_CLIP_SECONDS=5: a pause may fill up to half of it, less the room, 2.15 s. Joined to one neighbour the word
+    # is in a long segment, which needs no more; two long segments never need it.
+    word = [(10.0, 12.15), (12.5, 14.65)]
+    assert left_of(word, plan(word, min_clip=5.0)) == [2.15, 0.35]
+    word = [(10.0, 12.151), (12.5, 14.651)]
+    assert left_of(word, plan(word, min_clip=5.0)) == [0.35, 0.35]
+    sentences = [(10.0, 12.15)]
+    assert left_of(sentences, plan(sentences, min_clip=5.0)) == [0.35]
+
+
 def test_a_click_between_two_pauses_does_not_split_them(plan):
     # Up to 0.12 s of sound between two pauses counts as a click and goes with them.
     clips = plan([(10.0, 12.0), (12.1, 14.0)])
@@ -231,6 +330,26 @@ def test_random_layouts_never_lose_speech(plan, seed):
     assert_speech_is_kept(clips, pauses, duration)
 
 
+@pytest.mark.parametrize("seed", range(30))
+@pytest.mark.parametrize(
+    ("min_gap", "min_clip", "merge_gap"), [(0.5, 2.5, 2.0), (0.35, 2.0, 1.5), (0.25, 1.5, 1.0)], ids=["gentle", "normal", "tight"]
+)
+def test_random_layouts_leave_no_long_pause_behind(plan, seed, min_gap, min_clip, merge_gap):
+    rng = random.Random(seed)
+    time, pauses = rng.randint(150, 4000), []
+    for _ in range(rng.randint(1, 30)):  # many of the sounds are short words
+        end = time + rng.randint(350, 4000)
+        pauses.append((time / 1000, end / 1000))
+        time = end + rng.choice([rng.randint(130, 700), rng.randint(700, 6000)])
+    clips = plan(pauses, duration=time / 1000, min_gap=min_gap, min_clip=min_clip, merge_gap=merge_gap)
+    assert_speech_is_kept(clips, pauses, time / 1000)
+    gone = removed(clips, time / 1000)
+    for start, end in pauses:
+        length = round(end - start, 3)
+        left = round(length - sum(max(0.0, min(end, b) - max(start, a)) for a, b in gone), 3)
+        assert left == (length if length <= round(merge_gap - min_gap, 3) else min_gap)
+
+
 # --- boundary refinement on word times ---------------------------------------------------------------
 
 
@@ -248,6 +367,21 @@ def test_refinement_keeps_words_whose_times_run_into_the_pause(settings, tmp_pat
     assert state["status"] == "accepted"
 
 
+def test_a_short_word_between_long_pauses_is_flagged_as_short_and_for_nothing_else(settings, tmp_path, monkeypatch):
+    # "Yes." is heard at 8.787-9.257 s and timed at 9.26-9.80 s, as measured. The clip is kept whole for review.
+    monkeypatch.setenv("NATIVE_CUTS_ENABLED", "false")
+    words = [(1.0, 6.4, " Take the last left"), (9.26, 9.8, " Yes."), (11.5, 20.0, " Pick up six black jackets")]
+    job_dir = write_job(tmp_path / "job", [(6.449, 8.787), (9.257, 11.497)], None, MIN_GAP, words)
+    cuts.generate_cuts(job_dir, DURATION, force=True)
+
+    state = refine_clip_boundaries(settings, job_dir)
+
+    refined = json.loads((job_dir / "cuts.json").read_text(encoding="utf-8"))
+    assert bounds(refined["clips"]) == [(0.0, 6.624), (8.612, 9.432), (11.322, 30.0)]
+    assert state["status"] == "needs_review"
+    assert [(issue["code"], issue["clip_index"]) for issue in state["final_report"]["issues"]] == [("clip_too_short", 1)]
+
+
 @pytest.mark.parametrize(
     ("window", "words", "expected"),
     [
@@ -257,13 +391,22 @@ def test_refinement_keeps_words_whose_times_run_into_the_pause(settings, tmp_pat
         pytest.param((0.0, 9.8), [(9.5, 9.95)], [("end_inside_word", None, 9.95)], id="end-in-the-sound"),
         pytest.param((13.2, 30.0), [(13.05, 13.4)], [("start_inside_word", 13.05, None)], id="start-in-the-sound"),
         pytest.param((0.0, 10.175), [(10.05, 10.6)], [("end_inside_word", None, 10.05)], id="word-in-the-silence"),
+        # The short sound beside the pause (9.5-10.0 s or 13.0-13.5 s) is the word, if it has no other word.
+        pytest.param((4.0, 10.175), [(5.0, 8.0), (10.05, 10.6)], [], id="late-word"),
+        pytest.param((12.825, 20.0), [(12.5, 12.95), (15.0, 18.0)], [], id="early-word"),
+        pytest.param(
+            (4.0, 10.175), [(5.0, 8.0), (9.5, 9.9), (10.05, 10.6)], [("end_inside_word", None, 10.05)], id="quiet-word-after-another"
+        ),
     ],
 )
 def test_only_boundaries_that_cut_into_sound_need_repair(window, words, expected):
+    # Only the cases of a word beside the pause need the short sounds next to it.
+    beside = len(words) > 1
+    pauses = [(8.5, 9.5), (10.0, 13.0), (13.5, 14.5)] if beside else [(10.0, 13.0)]
     report = evaluate_clip_windows(
         (ClipWindow(index=0, start=window[0], end=window[1]),),
         tuple(WordWindow(start, end, "word") for start, end in words),
-        excluded_windows=(ExcludedWindow(10.0, 13.0, "silence"),),
+        excluded_windows=tuple(ExcludedWindow(start, end, "silence") for start, end in pauses),
         duration_seconds=DURATION,
         min_clip_seconds=MIN_CLIP,
         boundary_tolerance_seconds=0.08,

@@ -281,7 +281,9 @@ fn stabilize_keep_clips(
     // Both limits are compared with a pause plus min_gap, so "join closer than 1.5 s" with a min_gap of 0.35 s joins
     // pauses up to 1.15 s. A pause that is no longer than min_gap is never cut.
     let merge_gap = python_round(merge_gap_seconds - min_gap, 3).max(min_gap);
-    let absorb_gap = python_round(merge_gap_seconds.max(min_clip_seconds * 1.5) - min_gap, 3);
+    // A short clip may keep a longer pause to reach min_clip_seconds, but at most half of that length may be pause.
+    // With every preset that is no more than merge_gap, so the pauses beside a short word are shortened like any other.
+    let absorb_gap = python_round(merge_gap_seconds.max(min_clip_seconds / 2.0) - min_gap, 3);
     let merged = merge_clips_across_short_gaps(&clips, merge_gap);
     let absorbed = absorb_short_clips(merged, min_clip_seconds, absorb_gap);
     merge_clips_across_short_gaps(&absorbed, merge_gap)
