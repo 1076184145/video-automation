@@ -1,2 +1,4 @@
 -r requirements-core.txt
 faster-whisper>=1.1.0
+# faster-whisper 1.2.1 still calls av.open(..., metadata_errors="ignore"), a keyword PyAV 19 removed.
+av<19
