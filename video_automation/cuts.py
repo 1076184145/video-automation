@@ -17,6 +17,9 @@ from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 
 logger = logging.getLogger(__name__)
 
+# A sound no longer than this between two pauses is a click, not speech. Keep in step with cuts.rs.
+CLICK_SECONDS = 0.12
+
 
 def snap_to_silence_valley(audio_path: str, raw_time: float, is_start: bool, window_sec: float = .3) -> float:
     """Find a quiet 10ms RMS local minimum in directional, bounded PCM audio.
@@ -368,7 +371,7 @@ def _intersect_ranges(left: list[dict[str, float]], right: list[dict[str, float]
     return intersections
 
 
-def _merge_ranges(ranges: list[dict[str, float]], reason: str, *, gap_seconds: float = 0.12, min_duration: float = 0.35) -> list[dict[str, Any]]:
+def _merge_ranges(ranges: list[dict[str, float]], reason: str, *, gap_seconds: float = CLICK_SECONDS, min_duration: float = 0.35) -> list[dict[str, Any]]:
     if not ranges:
         return []
     merged = []
@@ -408,26 +411,42 @@ def _clips_from_invalid_segments(
         return []
     if not invalid_segments:
         return [{"start": 0.0, "end": round(duration, 3), "duration": round(duration, 3), "keep": True, "reason": "full media"}]
+    # Plan on the sounds exactly as detected, then widen every kept clip by half of min_gap into the pauses next to
+    # it. A cut therefore always lies inside its pause and leaves min_gap of it; it never reaches into the sound.
+    room = round(max(0.0, min_gap) / 2, 3)
     clips: list[dict[str, Any]] = []
     cursor = 0.0
-    padding = max(0.0, min_gap / 2)
     for segment in invalid_segments:
-        start = max(0.0, float(segment.get("start", 0.0)) - padding)
+        start = max(0.0, float(segment.get("start", 0.0)))
         if start > cursor:
             clips.append(_clip(cursor, start, f"before {segment.get('reason', 'invalid segment')}"))
-        cursor = min(duration, float(segment.get("end", start)) + padding)
+        cursor = min(duration, float(segment.get("end", start)))
     if cursor < duration:
         clips.append(_clip(cursor, duration, "tail"))
-    clips = [clip for clip in clips if clip["duration"] >= 0.35]
-    return _stabilize_keep_clips(clips, min_clip_seconds=min_clip_seconds, merge_gap_seconds=merge_gap_seconds)
+    # _merge_ranges already bridged clicks between two pauses; this drops one at the very start or end of the media.
+    clips = [clip for clip in clips if clip["duration"] > CLICK_SECONDS]
+    clips = _stabilize_keep_clips(
+        clips, min_clip_seconds=min_clip_seconds, merge_gap_seconds=merge_gap_seconds, min_gap=2 * room
+    )
+    for clip in clips:
+        clip["start"] = round(max(0.0, clip["start"] - room), 3)
+        clip["end"] = round(min(duration, clip["end"] + room), 3)
+        clip["duration"] = round(clip["end"] - clip["start"], 3)
+    return clips
 
 
-def _stabilize_keep_clips(clips: list[dict[str, Any]], *, min_clip_seconds: float, merge_gap_seconds: float) -> list[dict[str, Any]]:
+def _stabilize_keep_clips(
+    clips: list[dict[str, Any]], *, min_clip_seconds: float, merge_gap_seconds: float, min_gap: float
+) -> list[dict[str, Any]]:
     if len(clips) <= 1:
         return clips
-    merged = _merge_clips_across_short_gaps(clips, merge_gap_seconds)
-    merged = _absorb_short_clips(merged, min_clip_seconds, max_gap=max(merge_gap_seconds, min_clip_seconds * 1.5))
-    return _merge_clips_across_short_gaps(merged, merge_gap_seconds)
+    # Both limits are compared with a pause plus min_gap, so "join closer than 1.5 s" with a min_gap of 0.35 s joins
+    # pauses up to 1.15 s. A pause that is no longer than min_gap is never cut.
+    merge_gap = max(round(merge_gap_seconds - min_gap, 3), min_gap)
+    absorb_gap = round(max(merge_gap_seconds, min_clip_seconds * 1.5) - min_gap, 3)
+    merged = _merge_clips_across_short_gaps(clips, merge_gap)
+    merged = _absorb_short_clips(merged, min_clip_seconds, max_gap=absorb_gap)
+    return _merge_clips_across_short_gaps(merged, merge_gap)
 
 
 def _merge_clips_across_short_gaps(clips: list[dict[str, Any]], merge_gap_seconds: float) -> list[dict[str, Any]]:
@@ -437,7 +456,7 @@ def _merge_clips_across_short_gaps(clips: list[dict[str, Any]], merge_gap_second
     for clip in clips[1:]:
         current = dict(clip)
         previous = merged[-1]
-        gap = max(0.0, float(current["start"]) - float(previous["end"]))
+        gap = round(max(0.0, float(current["start"]) - float(previous["end"])), 3)
         if gap <= merge_gap_seconds:
             previous["end"] = current["end"]
             previous["duration"] = round(float(previous["end"]) - float(previous["start"]), 3)
@@ -460,8 +479,8 @@ def _absorb_short_clips(clips: list[dict[str, Any]], min_clip_seconds: float, ma
             continue
         left = result[-1] if result else None
         right = dict(clips[index + 1]) if index + 1 < len(clips) else None
-        left_gap = float(current["start"]) - float(left["end"]) if left else float("inf")
-        right_gap = float(right["start"]) - float(current["end"]) if right else float("inf")
+        left_gap = round(float(current["start"]) - float(left["end"]), 3) if left else float("inf")
+        right_gap = round(float(right["start"]) - float(current["end"]), 3) if right else float("inf")
         if left and (left_gap <= right_gap or not right) and left_gap <= max_gap:
             left["end"] = current["end"]
             left["duration"] = round(float(left["end"]) - float(left["start"]), 3)

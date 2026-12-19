@@ -254,6 +254,8 @@ def _boundary_issue(
             break
         if not (word.start + tolerance < boundary < word.end - tolerance):
             continue
+        if _boundary_in_pause_next_to_word(word, boundary, kind, excluded_windows):
+            continue
         proposals = (
             (word.start, word.end)
             if kind == "start"
@@ -288,6 +290,18 @@ def _boundary_issue(
             suggested_end=proposed if kind == "end" else None,
         )
     return None
+
+
+def _boundary_in_pause_next_to_word(
+    word: WordWindow, boundary: float, kind: str, excluded_windows: tuple[ExcludedWindow, ...]
+) -> bool:
+    """Word times often run on into the pause beside the word. A boundary inside that pause keeps all of the word's
+    sound, so it needs no repair; moving it to the other side of the word would drop the whole word."""
+    return any(
+        pause.start <= boundary <= pause.end
+        and (word.end > pause.end if kind == "start" else word.start < pause.start)
+        for pause in excluded_windows
+    )
 
 
 def _safe_boundary_candidate(
