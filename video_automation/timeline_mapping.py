@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
+
+Cue = tuple[float, float, dict[str, Any]]  # start and end in seconds, and the caption itself
 
 
 def _coerce_seconds(value: Any) -> float | None:
@@ -112,10 +114,12 @@ def remap_segments(
     clips: Iterable[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Project half-open cue overlaps onto every kept occurrence, in seconds."""
-    spans = timeline_spans(clips)
-    if not spans:
-        return []
-    cues: list[tuple[float, float, dict[str, Any]]] = []
+    return [item for _, _, item in map_cues(valid_cues(segments), timeline_spans(clips))]
+
+
+def valid_cues(segments: Iterable[dict[str, Any]]) -> list[Cue]:
+    """Return the captions that have text and a usable time range."""
+    cues: list[Cue] = []
     for cue in segments:
         if not isinstance(cue, dict) or "text" not in cue:
             continue
@@ -124,21 +128,22 @@ def remap_segments(
         if start is None or end is None or end <= start:
             continue
         cues.append((start, end, cue))
+    return cues
 
-    mapped: list[dict[str, Any]] = []
-    for span in spans:
+
+def map_cues(cues: list[Cue], spans: list[TimelineSpan]) -> Iterator[tuple[int, int | None, dict[str, Any]]]:
+    """Yield (span index, cue index, caption in output time); a clip's own text has no cue index."""
+    for span_index, span in enumerate(spans):
         out_base_ms = _to_ms(span.output_start)
         if span.override:
             if span.override_text:
-                mapped.append(
-                    {
-                        "start": span.output_start,
-                        "end": span.output_end,
-                        "text": span.override_text,
-                    }
-                )
+                yield span_index, None, {
+                    "start": span.output_start,
+                    "end": span.output_end,
+                    "text": span.override_text,
+                }
             continue
-        for cue_start, cue_end, cue in cues:
+        for cue_index, (cue_start, cue_end, cue) in enumerate(cues):
             src_start = max(span.source_start, cue_start)
             src_end = min(span.source_end, cue_end)
             if src_end <= src_start:
@@ -155,8 +160,7 @@ def remap_segments(
             for key in ("avg_probability", "word_count"):
                 if key in cue:
                     item[key] = cue[key]
-            mapped.append(item)
-    return mapped
+            yield span_index, cue_index, item
 
 
 def frame_number(seconds: float, timebase: int, ntsc: bool) -> int:

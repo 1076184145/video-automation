@@ -10,10 +10,9 @@ from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .llm_tools import call_structured_llm
 from .subtitles import (
     ass_document,
-    kept_clips,
     play_resolution,
+    prepare_clipped_subtitle_segments,
     prepare_subtitle_segments,
-    remap_segments_to_clips,
     segments_from_transcript,
 )
 
@@ -212,10 +211,7 @@ def _write_translated_ass_outputs(settings: Settings, job_dir: Path, target: str
         ass_document(settings, segments, play_resolution(job_dir)),
     )
     cuts = read_json_file(job_dir / "cuts.json") or {}
-    clipped_segments = prepare_subtitle_segments(
-        settings,
-        remap_segments_to_clips(segments_from_transcript(transcript), kept_clips(cuts)),
-    )
+    clipped_segments = prepare_clipped_subtitle_segments(settings, segments_from_transcript(transcript), cuts)
     write_text_atomic(
         job_dir / f"subtitles_translated_{target}_clipped.ass",
         ass_document(settings, clipped_segments, play_resolution(job_dir)),

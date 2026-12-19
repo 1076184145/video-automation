@@ -4,6 +4,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+from .clipped_captions import pauses_of, remap_captions
 from .config import Settings
 from .io_utils import read_json_file, write_text_atomic
 from .profanity import apply_replacements, censor_text
@@ -36,9 +37,7 @@ def generate_clipped_ass_subtitles(
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
     cuts = read_json_file(job_dir / "cuts.json") or {}
-    segments = _segments_from_transcript(transcript)
-    clips = _kept_clips(cuts)
-    segments = _prepare_subtitle_segments(settings, _remap_segments_to_clips(segments, clips))
+    segments = prepare_clipped_subtitle_segments(settings, _segments_from_transcript(transcript), cuts)
     write_text_atomic(output_path, _ass_document(settings, segments, _play_resolution(job_dir)))
     return output_path
 
@@ -55,6 +54,22 @@ def kept_clips(cuts: dict[str, Any]) -> list[dict[str, Any]]:
 
 def prepare_subtitle_segments(settings: Settings, segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Apply subtitle duration, replacement, and censoring rules."""
+    return _prepare_subtitle_segments(settings, segments)
+
+
+def prepare_clipped_subtitle_segments(
+    settings: Settings, segments: list[dict[str, Any]], cuts: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Return the captions to show on the edited timeline, see ``clipped_captions`` for short words at a cut."""
+    clips = _kept_clips(cuts)
+    if clips:
+        segments = remap_captions(
+            segments,
+            clips,
+            pauses_of(cuts),
+            min_duration=settings.subtitle_min_duration_seconds,
+            is_shown=lambda cue: bool(_prepare_subtitle_segments(settings, [cue])),
+        )
     return _prepare_subtitle_segments(settings, segments)
 
 
@@ -251,11 +266,13 @@ def _prepare_subtitle_segments(settings: Settings, segments: list[dict[str, Any]
     for segment in segments:
         start = float(segment["start"])
         end = float(segment["end"])
-        if end - start < min_duration:
+        # A caption restored after the edit is judged by the duration it was spoken with.
+        duration = float(segment.get("cue_seconds", end - start))
+        if duration < min_duration:
             continue
         text = apply_replacements(str(segment["text"]), settings.subtitle_replacements)
         text = censor_text(text, settings.profanity_words, replacement=settings.subtitle_censor_replacement)
-        if text.strip() and not _looks_like_background_vocal(settings, start, end, text, segment):
+        if text.strip() and not _looks_like_background_vocal(settings, start, start + duration, text, segment):
             prepared_segment: dict[str, Any] = {"start": start, "end": end, "text": text}
             for key in ("avg_probability", "word_count"):
                 if key in segment:

@@ -8,12 +8,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .clipped_captions import pauses_of, remap_captions
 from .config import Settings
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .profanity import apply_replacements, censor_text
 from .timeline_mapping import frame_number, project_frame_spans, timeline_spans
 from .timeline_mapping import kept_clips as _kept_clips
-from .timeline_mapping import remap_segments as _remap_segments_to_clips
 
 CLIP_EXPORT_LIMIT = 100
 
@@ -305,7 +305,8 @@ def _links(item: ET.Element, item_id: str, linked_id: str, kind: str, index: int
 def _write_clipped_srt(settings: Settings, job_dir: Path, output_path: Path, clips: list[dict[str, float]]) -> None:
     transcript = read_json_file(job_dir / "transcript.json") or {}
     segments = _transcript_segments(transcript)
-    remapped = _remap_segments_to_clips(segments, clips)
+    # Without a minimum duration every cue keeps its mapped time; only a word the edit left without any is added back.
+    remapped = remap_captions(segments, clips, pauses_of(read_json_file(job_dir / "cuts.json") or {}))
     lines: list[str] = []
     for index, segment in enumerate(remapped, start=1):
         text = apply_replacements(str(segment["text"]), settings.subtitle_replacements)
