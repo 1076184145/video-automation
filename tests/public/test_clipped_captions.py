@@ -181,6 +181,13 @@ def test_a_neighbour_without_time_to_spare_keeps_all_of_it(captions):
     assert events == [(0.0, 0.3, "Yes"), (0.3, 0.5, "now.")]
 
 
+def test_a_neighbour_left_with_exactly_the_minimum_is_still_shown(captions):
+    # 3.34 - 3.04 is 0.2999... in floating point.
+    cues = [(1.34, 1.95, "One."), (7.88, 8.6, "Two."), (8.6, 8.97, "Three.")]
+    events = captions(cues, [(0.0, 2.046), (6.335, 7.025), (8.305, 8.909)], [(1.871, 6.51), (6.85, 8.48), (8.734, 12.0)])
+    assert events == [(1.34, 1.95, "One."), (2.74, 3.04, "Two."), (3.04, 3.34, "Three.")]
+
+
 def test_in_a_clip_shorter_than_the_minimum_the_caption_fills_the_clip(captions):
     events = captions([(1.0, 2.0, "before"), (5.1, 5.6, "Go!")], [(0.0, 3.0), (5.0, 5.25), (9.0, 12.0)], [(3.0, 5.05), (5.2, 9.1)])
     assert events == [(1.0, 2.0, "before"), (3.0, 3.25, "Go!")]

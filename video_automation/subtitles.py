@@ -267,7 +267,7 @@ def _prepare_subtitle_segments(settings: Settings, segments: list[dict[str, Any]
         start = float(segment["start"])
         end = float(segment["end"])
         # A caption restored after the edit is judged by the duration it was spoken with.
-        duration = float(segment.get("cue_seconds", end - start))
+        duration = round(float(segment.get("cue_seconds", end - start)), 3)
         if duration < min_duration:
             continue
         text = apply_replacements(str(segment["text"]), settings.subtitle_replacements)
