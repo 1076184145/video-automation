@@ -10,6 +10,7 @@ from typing import Any
 
 from .clipped_captions import pauses_of, remap_captions
 from .config import Settings
+from .current_video import RENDER_OUTDATED_MESSAGE, preferred_video, shows_plan
 from .cuts_version import read_cuts_file_version, require_kept_clips
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .profanity import apply_replacements, censor_text
@@ -136,7 +137,10 @@ def _export_jianying(
     copied: list[dict[str, Any]] = []
     for name in ["final.mp4", "review.mp4", "cover_vertical.jpg", "cover_landscape.jpg", "metadata.json"]:
         source = job_dir / name
-        if source.exists() and source.is_file():
+        if name.endswith(".mp4") and shows_plan(source, {"clips": clips}) is False:
+            # The video shows an earlier cut. Without it the folder is made from the recording alone.
+            (target_dir / name).unlink(missing_ok=True)
+        elif source.exists() and source.is_file():
             copied.append(_copy_file(job_dir, source, target_dir / name, force=force))
 
     subtitles_path = target_dir / "subtitles.srt"
@@ -352,9 +356,11 @@ def _premiere_source_and_clips(job_dir: Path, manifest: dict[str, Any], clips: l
     original = _original_source(manifest)
     if original and original.exists():
         return original, "original", clips
-    fallback = _preferred_rendered_video(job_dir)
+    fallback = preferred_video(job_dir)
     if fallback is None:
         raise RuntimeError("source media is missing and final.mp4/review.mp4 is not available")
+    if shows_plan(fallback, {"clips": clips}) is False:
+        raise RuntimeError(RENDER_OUTDATED_MESSAGE)
     duration = _duration_for_rendered(job_dir, fallback)
     if not math.isfinite(duration) or duration <= 0:
         duration = timeline_spans(clips)[-1].output_end
@@ -366,14 +372,6 @@ def _original_source(manifest: dict[str, Any]) -> Path | None:
     if not value:
         return None
     return Path(value)
-
-
-def _preferred_rendered_video(job_dir: Path) -> Path | None:
-    for name in ["final.mp4", "review.mp4"]:
-        path = job_dir / name
-        if path.exists() and path.stat().st_size > 0:
-            return path
-    return None
 
 
 def _duration_for_source(manifest: dict[str, Any], source: Path, clips: list[dict[str, float]]) -> float:
@@ -421,7 +419,7 @@ def _manifest_satisfies(manifest: dict[str, Any], targets: list[str], include_cl
 
 def _source_summary(job_dir: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     source = _original_source(manifest)
-    fallback = _preferred_rendered_video(job_dir)
+    fallback = preferred_video(job_dir)
     return {
         "original_path": str(source) if source else "",
         "original_exists": bool(source and source.exists()),

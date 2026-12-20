@@ -229,7 +229,7 @@ proxy, and HTTPS. For a reverse proxy to a loopback server, add its public origi
 - Videos, jobs, and provider keys stay on your computer by default.
 - External AI features send only the required request and credential directly to the provider you choose.
 - The project does not operate an intermediary server or a remote self-update service.
-- Manual publish packages do not log in or upload automatically.
+- Manual publish packages do not log in or upload automatically. After the cuts change, render the video again before you make a package, segments or a publish draft; files made from the earlier video stay in the job folder and are listed separately under Downloads.
 - You are responsible for the rights to process and publish your media.
 
 Report security issues privately as described in [SECURITY.md](SECURITY.md).

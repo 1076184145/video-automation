@@ -1,4 +1,4 @@
-// While a job's cut plan keeps nothing, the server marks the output of the earlier plan. No page may offer those files
+// While a job's cut plan keeps nothing, or its video shows other clips, the server marks the old output. No page may offer those files
 // as the current result (web/js/utils.js, fileMap); Downloads lists them apart, and a refused command says why.
 // Run by tests/public/test_earlier_plan_files_ui.py, or directly: node --test tests/public/test_earlier_plan_files.mjs
 import assert from "node:assert/strict";
@@ -20,7 +20,7 @@ const { renderDownloadsSection } = await import("../../web/js/download-section.j
 const { renderEnhancements } = await import("../../web/js/enhancement-panel.js");
 const { selectPreviewName } = await import("../../web/js/job-detail-view.js");
 const { renderStageBody, renderStageHeader, stageMediaFile } = await import("../../web/js/stage-path.js");
-const { earlierPlanFiles, fileMap } = await import("../../web/js/utils.js");
+const { earlierPlanFiles, earlierPlanReason, fileMap } = await import("../../web/js/utils.js");
 
 const OLD = [
   "final.mp4", "web_preview.mp4", "segments/douyin_part_01.mp4", "segments_manifest.json", "publish_package.json",
@@ -97,3 +97,46 @@ test("a refused command is explained in the interface language", () => {
   i18n.setLanguage("zh");
   assert.equal(i18n.localizedErrorMessage(error), "剪辑单没有保留任何片段，请先检查剪辑。");
 });
+
+// ----- the plan keeps clips, but the video shows those of an earlier plan -----
+
+const outdated = (names = OLD) => {
+  const item = job(false);
+  item.files = item.files.map((file) => (names.includes(file.name) ? { ...file, from_earlier_plan: true, earlier_reason: "render_outdated" } : file));
+  return item;
+};
+
+test("the reason there is no current video", () => {
+  assert.equal(earlierPlanReason(job(false)), "");
+  assert.equal(earlierPlanReason(job(true)), "cut_plan_empty");
+  assert.equal(earlierPlanReason(outdated()), "render_outdated");
+  assert.equal(earlierPlanReason(outdated(["publish_package.json", "segments_manifest.json"])), "", "only the package of the last video is old");
+  assert.equal(earlierPlanReason(null), "");
+  const review = { files: [{ name: "review.mp4", from_earlier_plan: true, earlier_reason: "render_outdated" }] };
+  assert.equal(earlierPlanReason(review), "render_outdated");
+  assert.equal(earlierPlanReason({ files: [...review.files, { name: "final.mp4" }] }), "", "final.mp4 is the video of the job");
+});
+
+for (const [language, message, line, action, note, ready] of [
+  ["en", "The video does not match the current clips. Render it again.", "Cuts changed: render again", "Render again",
+    "do not belong to the current clips and video", /video is ready|Rough cut ready|Ready to publish|Check the vertical video/],
+  ["zh", "视频与当前剪辑片段不一致，请重新生成视频。", "剪辑已更改，需要重新生成", "重新生成视频",
+    "不属于当前的剪辑片段和视频", /竖屏视频已完成|粗剪完成(?!后)|可以发布|检查竖屏视频/],
+]) {
+  test(`a video of an earlier plan has to be rendered again (${language})`, () => {
+    i18n.setLanguage(language);
+    for (const [step, status] of [[1, "done"], [1, "needs_review"], [3, "done"], [3, "needs_review"]]) {
+      const item = { ...outdated(), status };
+      const ctx = { job: item, step, rough: step === 1 ? item : null, finish: step === 3 ? item : null, files: fileMap(item), ui: {}, health: {},
+        manifest: { duration_seconds: 20 }, cuts: { clips: [{ start: 10, end: 14, keep: true }] } };
+      const page = renderStageHeader(ctx) + renderStageBody(ctx);
+      assert.ok(page.includes(message) && page.includes(line) && !ready.test(page), `step ${step} ${status}`);
+      assert.ok(new RegExp(`data-stage-rerun="render_final"[^>]*>${action}<`).test(page));
+      assert.ok(!/data-stage-approve|data-stage-export| download>/.test(page));
+    }
+    const html = renderDownloadsSection("talk", fileMap(outdated()), earlierPlanFiles(outdated()), "download.earlier_video_note");
+    assert.ok(html.split("download-earlier")[1].includes(note));
+    const error = Object.assign(new Error("server text"), { payload: { error: { code: "render_outdated", message: "server text" } }, status: 409 });
+    assert.equal(i18n.localizedErrorMessage(error), message);
+  });
+}

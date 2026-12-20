@@ -296,6 +296,7 @@ export const zh = {
   "quality.check.audio_loudness": "音量响度超出设定范围。",
   "quality.check.audio_loudness_ok": "音量响度符合设定范围。",
   "error.cut_plan_empty": "剪辑单没有保留任何片段，请先检查剪辑。",
+  "error.render_outdated": "视频与当前剪辑片段不一致，请重新生成视频。",
   "error.quality_gate_failed": "请先处理所有质量检查阻塞项，再通过审核。",
   "preferences.title": "本地偏好",
   "preferences.note": "只根据你的明确修改在本机统计，不上传，也不改写历史任务。",
@@ -821,7 +822,8 @@ Object.assign(zh, {
   "download.group_audio": "音频",
   "download.group_debug": "调试数据",
   "download.group_earlier": "来自之前的剪辑单",
-  "download.earlier_note": "当前剪辑单没有保留任何片段。以下文件由之前的剪辑单生成，仅保留作参考。"
+  "download.earlier_note": "当前剪辑单没有保留任何片段。以下文件由之前的剪辑单生成，仅保留作参考。",
+  "download.earlier_video_note": "以下文件不属于当前的剪辑片段和视频，仅保留作参考。请先重新生成视频，再重新创建这些文件。"
 });
 
 Object.assign(zh, {
@@ -1282,6 +1284,8 @@ Object.assign(zh, {
   "stage.line_finish_check": "检查并确认",
   "stage.line_finish_done": "可以发布",
   "stage.line_no_clips": "没有保留片段",
+  "stage.line_render_again": "剪辑已更改，需要重新生成",
+  "stage.render_again": "重新生成视频",
   "stage.review_cuts": "检查剪辑",
   "stage.three_stage": "三步视频",
   "stage.open_log": "查看日志",

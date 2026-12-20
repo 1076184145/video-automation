@@ -2,7 +2,7 @@ import { API } from "./api.js";
 import { t } from "./i18n.js";
 import { escapeHtml } from "./utils.js";
 
-export function renderDownloadsSection(jobName, files, earlierFiles = new Map()) {
+export function renderDownloadsSection(jobName, files, earlierFiles = new Map(), noteKey = "download.earlier_note") {
   const translatedVideos = Array.from(files.keys()).filter((name) => /^final_translated_[a-z]+\.mp4$/i.test(name)).sort();
   const translatedAss = Array.from(files.keys()).filter((name) => /^subtitles_translated_[a-z]+.*\.ass$/i.test(name)).sort();
   const translatedText = Array.from(files.keys()).filter((name) => /^transcript_translated_[a-z]+\.(json|txt|srt)$/i.test(name)).sort();
@@ -56,7 +56,7 @@ export function renderDownloadsSection(jobName, files, earlierFiles = new Map())
     <div class="download-group">
       ${renderedGroups}
       ${advancedLinks ? `<details class="download-advanced"><summary>${t("download.group_debug")}</summary><div class="downloads">${advancedLinks}</div></details>` : ""}
-      ${earlierLinks ? `<details class="download-advanced download-earlier"><summary>${t("download.group_earlier")}</summary><p class="muted">${t("download.earlier_note")}</p><div class="downloads">${earlierLinks}</div></details>` : ""}
+      ${earlierLinks ? `<details class="download-advanced download-earlier"><summary>${t("download.group_earlier")}</summary><p class="muted">${t(noteKey)}</p><div class="downloads">${earlierLinks}</div></details>` : ""}
     </div>
   `;
 }

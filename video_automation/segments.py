@@ -7,9 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
-from .cuts_version import require_kept_clips
+from .current_video import require_current_video
 from .io_utils import read_json_file, write_json_atomic
-from .plans import PLATFORM_PRESETS, _preferred_video, file_record, made_from
+from .job_save_lock import job_save_lock
+from .plans import PLATFORM_PRESETS, file_record, made_from
 
 
 MAX_PLATFORM_SEGMENTS = 1000
@@ -22,8 +23,7 @@ def generate_platform_segments(
     platforms: list[str] | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
-    require_kept_clips(job_dir)
-    source = _preferred_video(job_dir)
+    source = require_current_video(job_dir)
     if source is None:
         raise RuntimeError("final.mp4 or review.mp4 is required before generating segments")
     reusable = set() if force else {
@@ -71,7 +71,11 @@ def generate_platform_segments(
             "segment_count": len(segments),
             "segments": segments,
         })
-    write_json_atomic(job_dir / "segments_manifest.json", manifest)
+    # Cutting takes time: the list is written only if the segments still belong to the job's video and its clips.
+    with job_save_lock(job_dir):
+        if require_current_video(job_dir) != source or not made_from(manifest["source"], source):
+            raise RuntimeError("The video changed while its segments were cut. Generate them again.")
+        write_json_atomic(job_dir / "segments_manifest.json", manifest)
     return manifest
 
 

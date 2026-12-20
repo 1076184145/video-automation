@@ -15,6 +15,7 @@ from typing import Any
 
 from .config import Settings
 from .crop import generate_vertical_crop_plan
+from .current_video import readable_plan, shows_plan, source_spans
 from .cuts_version import require_kept_clips
 from .highlight_cut import generate_highlight_cut
 from .process_tree import process_group_popen_kwargs
@@ -43,7 +44,7 @@ def generate_render_preview(
     output_path = job_dir / "review.mp4"
     if preview_path.exists() and script_path.exists() and not force:
         cached = read_json_file(preview_path)
-        if cached is not None:
+        if cached is not None and not _planned_for_other_clips(cached, job_dir):
             return cached
 
     effective_settings, fallback_reason = effective_render_settings(settings)
@@ -70,6 +71,11 @@ def generate_render_preview(
     return payload
 
 
+def _planned_for_other_clips(preview: Any, job_dir: Path) -> bool:
+    kept = source_spans(readable_plan(job_dir) or {})
+    return bool(kept) and isinstance(preview, dict) and source_spans(preview) != kept
+
+
 def render_review_video(
     settings: Settings,
     job_dir: Path,
@@ -86,6 +92,7 @@ def render_review_video(
     preview = generate_render_preview(settings, job_dir, source_path, force=force)
     effective_settings = _settings_for_preview(settings, preview)
     output_path = Path(preview["output_path"])
+    force = force or shows_plan(output_path, readable_plan(job_dir)) is False
     if output_path.exists() and output_path.stat().st_size > 0 and not force:
         if refresh_web_preview:
             _refresh_web_preview(settings, job_dir, source_path=output_path, force=False)
@@ -131,6 +138,7 @@ def render_final_video(
     except ValueError as exc:
         raise RuntimeError("final render output must stay inside the job directory") from exc
     require_kept_clips(job_dir)  # before an earlier video is returned or removed
+    force = force or shows_plan(output_path, readable_plan(job_dir)) is False
     if output_path.exists() and output_path.stat().st_size > 0 and not force:
         if _valid_media_output(settings, output_path):
             if refresh_web_preview:

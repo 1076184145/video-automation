@@ -9,9 +9,8 @@ from typing import Any
 from .clip_evaluator import clip_windows_fingerprint
 from .clip_operations import clip_windows_from_payload
 from .clip_state import ClipQualityReport
+from .current_video import RENDER_OUTDATED_MESSAGE, shows_plan
 from .cuts_version import has_empty_cut_plan
-from .render_timeline_map import read_timeline_map
-from .timeline_mapping import kept_clips, timeline_spans
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -142,16 +141,6 @@ def _check_cut_plan(context: _GateContext) -> None:
         context.blocking.append(_item("cut_plan_empty", "The cut plan keeps no clips, so there is no current video to approve."))
 
 
-def _rendered_from_plan(output: Path, cuts: dict[str, Any]) -> bool | None:
-    """Whether the video shows the clips the plan keeps now, or None if that cannot be told: an older video has no
-    record of its clips, and a missing, broken or empty plan has nothing to compare."""
-    rendered = read_timeline_map(output)
-    if rendered is None or not isinstance(cuts.get("clips"), list) or not cuts["clips"]:
-        return None
-    planned = [(span.source_start, span.source_end) for span in timeline_spans(kept_clips(cuts))]
-    return planned == [(span["source_start"], span["source_end"]) for span in rendered["spans"]]
-
-
 def _check_render(context: _GateContext) -> None:
     output = context.root / "final.mp4"
     if not output.is_file():
@@ -159,9 +148,9 @@ def _check_render(context: _GateContext) -> None:
     if not output.is_file() or output.stat().st_size < 1:
         context.blocking.append(_item("render_missing", "A final or review video is required."))
         return
-    current = _rendered_from_plan(output, context.cuts)
+    current = shows_plan(output, context.cuts)
     if current is False or (current is None and context.short_clips_confirmed):
-        context.blocking.append(_item("render_outdated", "The video does not match the current clips. Render it again."))
+        context.blocking.append(_item("render_outdated", RENDER_OUTDATED_MESSAGE))
     else:
         context.passed.append(_item("render_ready", "Rendered video is available.", path=str(output)))
 

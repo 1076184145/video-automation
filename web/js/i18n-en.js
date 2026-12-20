@@ -320,6 +320,7 @@ export const en = {
   "quality.check.audio_loudness": "Audio loudness is outside the configured range.",
   "quality.check.audio_loudness_ok": "Audio loudness is within the configured range.",
   "error.cut_plan_empty": "The cut plan keeps no clips. Review the cuts first.",
+  "error.render_outdated": "The video does not match the current clips. Render it again.",
   "error.quality_gate_failed": "Quality checks must be resolved before approval.",
   "preferences.title": "Local preferences",
   "preferences.note": "Learns only from explicit edits on this device. Nothing is uploaded or applied to historical jobs.",
@@ -818,7 +819,8 @@ Object.assign(en, {
   "download.group_audio": "Audio",
   "download.group_debug": "Debug Data",
   "download.group_earlier": "From an earlier cut plan",
-  "download.earlier_note": "The cut plan keeps no clips now. These files were made from an earlier plan and are kept for reference."
+  "download.earlier_note": "The cut plan keeps no clips now. These files were made from an earlier plan and are kept for reference.",
+  "download.earlier_video_note": "These files do not belong to the current clips and video and are kept for reference. Render the video again, then create them again."
 });
 
 Object.assign(en, {
@@ -1279,6 +1281,8 @@ Object.assign(en, {
   "stage.line_finish_check": "Check and approve",
   "stage.line_finish_done": "Ready to publish",
   "stage.line_no_clips": "No clips kept",
+  "stage.line_render_again": "Cuts changed: render again",
+  "stage.render_again": "Render again",
   "stage.review_cuts": "Review the cuts",
   "stage.three_stage": "3-stage video",
   "stage.open_log": "Open log",

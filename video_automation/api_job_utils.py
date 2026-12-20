@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from .cuts_version import has_empty_cut_plan
+from .current_video import preferred_video, shows_plan, source_spans
+from .cuts_version import read_cuts_snapshot
 from .events import publish_event
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .jobs import Job, load_job
+from .publish import package_is_of_current_video
 from .queue_worker import process_is_alive
+from .segments import current_segments
 
 
 TERMINAL_JOB_STATUSES = frozenset({"needs_review", "done", "failed", "canceled"})
@@ -154,28 +158,64 @@ def safe_int(value: Any) -> int | None:
 # Everything made from the cut plan. The rest comes from the recording or its transcript, or has a plan of its own
 # (highlight.mp4).
 _CUT_PLAN_OUTPUT = re.compile(
-    r"(final|review|web_preview)(\.mp4|_timeline_map\.json)|final_translated_\w+\.mp4|web_preview\.json"
+    r"(final|review|web_preview|final_translated_\w+)(\.mp4|_timeline_map\.json)|web_preview\.json"
     r"|(final_)?render_preview\.json|render_review\.ps1|subtitles_clipped(_\w+)?\.ass|subtitles_translated_\w+_clipped\.ass"
     r"|segments_manifest\.json|publish_package\.json|publish_extension_manifest\.json|project_export_manifest\.json"
     r"|(segments|variants|publish_packages|project_exports)/.+"
 )
+_VIDEO_OF_THE_PLAN = re.compile(r"((?:final|review|web_preview|final_translated_\w+|variants/\w+))(?:\.mp4|_timeline_map\.json)")
+_SEGMENT_FILE = re.compile(r"segments_manifest\.json|segments/.+")
+_PACKAGE_FILE = re.compile(r"publish_package\.json|publish_extension_manifest\.json|publish_packages/.+")
 
 
 @lru_cache(maxsize=4096)
-def _keeps_nothing(job_dir: Path, _modified_at_ns: int, _size: int) -> bool:
-    """Listings ask for every job each time; the plan is read again only after it changed."""
-    return has_empty_cut_plan(job_dir)
+def _earlier_output(job_dir: Path, outputs: tuple[tuple[str, int, int], ...]) -> dict[str, str]:
+    """Which output does not belong to the clips the cut plan keeps now, and why: ``cut_plan_empty`` or
+    ``render_outdated``.
+
+    ``outputs`` holds the name, time and size of cuts.json and of every file made from it. Listings ask for every job each
+    time; the files are read again only after one of them changed.
+    """
+    written = {name: modified_at_ns for name, modified_at_ns, _ in outputs}
+    try:
+        cuts = read_cuts_snapshot(job_dir).cuts
+    except ValueError:
+        return {}
+    if cuts is None or "cuts.json" not in written:
+        return {}
+    output = [name for name in written if name != "cuts.json"]
+    if cuts.get("clips") == []:
+        return dict.fromkeys(output, "cut_plan_empty")
+    video = preferred_video(job_dir)
+    outdated = video is not None and shows_plan(video, cuts) is False
+
+    def after_the_plan(name: str) -> bool:
+        return written[name] >= written["cuts.json"]
+
+    def made_from_video(manifest: str, check: Callable[[Path], bool]) -> bool | None:
+        if manifest not in written:
+            return None
+        return after_the_plan(manifest) if video is None else not outdated and check(video)
+
+    segments = made_from_video("segments_manifest.json", lambda video: bool(current_segments(job_dir, video)))
+    package = made_from_video("publish_package.json", lambda _video: package_is_of_current_video(job_dir))
+
+    def is_current(name: str) -> bool:
+        known = segments if _SEGMENT_FILE.fullmatch(name) else package if _PACKAGE_FILE.fullmatch(name) else None
+        if match := _VIDEO_OF_THE_PLAN.fullmatch(name):
+            known = shows_plan(job_dir / f"{match[1]}.mp4", cuts)
+        # Without a record of its own, only what was written after the clips changed can belong to them.
+        return known if known is not None else not outdated or after_the_plan(name)
+
+    reason = "render_outdated" if source_spans(cuts) else "cut_plan_empty"
+    return {name: reason for name in output if not is_current(name)}
 
 
 def job_files(job_dir: Path) -> list[dict[str, Any]]:
-    """The files of a job. While its plan keeps nothing, output of an earlier plan has ``from_earlier_plan`` set."""
+    """The files of a job. Output that does not belong to the clips its plan keeps now has ``from_earlier_plan`` set, and
+    ``earlier_reason`` (see ``_earlier_output``)."""
     if not job_dir.exists():
         return []
-    try:
-        plan = (job_dir / "cuts.json").stat()
-        outdated = _keeps_nothing(job_dir, plan.st_mtime_ns, plan.st_size)
-    except OSError:
-        outdated = False
     files: list[dict[str, Any]] = []
     # Jobs change while they are listed: atomic writes rename their temp files into place and renders
     # remove their work folders. os.walk skips a folder that is gone by the time it is read, and an
@@ -195,8 +235,18 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
             "size_bytes": stat.st_size,
             "modified_at": int(stat.st_mtime),
             "modified_at_ns": str(stat.st_mtime_ns),
-            **({"from_earlier_plan": True} if outdated and _CUT_PLAN_OUTPUT.fullmatch(relative_name) else {}),
         })
+    outputs = tuple(
+        (file["name"], int(file["modified_at_ns"]), file["size_bytes"]) for file in files
+        if file["name"] == "cuts.json" or _CUT_PLAN_OUTPUT.fullmatch(file["name"])
+    )
+    try:
+        earlier = _earlier_output(job_dir, outputs)
+    except OSError:  # the plan is being replaced; the next listing tells
+        earlier = {}
+    for file in files:
+        if file["name"] in earlier:
+            file.update(from_earlier_plan=True, earlier_reason=earlier[file["name"]])
     return files
 
 

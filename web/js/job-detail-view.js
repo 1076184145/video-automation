@@ -25,6 +25,7 @@ import {
   STAGES,
   basename,
   earlierPlanFiles,
+  earlierPlanReason,
   escapeHtml,
   formatDate,
   formatTime,
@@ -336,7 +337,10 @@ export function updateJobDetailView(
 
   safeRenderHtml("section-covers", () => renderCovers(basename(job.job_dir), files, payload.cover, manifest, cuts, transcript, payload.health));
   safeRenderHtml("section-enhancements", () => renderEnhancements(basename(job.job_dir), files, payload));
-  safeRenderHtml("section-downloads", () => renderDownloadsSection(basename(job.job_dir), files, earlierPlanFiles(job)));
+  safeRenderHtml("section-downloads", () => renderDownloadsSection(
+    basename(job.job_dir), files, earlierPlanFiles(job),
+    earlierPlanReason(job) === "cut_plan_empty" ? "download.earlier_note" : "download.earlier_video_note",
+  ));
 
   safeHtml("section-meta", `
     <div class="meta">${t("common.created")}: ${escapeHtml(formatDate(job.created_at))} · ${t("common.duration")}: ${formatTime(manifest.duration_seconds || cuts.duration_seconds || 0)}</div>

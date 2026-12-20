@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from collections.abc import Iterable
 from pathlib import Path
 from stat import S_ISREG
@@ -17,21 +18,30 @@ _SIDECARS = {
     'final.mp4': 'final_timeline_map.json',
     'web_preview.mp4': 'web_preview_timeline_map.json',
 }
+# Other renders of the cut plan: translated videos, and one video for each further platform.
+_TRANSLATED = re.compile(r'final_translated_\w+\.mp4')
 _TIMING_FIELDS = ('source_start', 'source_end', 'output_start', 'output_end')
+
+
+def _sidecar(media: Path) -> str | None:
+    if media.name in _SIDECARS:
+        return _SIDECARS[media.name]
+    if _TRANSLATED.fullmatch(media.name) or (media.parent.name == 'variants' and media.suffix == '.mp4'):
+        return f'{media.stem}_timeline_map.json'
+    return None
 
 
 def timeline_map_path(media: Path) -> Path:
     media = Path(media)
-    try:
-        sidecar = _SIDECARS[media.name]
-    except KeyError:
-        raise ValueError(f'unsupported media name: {media.name}') from None
+    sidecar = _sidecar(media)
+    if sidecar is None:
+        raise ValueError(f'unsupported media name: {media.name}')
     return media.with_name(sidecar)
 
 
 def media_identity(media: Path) -> dict | None:
     media = Path(media)
-    if media.name not in _SIDECARS:
+    if _sidecar(media) is None:
         return None
     try:
         stat = media.stat()

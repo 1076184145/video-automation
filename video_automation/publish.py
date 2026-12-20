@@ -6,9 +6,10 @@ from typing import Any
 from urllib.parse import quote
 
 from .config import Settings
-from .cuts_version import require_kept_clips
+from .current_video import preferred_video, require_current_video
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
-from .plans import PLATFORM_PRESETS, _preferred_video, file_record, made_from
+from .job_save_lock import job_save_lock
+from .plans import PLATFORM_PRESETS, file_record, made_from
 from .segments import current_segments
 
 
@@ -19,9 +20,24 @@ def generate_publish_package(
     platforms: list[str] | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
-    require_kept_clips(job_dir)
+    with job_save_lock(job_dir):  # the cut plan does not change while the package of its video is written
+        return _generate_publish_package(settings, job_dir, platforms, force)
+
+
+def package_is_of_current_video(job_dir: Path) -> bool:
+    """Whether the job's publish package hands over the video the job has now. A package that does not say which video
+    it was made for is taken to be."""
+    video, package = preferred_video(job_dir), read_json_file(job_dir / "publish_package.json")
+    if video is None or not isinstance(package, dict):
+        return False
+    record = package.get("source_video")
+    described = isinstance(record, dict) and {"size_bytes", "modified_at"} <= set(record)
+    return made_from(record, video) if described else True
+
+
+def _generate_publish_package(settings: Settings, job_dir: Path, platforms: list[str] | None, force: bool) -> dict[str, Any]:
     output_path = job_dir / "publish_package.json"
-    video = _preferred_video(job_dir)
+    video = require_current_video(job_dir)
     if video is None:
         raise RuntimeError("final.mp4 or review.mp4 is required before generating a publish package")
     if output_path.exists() and not force:

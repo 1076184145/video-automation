@@ -24,7 +24,7 @@ import { renderJobError } from "./job-actions.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import {
   basename,
-  earlierPlanFiles,
+  earlierPlanReason,
   escapeHtml,
   formatDate,
   formatTime,
@@ -113,9 +113,10 @@ function stateOf(job) {
   return "done";
 }
 
-/** The present cut plan keeps nothing: whatever video there is was made from an earlier plan. */
-function keepsNothing(ctx) {
-  return Array.isArray(ctx.cuts?.clips) && ctx.cuts.clips.length === 0;
+/** Why there is no current video: the plan keeps nothing, or the video was made from an earlier one ("" if neither). */
+function withoutVideo(ctx) {
+  if (Array.isArray(ctx.cuts?.clips) && ctx.cuts.clips.length === 0) return "cut_plan_empty";
+  return earlierPlanReason(ctx.job);
 }
 
 function percentOf(job) {
@@ -162,7 +163,10 @@ export function stepperItems({ rough, finish, step, roughName = "" }) {
     needs: t("stage.line_finish_check"),
     done: t("stage.line_finish_done"),
   }[finishState];
-  const lineOf = (item, state, line) => (["needs", "done"].includes(state) && earlierPlanFiles(item).size ? t("stage.line_no_clips") : line);
+  const lineOf = (item, state, line) => {
+    const reason = ["needs", "done"].includes(state) ? earlierPlanReason(item) : "";
+    return reason ? t(reason === "cut_plan_empty" ? "stage.line_no_clips" : "stage.line_render_again") : line;
+  };
   return [
     { step: FLOW_ROUGH, name: t("stage.name_1"), state: roughState === "needs" ? "done" : roughState, line: lineOf(rough, roughState, roughLine), href: roughHref(1), active: step === FLOW_ROUGH, percent: percentOf(rough) },
     { step: FLOW_EDIT, name: t("stage.name_2"), state: editState, line: editLine, href: roughReady ? roughHref(2) : "", active: step === FLOW_EDIT, percent: null },
@@ -327,13 +331,13 @@ function renderRoughStep(ctx) {
         <div class="stage-media wide" data-stage-media-slot></div>
       </div>
       <aside class="stage-card stage-summary">
-        ${keepsNothing(ctx) ? `<div class="stage-primary">${renderNoClips()}</div>` : `<div class="stage-ok">${icon("check")}<span>${t("stage.rough_ready")}</span></div>`}
+        ${withoutVideo(ctx) ? `<div class="stage-primary">${renderWithoutVideo(ctx)}</div>` : `<div class="stage-ok">${icon("check")}<span>${t("stage.rough_ready")}</span></div>`}
         ${summary.source > 0 ? `
           <div>
             <div class="stage-big">${formatTime(summary.source)}<span class="stage-arrow">→</span>${formatTime(summary.kept)}</div>
             <div class="stage-delta">${t("stage.rough_delta").replace("{removed}", formatTime(summary.removed)).replace("{percent}", String(summary.percent)).replace("{segments}", String(summary.segments))}</div>
           </div>` : ""}
-        ${keepsNothing(ctx) ? "" : `<div class="stage-cta-block">
+        ${withoutVideo(ctx) ? "" : `<div class="stage-cta-block">
           ${packReady
             ? `<a class="button primary stage-cta" href="#/jobs/${encodeURIComponent(name)}/2">${t("stage.go_edit")}</a>`
             : exportButton}
@@ -356,10 +360,15 @@ function renderRoughStep(ctx) {
     </section>`;
 }
 
-function renderNoClips() {
+function renderWithoutVideo(ctx) {
+  if (withoutVideo(ctx) === "cut_plan_empty") {
+    return `
+      <div class="stage-primary-copy"><b>${t("error.cut_plan_empty")}</b></div>
+      <button class="button primary stage-cta" type="button" data-stage-open-workspace="review">${t("stage.review_cuts")}</button>`;
+  }
   return `
-    <div class="stage-primary-copy"><b>${t("error.cut_plan_empty")}</b></div>
-    <button class="button primary stage-cta" type="button" data-stage-open-workspace="review">${t("stage.review_cuts")}</button>`;
+    <div class="stage-primary-copy"><b>${t("error.render_outdated")}</b></div>
+    <button class="button primary stage-cta" type="button" data-stage-rerun="render_final" ${exportBusy(ctx.job) ? "disabled" : ""}>${t("stage.render_again")}</button>`;
 }
 
 function renderTechnicalDetails(ctx) {
@@ -579,7 +588,7 @@ function renderFinishStep(ctx) {
   const dirty = Object.keys(lookChanges(saved, value)).length > 0;
   const crop = health?.settings?.crop || {};
   const finalUrl = files.has("final.mp4") ? API.jobFileUrl(name, "final.mp4", true) : "";
-  const primary = keepsNothing(ctx) ? renderNoClips() : state === "needs"
+  const primary = withoutVideo(ctx) ? renderWithoutVideo(ctx) : state === "needs"
     ? `<div class="stage-primary-copy"><b>${t("stage.finish_check_title")}</b><span class="muted">${t("stage.finish_check_note")}</span></div>
        <button class="button primary stage-cta" type="button" data-stage-approve>${icon("check")}${t("stage.approve")}</button>`
     : `<div class="stage-primary-copy"><b>${t("stage.finish_ready_title")}</b><span class="muted">${t("stage.finish_ready_note")}</span></div>

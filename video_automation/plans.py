@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
+from .current_video import preferred_video as _preferred_video
 from .io_utils import read_json_file, write_json_atomic
 
 
@@ -88,11 +89,3 @@ def file_record(path: Path) -> dict[str, Any]:
 
 def made_from(record: Any, video: Path) -> bool:
     return isinstance(record, dict) and all(record.get(key) == value for key, value in file_record(video).items())
-
-
-def _preferred_video(job_dir: Path) -> Path | None:
-    for name in ["final.mp4", "review.mp4"]:
-        path = job_dir / name
-        if path.exists() and path.stat().st_size > 0:
-            return path
-    return None
