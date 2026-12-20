@@ -1278,6 +1278,8 @@ Object.assign(en, {
   "stage.line_finish_running": "Making the vertical video… {percent}%",
   "stage.line_finish_check": "Check and approve",
   "stage.line_finish_done": "Ready to publish",
+  "stage.line_no_clips": "No clips kept",
+  "stage.review_cuts": "Review the cuts",
   "stage.three_stage": "3-stage video",
   "stage.open_log": "Open log",
   "stage.stepper_label": "Video steps",

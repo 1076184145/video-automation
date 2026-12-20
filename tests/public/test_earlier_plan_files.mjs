@@ -19,7 +19,7 @@ const { renderDashboardJobsForTest } = await import("../../web/js/dashboard.js")
 const { renderDownloadsSection } = await import("../../web/js/download-section.js");
 const { renderEnhancements } = await import("../../web/js/enhancement-panel.js");
 const { selectPreviewName } = await import("../../web/js/job-detail-view.js");
-const { stageMediaFile } = await import("../../web/js/stage-path.js");
+const { renderStageBody, renderStageHeader, stageMediaFile } = await import("../../web/js/stage-path.js");
 const { earlierPlanFiles, fileMap } = await import("../../web/js/utils.js");
 
 const OLD = [
@@ -66,6 +66,27 @@ for (const [language, title, note] of [
     for (const name of OLD) assert.ok(earlier.includes(name) && !current.includes(name), name);
     for (const name of SOURCE_BASED) assert.ok(current.includes(name) && !earlier.includes(name), name);
     assert.ok(!/primary[^>]*final\.mp4/.test(html), "an old video must not be the main download");
+  });
+}
+
+for (const [language, empty, line, ready] of [
+  ["en", "The cut plan keeps no clips. Review the cuts first.", "No clips kept", /video is ready|Rough cut ready|Ready to publish|Check the vertical video/],
+  ["zh", "剪辑单没有保留任何片段，请先检查剪辑。", "没有保留片段", /竖屏视频已完成|粗剪完成(?!后)|可以发布|检查竖屏视频/],
+]) {
+  test(`the stage page calls nothing ready while the plan keeps nothing (${language})`, () => {
+    i18n.setLanguage(language);
+    for (const [step, status] of [[1, "done"], [1, "needs_review"], [3, "done"], [3, "needs_review"]]) {
+      const page = (marked) => {
+        const item = { ...job(marked), status };
+        const ctx = { job: item, step, rough: step === 1 ? item : null, finish: step === 3 ? item : null, files: fileMap(item), ui: {}, health: {},
+          manifest: { duration_seconds: 8 }, cuts: { clips: marked ? [] : [{ start: 0, end: 4, keep: true }] } };
+        return renderStageHeader(ctx) + renderStageBody(ctx);
+      };
+      assert.ok(ready.test(page(false)) && !page(false).includes(empty), `step ${step} ${status}, a plan with clips`);
+      assert.ok(!ready.test(page(true)) && page(true).includes(empty), `step ${step} ${status}, an empty plan`);
+      assert.ok(page(true).includes(line) && !page(false).includes(line));
+      assert.ok(/data-stage-open-workspace="review"/.test(page(true)) && !/data-stage-approve|data-stage-export| download>/.test(page(true)));
+    }
   });
 }
 

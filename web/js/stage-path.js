@@ -24,6 +24,7 @@ import { renderJobError } from "./job-actions.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import {
   basename,
+  earlierPlanFiles,
   escapeHtml,
   formatDate,
   formatTime,
@@ -112,6 +113,11 @@ function stateOf(job) {
   return "done";
 }
 
+/** The present cut plan keeps nothing: whatever video there is was made from an earlier plan. */
+function keepsNothing(ctx) {
+  return Array.isArray(ctx.cuts?.clips) && ctx.cuts.clips.length === 0;
+}
+
 function percentOf(job) {
   if (typeof job?.stage_progress === "number" && job.current_stage) {
     const stages = jobFlow(job)?.stage === FLOW_FINISH ? FINISH_STAGES : ROUGH_STAGES;
@@ -156,10 +162,11 @@ export function stepperItems({ rough, finish, step, roughName = "" }) {
     needs: t("stage.line_finish_check"),
     done: t("stage.line_finish_done"),
   }[finishState];
+  const lineOf = (item, state, line) => (["needs", "done"].includes(state) && earlierPlanFiles(item).size ? t("stage.line_no_clips") : line);
   return [
-    { step: FLOW_ROUGH, name: t("stage.name_1"), state: roughState === "needs" ? "done" : roughState, line: roughLine, href: roughHref(1), active: step === FLOW_ROUGH, percent: percentOf(rough) },
+    { step: FLOW_ROUGH, name: t("stage.name_1"), state: roughState === "needs" ? "done" : roughState, line: lineOf(rough, roughState, roughLine), href: roughHref(1), active: step === FLOW_ROUGH, percent: percentOf(rough) },
     { step: FLOW_EDIT, name: t("stage.name_2"), state: editState, line: editLine, href: roughReady ? roughHref(2) : "", active: step === FLOW_EDIT, percent: null },
-    { step: FLOW_FINISH, name: t("stage.name_3"), state: finishState, line: finishLine, href: finishHref, active: step === FLOW_FINISH, percent: percentOf(finish) },
+    { step: FLOW_FINISH, name: t("stage.name_3"), state: finishState, line: lineOf(finish, finishState, finishLine), href: finishHref, active: step === FLOW_FINISH, percent: percentOf(finish) },
   ];
 }
 
@@ -320,13 +327,13 @@ function renderRoughStep(ctx) {
         <div class="stage-media wide" data-stage-media-slot></div>
       </div>
       <aside class="stage-card stage-summary">
-        <div class="stage-ok">${icon("check")}<span>${t("stage.rough_ready")}</span></div>
+        ${keepsNothing(ctx) ? renderNoClips() : `<div class="stage-ok">${icon("check")}<span>${t("stage.rough_ready")}</span></div>`}
         ${summary.source > 0 ? `
           <div>
             <div class="stage-big">${formatTime(summary.source)}<span class="stage-arrow">→</span>${formatTime(summary.kept)}</div>
             <div class="stage-delta">${t("stage.rough_delta").replace("{removed}", formatTime(summary.removed)).replace("{percent}", String(summary.percent)).replace("{segments}", String(summary.segments))}</div>
           </div>` : ""}
-        <div class="stage-cta-block">
+        ${keepsNothing(ctx) ? "" : `<div class="stage-cta-block">
           ${packReady
             ? `<a class="button primary stage-cta" href="#/jobs/${encodeURIComponent(name)}/2">${t("stage.go_edit")}</a>`
             : exportButton}
@@ -340,13 +347,19 @@ function renderRoughStep(ctx) {
               : `<button class="linkish" type="button" data-stage-export="premiere" ${busy ? "disabled" : ""}>${t("stage.premiere_export")}</button>`}
             ${mp4 ? `<span aria-hidden="true">·</span><a href="${mp4}" download>${t("stage.download_rough_mp4")}</a>` : ""}
           </div>
-        </div>
+        </div>`}
         <div class="stage-secondary-row">
           <button class="button compact-button" type="button" data-stage-tune>${icon("tune")}${t("stage.tune")}</button>
         </div>
         ${renderTechnicalDetails(ctx)}
       </aside>
     </section>`;
+}
+
+function renderNoClips() {
+  return `
+    <div class="stage-primary-copy"><b>${t("error.cut_plan_empty")}</b></div>
+    <button class="button primary stage-cta" type="button" data-stage-open-workspace="review">${t("stage.review_cuts")}</button>`;
 }
 
 function renderTechnicalDetails(ctx) {
@@ -566,7 +579,7 @@ function renderFinishStep(ctx) {
   const dirty = Object.keys(lookChanges(saved, value)).length > 0;
   const crop = health?.settings?.crop || {};
   const finalUrl = files.has("final.mp4") ? API.jobFileUrl(name, "final.mp4", true) : "";
-  const primary = state === "needs"
+  const primary = keepsNothing(ctx) ? renderNoClips() : state === "needs"
     ? `<div class="stage-primary-copy"><b>${t("stage.finish_check_title")}</b><span class="muted">${t("stage.finish_check_note")}</span></div>
        <button class="button primary stage-cta" type="button" data-stage-approve>${icon("check")}${t("stage.approve")}</button>`
     : `<div class="stage-primary-copy"><b>${t("stage.finish_ready_title")}</b><span class="muted">${t("stage.finish_ready_note")}</span></div>

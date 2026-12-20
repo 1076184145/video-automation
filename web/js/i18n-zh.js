@@ -1281,6 +1281,8 @@ Object.assign(zh, {
   "stage.line_finish_running": "正在生成竖屏视频… {percent}%",
   "stage.line_finish_check": "检查并确认",
   "stage.line_finish_done": "可以发布",
+  "stage.line_no_clips": "没有保留片段",
+  "stage.review_cuts": "检查剪辑",
   "stage.three_stage": "三步视频",
   "stage.open_log": "查看日志",
   "stage.stepper_label": "视频步骤",
