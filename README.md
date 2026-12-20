@@ -112,7 +112,7 @@ Included in the local workflow:
 - Vertical `1080x1920` output and subtitle burn-in
 - Projects, reusable recipes, creator settings, and review revisions
 - Purposeful enter/exit motion for routes, dialogs, lists, and disclosures, with reduced-motion support
-- Premiere Pro XML and a Jianying/CapCut asset pack (media for manual import, not an editable draft)
+- Premiere Pro XML and a Jianying/CapCut asset pack (media for manual import, not an editable draft); after the clips, transcript or video change, the old files are no longer offered as current and the next export updates them
 - Manual upload packages for supported platforms
 
 Optional features:

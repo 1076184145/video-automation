@@ -19,6 +19,7 @@ const { renderDashboardJobsForTest } = await import("../../web/js/dashboard.js")
 const { renderDownloadsSection } = await import("../../web/js/download-section.js");
 const { renderEnhancements } = await import("../../web/js/enhancement-panel.js");
 const { earlierFilesNote, selectPreviewName } = await import("../../web/js/job-detail-view.js");
+const { hasAssetPack } = await import("../../web/js/flow.js");
 const { renderStageBody, renderStageHeader, stageMediaFile } = await import("../../web/js/stage-path.js");
 const { earlierPlanFiles, earlierPlanReason, fileMap } = await import("../../web/js/utils.js");
 
@@ -75,6 +76,20 @@ for (const [language, title, note, warning] of [
     }
   });
 }
+
+test("a project folder of an earlier transcript or video is not offered as current", () => {
+  i18n.setLanguage("en");
+  const folder = ["project_exports/jianying_package/README_IMPORT.txt", "project_exports/jianying_package/final.mp4", "project_export_manifest.json"];
+  const item = {
+    ...job(false),
+    files: [entry("final.mp4", false), ...folder.map((name) => ({ ...entry(name, true), earlier_reason: "export_outdated" }))],
+  };
+  assert.deepEqual([...fileMap(item).keys()], ["final.mp4"]);
+  assert.equal(hasAssetPack(item), false, "the first stage asks for the asset pack again");
+  const [current, earlier] = renderDownloadsSection("talk", fileMap(item), earlierPlanFiles(item), earlierFilesNote(item)).split("download-earlier");
+  assert.ok(earlier.includes("Earlier versions") && earlier.includes("Create them again"));
+  for (const name of folder) assert.ok(earlier.includes(name) && !current.includes(name), name);
+});
 
 test("without marks every file is current", () => {
   assert.equal(fileMap(job(false)).size, OLD.length + SOURCE_BASED.length);

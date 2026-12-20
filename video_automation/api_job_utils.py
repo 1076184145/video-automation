@@ -13,6 +13,7 @@ from .cuts_version import read_cuts_snapshot
 from .events import publish_event
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .jobs import Job, load_job
+from .project_exports import MANIFEST_NAME, TARGETS, export_is_current
 from .publish import package_is_of_current_video
 from .queue_worker import process_is_alive
 from .segments import current_segments
@@ -166,17 +167,18 @@ _CUT_PLAN_OUTPUT = re.compile(
 )
 _VIDEO_OF_THE_PLAN = re.compile(r"((?:final|review|web_preview|final_translated_\w+|variants/\w+))(?:\.mp4|_timeline_map\.json)")
 _TRANSLATED_FILE = re.compile(r"(final|transcript|subtitles)_translated_(zh|en|ko|ja)(?:_clipped|_timeline_map)?\.\w+")
+_EXPORT_FILE = re.compile(r"project_exports/(premiere|jianying)(?:_package)?/.+")
 _SEGMENT_FILE = re.compile(r"segments_manifest\.json|segments/.+")
 _PACKAGE_FILE = re.compile(r"publish_package\.json|publish_extension_manifest\.json|publish_packages/.+")
 
 
 @lru_cache(maxsize=4096)
 def _earlier_output(job_dir: Path, outputs: tuple[tuple[str, int, int], ...]) -> dict[str, str]:
-    """Which output does not belong to the clips the cut plan keeps now, and why: ``cut_plan_empty`` or
-    ``render_outdated``.
+    """Which output does not belong to the clips the cut plan keeps now, and why: ``cut_plan_empty``, ``render_outdated``,
+    or ``export_outdated`` for a project folder of another plan, transcript or video while the job's video is current.
 
-    ``outputs`` holds the name, time and size of cuts.json and of every file made from it. Listings ask for every job each
-    time; the files are read again only after one of them changed.
+    ``outputs`` holds the name, time and size of cuts.json and transcript.json and of every file made from the plan.
+    Listings ask for every job each time; the files are read again only after one of them changed.
     """
     written = {name: modified_at_ns for name, modified_at_ns, _ in outputs}
     try:
@@ -185,7 +187,7 @@ def _earlier_output(job_dir: Path, outputs: tuple[tuple[str, int, int], ...]) ->
         return {}
     if cuts is None or "cuts.json" not in written:
         return {}
-    output = [name for name in written if name != "cuts.json"]
+    output = [name for name in written if name not in ("cuts.json", "transcript.json")]
     if cuts.get("clips") == []:
         return dict.fromkeys(output, "cut_plan_empty")
     video = preferred_video(job_dir)
@@ -202,15 +204,26 @@ def _earlier_output(job_dir: Path, outputs: tuple[tuple[str, int, int], ...]) ->
     segments = made_from_video("segments_manifest.json", lambda video: bool(current_segments(job_dir, video)))
     package = made_from_video("publish_package.json", lambda _video: package_is_of_current_video(job_dir))
 
+    exports = {target: export_is_current(job_dir, target) for target in TARGETS} if MANIFEST_NAME in written else {}
+
     def is_current(name: str) -> bool:
         known = segments if _SEGMENT_FILE.fullmatch(name) else package if _PACKAGE_FILE.fullmatch(name) else None
+        if match := _EXPORT_FILE.fullmatch(name):
+            known = exports.get(match[1])
+        elif name == MANIFEST_NAME:  # it lists both folders
+            known = True if True in exports.values() else False if None not in exports.values() else None
         if match := _VIDEO_OF_THE_PLAN.fullmatch(name):
             known = shows_plan(job_dir / f"{match[1]}.mp4", cuts)
         # Without a record of its own, only what was written after the clips changed can belong to them.
         return known if known is not None else not outdated or after_the_plan(name)
 
-    reason = "render_outdated" if source_spans(cuts) else "cut_plan_empty"
-    return {name: reason for name in output if not is_current(name)}
+    if not source_spans(cuts):
+        return {name: "cut_plan_empty" for name in output if not is_current(name)}
+
+    def reason(name: str) -> str:
+        return "render_outdated" if outdated or not name.startswith("project_export") else "export_outdated"
+
+    return {name: reason(name) for name in output if not is_current(name)}
 
 
 @lru_cache(maxsize=4096)
@@ -262,7 +275,7 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
         })
     outputs = tuple(
         (file["name"], int(file["modified_at_ns"]), file["size_bytes"]) for file in files
-        if file["name"] == "cuts.json" or _CUT_PLAN_OUTPUT.fullmatch(file["name"])
+        if file["name"] in ("cuts.json", "transcript.json") or _CUT_PLAN_OUTPUT.fullmatch(file["name"])
     )
     translations = tuple(
         (file["name"], int(file["modified_at_ns"]), file["size_bytes"]) for file in files

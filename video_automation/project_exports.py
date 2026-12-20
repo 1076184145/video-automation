@@ -1,9 +1,26 @@
+"""Project folders for Premiere and Jianying/CapCut.
+
+A folder is brought up to date file by file. The small files (timeline, subtitles, notes) are made each time and written
+when they differ, so a corrected transcript, other clips or other subtitle settings always reach them. Videos and covers
+are copied with their times, so a copy with the size and time of the file in the job is that file, and no large video has to
+be read to find out. Nothing that the job does not have any more stays in the folder. Every file is replaced in one step,
+and the manifest is written last: after a failed or interrupted export each file is either the old or the new one, and the
+next export looks at all of them again.
+
+The manifest also says what each folder was made from (``made_from``). Listings use it to tell an export of the present
+clips, text and video from an earlier one.
+"""
+
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -12,13 +29,19 @@ from .clipped_captions import pauses_of, remap_captions
 from .config import Settings
 from .current_video import RENDER_OUTDATED_MESSAGE, preferred_video, shows_plan
 from .cuts_version import read_cuts_file_version, require_kept_clips
-from .io_utils import read_json_file, write_json_atomic, write_text_atomic
+from .io_utils import read_json_file, replace_file, write_json_atomic
 from .profanity import apply_replacements, censor_text
 from .subtitles import segments_from_transcript
 from .timeline_mapping import frame_number, project_frame_spans, timeline_spans
 from .timeline_mapping import kept_clips as _kept_clips
 
 CLIP_EXPORT_LIMIT = 100
+TARGETS = ("premiere", "jianying")
+MANIFEST_VERSION = 2  # 1 did not say what the files were made from
+MANIFEST_NAME = "project_export_manifest.json"
+_PARTIAL = ".partial-"
+_VIDEOS = ("final.mp4", "review.mp4")
+_ADDITIONS = ("cover_vertical.jpg", "cover_landscape.jpg", "metadata.json")
 
 
 def generate_project_exports(
@@ -31,20 +54,19 @@ def generate_project_exports(
 ) -> dict[str, Any]:
     selected = _normalize_targets(targets)
     require_kept_clips(job_dir)
-    manifest_path = job_dir / "project_export_manifest.json"
-    cuts_version = read_cuts_file_version(job_dir)
-    if manifest_path.exists() and not force:
-        cached = read_json_file(manifest_path)
-        # Files exported for other cuts, or by a version that did not note them, are written again.
-        force = not isinstance(cached, dict) or cached.get("cuts_version") != cuts_version
-        if not force and _manifest_satisfies(cached, selected, include_clips):
-            return cached
+    manifest_path = job_dir / MANIFEST_NAME
+    cached = read_json_file(manifest_path) or {}
+    known = {target: record for target in TARGETS if (record := _record(cached, target))}
 
+    # Everything small is read once, so that all files of an export belong to the same clips and text.
+    cuts_version = read_cuts_file_version(job_dir)
     cuts = read_json_file(job_dir / "cuts.json") or {}
+    transcript = read_json_file(job_dir / "transcript.json") or {}
     media_manifest = read_json_file(job_dir / "manifest.json") or {}
     clips = _kept_clips(cuts)
     if not clips:
         raise RuntimeError("cuts.json has no clips marked keep=true")
+    made_from = {"plan": _plan_fingerprint(cuts), "transcript": _transcript_fingerprint(transcript)}
 
     output_root = job_dir / "project_exports"
     output_root.mkdir(parents=True, exist_ok=True)
@@ -53,34 +75,112 @@ def generate_project_exports(
 
     if "premiere" in selected:
         try:
-            exports["premiere"] = _export_premiere(settings, job_dir, output_root, media_manifest, clips, force=force)
+            exports["premiere"] = _export_premiere(
+                settings, job_dir, output_root, media_manifest, clips, _clipped_srt(settings, transcript, cuts, clips), made_from, force=force,
+            )
         except Exception as exc:
             errors.append({"target": "premiere", "error": str(exc)})
 
     if "jianying" in selected:
         try:
-            exports["jianying"] = _export_jianying(settings, job_dir, output_root, media_manifest, clips, include_clips=include_clips, force=force)
+            exports["jianying"] = _export_jianying(
+                settings, job_dir, output_root, media_manifest, clips, _clipped_srt(settings, transcript, cuts, clips), made_from,
+                known.get("jianying", {}), include_clips=include_clips, force=force,
+            )
         except Exception as exc:
             errors.append({"target": "jianying", "error": str(exc)})
 
+    # An export that was not asked for now stays listed as long as it is one of the present clips, text and video.
+    kept = {
+        target: record for target, record in known.items()
+        if target not in selected and _made_from_current(job_dir, record, made_from)
+    }
+    listed = {**exports, **kept}
     payload = {
+        "version": MANIFEST_VERSION,
         "status": "ready" if exports and not errors else "partial" if exports else "failed",
         "generated_at": datetime.now().isoformat(timespec="seconds"),
-        "targets": selected,
-        "include_clips": include_clips,
+        "targets": [target for target in TARGETS if target in selected or target in kept],
+        "include_clips": listed["jianying"]["include_clips"] if "jianying" in listed else include_clips,
         "cuts_version": cuts_version,
         "source_media": _source_summary(job_dir, media_manifest),
-        "exports": exports,
+        "exports": listed,
         "errors": errors,
         "notes": [
             "Premiere export uses Final Cut Pro 7 XML for direct import.",
             "Jianying export is a stable handoff package, not a proprietary draft project.",
         ],
     }
+    if not force and {**cached, "generated_at": payload["generated_at"]} == payload:
+        return cached
     write_json_atomic(manifest_path, payload)
     if not exports:
         raise RuntimeError("; ".join(item["error"] for item in errors) or "project export failed")
     return payload
+
+
+def export_is_current(job_dir: Path, target: str) -> bool | None:
+    """Whether an export (``premiere`` or ``jianying``) was made from the clips, the transcript and the video the job has
+    now; None if nothing tells. A new cover or title does not make it an earlier one, nor does a first video."""
+    manifest_path = job_dir / MANIFEST_NAME
+    manifest = read_json_file(manifest_path)
+    cuts = read_json_file(job_dir / "cuts.json") or {}
+    if manifest is None or not _kept_clips(cuts):
+        return None
+    if manifest.get("version") != MANIFEST_VERSION:  # older versions: not if one of its inputs was written later
+        inputs = ["cuts.json", "transcript.json", *(_VIDEOS if target == "jianying" else ())]
+        times = [(job_dir / name).stat().st_mtime_ns for name in inputs if (job_dir / name).exists()]
+        return False if max(times, default=0) > manifest_path.stat().st_mtime_ns else None
+    record = _record(manifest, target)
+    return record is not None and _made_from_current(job_dir, record, {
+        "plan": _plan_fingerprint(cuts),
+        "transcript": _transcript_fingerprint(read_json_file(job_dir / "transcript.json") or {}),
+    })
+
+
+def _record(manifest: dict[str, Any], target: str) -> dict[str, Any] | None:
+    """What the manifest says about an export, if it also says what it was made from."""
+    exports = manifest.get("exports")
+    record = exports.get(target) if isinstance(exports, dict) else None
+    return record if isinstance(record, dict) and isinstance(record.get("made_from"), dict) else None
+
+
+def _made_from_current(job_dir: Path, record: dict[str, Any], now: dict[str, Any]) -> bool:
+    made_from = record["made_from"]
+    videos = made_from.get("videos")
+    return (
+        all(made_from.get(key) == value for key, value in now.items())
+        and isinstance(videos, dict)
+        and all(_identity(job_dir / name) == identity for name, identity in videos.items())
+    )
+
+
+def _plan_fingerprint(cuts: dict[str, Any]) -> str:
+    """Names the pieces of the recording that are kept, and the pauses the captions are timed with."""
+    return _fingerprint([[[clip["start"], clip["end"]] for clip in _kept_clips(cuts)], pauses_of(cuts)])
+
+
+def _transcript_fingerprint(transcript: dict[str, Any]) -> str:
+    """Names the words and their times, as far as the subtitles depend on them."""
+    segments = segments_from_transcript(transcript, as_written=True) if isinstance(transcript.get("segments"), list) else []
+    return _fingerprint([[_word(segment), [_word(word) for word in segment.get("words", [])]] for segment in segments])
+
+
+def _word(value: dict[str, Any]) -> list[Any]:
+    return [round(float(value["start"]), 3), round(float(value["end"]), 3), value["text"]]
+
+
+def _fingerprint(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _identity(path: Path) -> list[int | str] | None:
+    """Size and time of a file. A copy made by ``_copy_file`` has those of the file it was copied from."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return [stat.st_size, str(stat.st_mtime_ns)]
 
 
 def _export_premiere(
@@ -89,34 +189,34 @@ def _export_premiere(
     output_root: Path,
     media_manifest: dict[str, Any],
     clips: list[dict[str, float]],
+    subtitles: str,
+    made_from: dict[str, Any],
     *,
     force: bool,
 ) -> dict[str, Any]:
-    target_dir = output_root / "premiere"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    timeline_path = target_dir / "premiere_timeline.xml"
-    subtitles_path = target_dir / "premiere_subtitles.srt"
-    readme_path = target_dir / "README_IMPORT.txt"
+    target_dir = _target_dir(output_root, "premiere")
     source, source_mode, timeline_clips = _premiere_source_and_clips(job_dir, media_manifest, clips)
     fps = _fps(media_manifest)
     width = _manifest_dimension(media_manifest, "width") or 1920
     height = _manifest_dimension(media_manifest, "height") or 1080
     duration = _duration_for_source(media_manifest, source, timeline_clips)
-
-    if force or not timeline_path.exists():
-        _write_fcp7_xml(timeline_path, source, timeline_clips, fps=fps, width=width, height=height, duration=duration)
-    if force or not subtitles_path.exists():
-        # The rendered fallback already contains the edits, but the transcript uses original time.
-        _write_clipped_srt(settings, job_dir, subtitles_path, clips)
-    if force or not readme_path.exists():
-        write_text_atomic(readme_path, _premiere_readme(source, source_mode))
-
-    files = [_entry(job_dir, timeline_path), _entry(job_dir, subtitles_path), _entry(job_dir, readme_path)]
+    # The timeline plays a rendered video only when the recording is gone.
+    videos = {source.name: _identity(source)} if source_mode == "rendered_fallback" else {}
+    files = [
+        _write_text(job_dir, target_dir / name, text, force=force)
+        for name, text in {
+            "premiere_timeline.xml": _fcp7_xml(source, timeline_clips, fps=fps, width=width, height=height, duration=duration),
+            # The rendered fallback already contains the edits, but the transcript uses original time.
+            "premiere_subtitles.srt": subtitles,
+            "README_IMPORT.txt": _premiere_readme(source, source_mode),
+        }.items()
+    ]
     return {
         "status": "ready",
         "format": "final_cut_pro_7_xml",
         "source_mode": source_mode,
         "clip_count": len(timeline_clips),
+        "made_from": {**made_from, "videos": videos},
         "files": files,
         "import_note": "Premiere Pro: File > Import, then select premiere_timeline.xml. Import the SRT separately if needed.",
     }
@@ -128,60 +228,99 @@ def _export_jianying(
     output_root: Path,
     media_manifest: dict[str, Any],
     clips: list[dict[str, float]],
+    subtitles: str,
+    made_from: dict[str, Any],
+    earlier: dict[str, Any],
     *,
     include_clips: bool,
     force: bool,
 ) -> dict[str, Any]:
-    target_dir = output_root / "jianying_package"
-    target_dir.mkdir(parents=True, exist_ok=True)
+    target_dir = _target_dir(output_root, "jianying_package")
     copied: list[dict[str, Any]] = []
-    for name in ["final.mp4", "review.mp4", "cover_vertical.jpg", "cover_landscape.jpg", "metadata.json"]:
+    videos: dict[str, Any] = {}
+    for name in (*_VIDEOS, *_ADDITIONS):
         source = job_dir / name
-        if name.endswith(".mp4") and shows_plan(source, {"clips": clips}) is False:
-            # The video shows an earlier cut. Without it the folder is made from the recording alone.
-            (target_dir / name).unlink(missing_ok=True)
-        elif source.exists() and source.is_file():
+        # A video that shows an earlier cut is left out. Without it the folder is made from the recording alone.
+        if source.is_file() and not (name in _VIDEOS and shows_plan(source, {"clips": clips}) is False):
+            if name in _VIDEOS:
+                videos[name] = _identity(source)
             copied.append(_copy_file(job_dir, source, target_dir / name, force=force))
+        else:
+            (target_dir / name).unlink(missing_ok=True)
 
-    subtitles_path = target_dir / "subtitles.srt"
-    if force or not subtitles_path.exists():
-        _write_clipped_srt(settings, job_dir, subtitles_path, clips)
-    copied.append(_entry(job_dir, subtitles_path))
+    copied.append(_write_text(job_dir, target_dir / "subtitles.srt", subtitles, force=force))
+    clips_json = json.dumps({"clips": clips, "source": "cuts.json"}, ensure_ascii=False, indent=2)
+    copied.append(_write_text(job_dir, target_dir / "clips.json", clips_json, force=force))
 
-    clips_json = target_dir / "clips.json"
-    write_json_atomic(clips_json, {"clips": clips, "source": "cuts.json"})
-    copied.append(_entry(job_dir, clips_json))
+    recording = _original_source(media_manifest)
+    recorded = [str(recording), *(_identity(recording) or [])] if recording else []
+    before = earlier.get("made_from", {}).get("recording") or []
+    if len(recorded) == 1 and before[:1] == recorded:
+        recorded = before  # the recording is gone; the clips cut from it are still the ones of the plan, or removed
+    clip_files = _export_clips(
+        settings, job_dir, target_dir / "clips", recording, clips[:CLIP_EXPORT_LIMIT],
+        earlier.get("clips") if before == recorded else [], wanted=include_clips, force=force,
+    )
 
-    clip_files: list[dict[str, Any]] = []
-    if include_clips:
-        source = _original_source(media_manifest)
-        if source and source.exists():
-            clips_dir = target_dir / "clips"
-            clips_dir.mkdir(parents=True, exist_ok=True)
-            for index, clip in enumerate(clips[:CLIP_EXPORT_LIMIT], start=1):
-                output = clips_dir / f"clip_{index:03d}.mp4"
-                if force or not output.exists() or output.stat().st_size == 0:
-                    _copy_segment(settings, source, output, float(clip["start"]), float(clip["duration"]))
-                clip_files.append(_entry(job_dir, output))
-
-    readme_path = target_dir / "README_IMPORT.txt"
-    write_text_atomic(readme_path, _jianying_readme(include_clips=include_clips, clip_count=len(clip_files)))
-    copied.append(_entry(job_dir, readme_path))
+    readme = _jianying_readme(include_clips=include_clips or bool(clip_files), clip_count=len(clip_files))
+    copied.append(_write_text(job_dir, target_dir / "README_IMPORT.txt", readme, force=force))
 
     return {
         "status": "ready",
         "format": "handoff_package",
-        "include_clips": include_clips,
+        "include_clips": include_clips or bool(clip_files),
         "clip_export_limit": CLIP_EXPORT_LIMIT,
-        "clip_export_truncated": include_clips and len(clips) > CLIP_EXPORT_LIMIT,
+        "clip_export_truncated": bool(clip_files) and len(clips) > CLIP_EXPORT_LIMIT,
+        "made_from": {**made_from, "videos": videos, "recording": recorded},
         "files": copied,
         "clips": clip_files,
         "import_note": "Import the video and subtitles.srt into Jianying/CapCut manually. This is not a draft project.",
     }
 
 
-def _write_fcp7_xml(
-    output_path: Path,
+def _export_clips(
+    settings: Settings,
+    job_dir: Path,
+    clips_dir: Path,
+    recording: Path | None,
+    clips: list[dict[str, float]],
+    earlier: Any,
+    *,
+    wanted: bool,
+    force: bool,
+) -> list[dict[str, Any]]:
+    """Cut one file per clip from the recording. ``earlier`` lists the files cut from the same recording before: one that
+    holds the same piece is not cut again, and clips that were not asked for now stay only if all of them are current."""
+    names = [f"clip_{index:03d}.mp4" for index in range(1, len(clips) + 1)]
+    listed = {entry.get("name"): entry for entry in earlier if isinstance(entry, dict)} if isinstance(earlier, list) else {}
+
+    def current(name: str, clip: dict[str, float]) -> bool:
+        entry = listed.get(name) or {}
+        piece = [entry.get("start"), entry.get("duration")] == [clip["start"], clip["duration"]]
+        return piece and _identity(clips_dir / name) == [entry.get("size_bytes"), entry.get("modified_at_ns")]
+
+    up_to_date = {name: current(name, clip) for name, clip in zip(names, clips, strict=True)}
+    can_cut = wanted and recording is not None and recording.exists()
+    if not can_cut and not all(up_to_date.values()):
+        names = []
+    for path in [*clips_dir.glob("clip_*.mp4"), *clips_dir.glob(f"{_PARTIAL}*")]:
+        if path.name not in names:
+            path.unlink()
+    if not names:
+        if clips_dir.is_dir() and not any(clips_dir.iterdir()):
+            clips_dir.rmdir()
+        return []
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    files: list[dict[str, Any]] = []
+    for name, clip in zip(names, clips, strict=True):
+        if not up_to_date[name] or (can_cut and force):
+            with _replaced(clips_dir / name) as partial:
+                _copy_segment(settings, recording, partial, float(clip["start"]), float(clip["duration"]))
+        files.append({**_entry(job_dir, clips_dir / name), "start": clip["start"], "duration": clip["duration"]})
+    return files
+
+
+def _fcp7_xml(
     source: Path,
     clips: list[dict[str, float]],
     *,
@@ -189,7 +328,7 @@ def _write_fcp7_xml(
     width: int,
     height: int,
     duration: float,
-) -> None:
+) -> str:
     timebase, ntsc = _timebase(fps)
     frames = project_frame_spans(timeline_spans(clips), timebase, ntsc, duration)
     source_duration_frames = max(1, frame_number(duration, timebase, ntsc))
@@ -245,13 +384,8 @@ def _write_fcp7_xml(
             full_file_definition=False,
         )
 
-    tree = ET.ElementTree(xmeml)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = output_path.with_suffix(output_path.suffix + ".tmp")
-    tree.write(tmp_path, encoding="utf-8", xml_declaration=True)
-    text = tmp_path.read_text(encoding="utf-8")
-    tmp_path.write_text(text.replace("?>", "?>\n<!DOCTYPE xmeml>", 1), encoding="utf-8", newline="\n")
-    tmp_path.replace(output_path)
+    text = ET.tostring(xmeml, encoding="utf-8", xml_declaration=True).decode("utf-8")
+    return text.replace("?>", "?>\n<!DOCTYPE xmeml>", 1)
 
 
 def _clipitem(
@@ -313,19 +447,18 @@ def _links(item: ET.Element, item_id: str, linked_id: str, kind: str, index: int
     ET.SubElement(other, "clipindex").text = str(index)
 
 
-def _write_clipped_srt(settings: Settings, job_dir: Path, output_path: Path, clips: list[dict[str, float]]) -> None:
-    transcript = read_json_file(job_dir / "transcript.json") or {}
+def _clipped_srt(settings: Settings, transcript: dict[str, Any], cuts: dict[str, Any], clips: list[dict[str, float]]) -> str:
     # The same phrases as in the video. A recognised segment is up to 30 s long and can reach over many clips.
     segments = segments_from_transcript(transcript, as_written=True)
     # Without a minimum duration every cue keeps its mapped time; only a word the edit left without any is added back.
-    remapped = remap_captions(segments, clips, pauses_of(read_json_file(job_dir / "cuts.json") or {}))
+    remapped = remap_captions(segments, clips, pauses_of(cuts))
     blocks: list[str] = []
     for segment in remapped:
         text = apply_replacements(str(segment["text"]), settings.subtitle_replacements)
         text = censor_text(text, settings.profanity_words, replacement=settings.subtitle_censor_replacement).strip()
         if text:
             blocks.append(f"{len(blocks) + 1}\n{_srt_time(segment['start'])} --> {_srt_time(segment['end'])}\n{text}\n")
-    write_text_atomic(output_path, "\n".join(blocks))
+    return "\n".join(blocks)
 
 
 def _copy_segment(settings: Settings, source: Path, output: Path, start: float, duration: float) -> None:
@@ -398,23 +531,14 @@ def _duration_for_rendered(job_dir: Path, source: Path) -> float:
 
 
 def _normalize_targets(targets: list[str] | None) -> list[str]:
-    allowed = {"premiere", "jianying"}
     values = []
-    for item in targets or ["premiere", "jianying"]:
+    for item in targets or TARGETS:
         value = str(item).strip().lower()
-        if value not in allowed:
+        if value not in TARGETS:
             raise RuntimeError(f"unsupported project export target: {value}")
         if value not in values:
             values.append(value)
-    return values or ["premiere", "jianying"]
-
-
-def _manifest_satisfies(manifest: dict[str, Any], targets: list[str], include_clips: bool) -> bool:
-    if any(target not in (manifest.get("exports") or {}) for target in targets):
-        return False
-    if include_clips and not manifest.get("include_clips"):
-        return False
-    return True
+    return values or list(TARGETS)
 
 
 def _source_summary(job_dir: Path, manifest: dict[str, Any]) -> dict[str, Any]:
@@ -428,10 +552,44 @@ def _source_summary(job_dir: Path, manifest: dict[str, Any]) -> dict[str, Any]:
 
 
 def _copy_file(job_dir: Path, source: Path, target: Path, *, force: bool) -> dict[str, Any]:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if force or not target.exists() or target.stat().st_size != source.stat().st_size:
-        shutil.copy2(source, target)
+    identity = _identity(source)
+    if force or _identity(target) != identity:
+        with _replaced(target) as partial:
+            shutil.copy2(source, partial)
+            if _identity(source) != identity:
+                raise RuntimeError(f"{source.name} changed while it was copied. Export the project again.")
     return _entry(job_dir, target)
+
+
+def _write_text(job_dir: Path, path: Path, text: str, *, force: bool) -> dict[str, Any]:
+    try:
+        same = path.read_text(encoding="utf-8") == text
+    except (OSError, UnicodeDecodeError):
+        same = False
+    if force or not same:
+        with _replaced(path) as partial:
+            # Premiere's timeline has had Unix line ends on every system, the other files those of the system.
+            partial.write_text(text, encoding="utf-8", newline="\n" if path.suffix == ".xml" else None)
+    return _entry(job_dir, path)
+
+
+def _target_dir(output_root: Path, name: str) -> Path:
+    target_dir = output_root / name
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for left_over in target_dir.glob(f"{_PARTIAL}*"):  # of an export that was stopped
+        left_over.unlink()
+    return target_dir
+
+
+@contextmanager
+def _replaced(path: Path) -> Iterator[Path]:
+    """A name beside ``path`` to write to. The file is put in place when it is complete, and removed if that fails."""
+    partial = path.with_name(f"{_PARTIAL}{path.name}")
+    try:
+        yield partial
+        replace_file(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def _entry(job_dir: Path, path: Path) -> dict[str, Any]:
@@ -441,6 +599,7 @@ def _entry(job_dir: Path, path: Path) -> dict[str, Any]:
         "relative_path": str(path.relative_to(job_dir)).replace("\\", "/"),
         "size_bytes": stat.st_size,
         "modified_at": int(stat.st_mtime),
+        "modified_at_ns": str(stat.st_mtime_ns),
     }
 
 
