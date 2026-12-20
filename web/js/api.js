@@ -145,8 +145,12 @@ export const API = {
       timeout: 30000
     });
   },
-  async approveJob(name) {
-    return requestJson(`/jobs/${encodeURIComponent(name)}/approve`, { method: "POST" });
+  async approveJob(name, payload = {}) {
+    return requestJson(`/jobs/${encodeURIComponent(name)}/approve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
   },
   async getCutsSnapshot(name, options) {
     return requestJson(`/jobs/${encodeURIComponent(name)}/cuts`, options);

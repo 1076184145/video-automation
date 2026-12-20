@@ -1,4 +1,5 @@
 import { API, isAbortError } from "./api.js";
+import { approvalErrorMessage, approveJob } from "./approval.js";
 import { confirmAction } from "./confirm-dialog.js";
 import {
   ASSET_PACK_DIR,
@@ -844,11 +845,11 @@ export function bindStagePath(root, { getContext, reload, rerender: repaintStage
     const { job } = ctx();
     setButtonLoading(button, true, t("common.loading"));
     try {
-      await API.approveJob(jobName(job));
+      if (!(await approveJob(jobName(job)))) return;
       showToast(t("stage.approved"), "success");
       await refresh();
     } catch (error) {
-      showToast(`${t("job.approve_failed")}${error.message || ""}`, "error");
+      showToast(`${t("job.approve_failed")}${approvalErrorMessage(error)}`, "error");
     } finally {
       if (button.isConnected) setButtonLoading(button, false);
     }

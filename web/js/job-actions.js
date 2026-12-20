@@ -1,8 +1,9 @@
 import { API } from "./api.js";
+import { approvalErrorMessage, approveJob, clipTimes, qualityCheckMessage } from "./approval.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { errorHintHtml } from "./error-hints.js";
 import { cpuRetryOverride, failedStage, flowRerunOptions } from "./flow.js";
-import { localizedErrorMessage, t } from "./i18n.js";
+import { t } from "./i18n.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { STAGES, escapeHtml, formatTime } from "./utils.js";
 export function renderSourceWarning(corrupt) {
@@ -302,13 +303,12 @@ export function renderQualityGate(quality) {
     return `<div class="quality-gate passed" role="status"><strong>${t("quality.passed")}</strong></div>`;
   }
   const item = (entry) => {
-    const context = [entry.expected && `${t("quality.expected")}: ${entry.expected}`, entry.actual && `${t("quality.actual")}: ${entry.actual}`]
-      .filter(Boolean).join(" · ");
-    const messageKey = entry.code ? `quality.check.${entry.code}` : "";
-    const localizedMessage = messageKey ? t(messageKey) : "";
-    const message = localizedMessage && localizedMessage !== messageKey
-      ? localizedMessage
-      : entry.message || entry.code || "";
+    const context = [
+      entry.expected && `${t("quality.expected")}: ${entry.expected}`,
+      entry.actual && `${t("quality.actual")}: ${entry.actual}`,
+      Array.isArray(entry.clips) && entry.clips.length && `${t("quality.clips")}: ${clipTimes(entry.clips)}`,
+    ].filter(Boolean).join(" · ");
+    const message = qualityCheckMessage(entry);
     return `<li data-motion-item data-motion-key="quality:${escapeHtml(entry.code || message)}"><strong>${escapeHtml(message)}</strong>${context ? `<span>${escapeHtml(context)}</span>` : ""}</li>`;
   };
   return `
@@ -349,12 +349,15 @@ export function bindReviewActions(root, jobName, reload) {
       const button = e.target;
       setButtonLoading(button, true, t("common.loading"));
       try {
-        await API.approveJob(jobName);
+        if (!(await approveJob(jobName))) {
+          setButtonLoading(button, false);
+          return;
+        }
         showToast(t("job.approve"), "success");
         await reload();
       } catch (error) {
         const box = document.getElementById("approve-error");
-        const message = localizedErrorMessage(error);
+        const message = approvalErrorMessage(error);
         if (box) box.innerHTML = `<div class="error">${t("job.approve_failed")}${escapeHtml(message)}</div>`;
         showToast(`${t("job.approve_failed")}${message}`, "error");
         setButtonLoading(button, false);

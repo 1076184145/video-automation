@@ -357,7 +357,7 @@ def dispatch_library_request(
     return 404, structured_error("not_found", "API resource not found")
 
 
-def evaluate_job_quality(settings: Any, job_name: str) -> dict[str, Any]:
+def evaluate_job_quality(settings: Any, job_name: str, *, confirm_short_clips: str = "") -> dict[str, Any]:
     repository = repository_for(settings)
     indexed = repository.get_indexed_job(job_name) or {}
     snapshot_id = indexed.get("creator_kit_snapshot_id")
@@ -373,7 +373,7 @@ def evaluate_job_quality(settings: Any, job_name: str) -> dict[str, Any]:
     policy.setdefault("subtitle_max_chars_per_line", subtitle_style.get("max_chars_per_line", 18))
     policy.setdefault("subtitle_max_lines", subtitle_style.get("max_lines", 2))
     policy.setdefault("cover_required", bool(cover_style.get("required", False)))
-    return evaluate_quality_gate(Path(settings.jobs_dir) / job_name, policy)
+    return evaluate_quality_gate(Path(settings.jobs_dir) / job_name, policy, confirm_short_clips=confirm_short_clips)
 
 
 def _dispatch_preferences(

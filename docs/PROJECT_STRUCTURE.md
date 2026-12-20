@@ -47,7 +47,7 @@ Do not move `input/`, `processing/`, `logs/`, `models/`, `venv/`, or `.env` as p
 | Configuration and state | `config.py`, `credentials.py`, `jobs.py`, `io_utils.py` | Settings, OS credential references, job lifecycle, atomic file helpers |
 | Media processing | `media.py`, `crop.py`, `render.py`, `progress.py`, `covers.py`, `segments.py` | ffprobe/ffmpeg operations, vertical framing, rendering, progress parsing, AI cover candidates, platform video segments |
 | Transcription and subtitles | `transcribe.py`, `transcribe_runtime.py`, `transcribe_runner.py`, `transcribe_worker.py`, `subtitles.py`, `clipped_captions.py`, `profanity.py` | Backend selection, supervised subprocess runtime, persistent worker protocol, transcript files, ASS subtitles, captions of short words at a cut, text cleanup |
-| Cut planning and refinement | `cuts.py`, `profiles.py`, `clip_state.py`, `clip_evaluator.py`, `agent_policy.py`, `clip_operations.py`, `clip_refinement.py` | Invalid segment logic, clip scoring, typed refinement state, pure evaluation/policy, isolated side effects, and bounded orchestration |
+| Cut planning and refinement | `cuts.py`, `profiles.py`, `clip_state.py`, `clip_evaluator.py`, `agent_policy.py`, `clip_operations.py`, `clip_refinement.py`, `speech_evidence.py` | Invalid segment logic, clip scoring, typed refinement state, pure evaluation/policy, isolated side effects, bounded orchestration, and the rule for confidently recognised speech |
 | Unattended highlights | `llm_evaluator.py`, `highlight_graph.py`, `highlight_checker.py`, `highlight_edits.py`, `unattended_highlights.py` | Opt-in sentence-ID multi-angle selection, bounded/durable analysis and full-text review, final NMS, directional RMS/EDL planning, shared subtitle mapping, independent rendering; offline comparison via `tools/compare_highlight_runs.py` |
 | Optional integrations | `plans.py`, `hooks.py`, `cleanup.py`, `llm_tools.py`, `local_ai.py`, `publish.py` | BGM/platform/webhook/UVR plan contracts, external or local LLM metadata/highlights, local Hugging Face covers, publish package, old job cleanup |
 | HTTP routing | `api.py`, `api_context.py`, `routing.py`, `api_routes_base.py`, `api_routes_system.py`, `api_routes_jobs.py`, `api_routes_enhancements.py` | Thin server composition root, thread-safe runtime context, declarative route registry, and domain route handlers |
@@ -70,6 +70,7 @@ web/
     ├── ai-disclosure.js
     ├── api.js
     ├── app.js
+    ├── approval.js
     ├── automation.js
     ├── clip-editor.js
     ├── clip-time.js
@@ -129,7 +130,7 @@ web/
 | Shared support and UI | `api.js`, `i18n.js`, `i18n-zh.js`, `i18n-en.js`, `utils.js`, `event-hub.js`, `error-hints.js`, `provider-errors.js`, `icons.js`, `ui-states.js`, `toast.js`, `confirm-dialog.js`, `ai-disclosure.js` | API/events, localization, formatting, error messages, shared controls, and AI disclosures |
 | Workflow pages | `dashboard.js`, `job-card.js`, `new-job.js`, `new-job-view.js`, `automation.js`, `projects.js`, `publish-center.js`, `library.js`, `director.js` | Home (list / board) and Library › Videos, job creation (3-step or Full Auto), the queue panel, projects, publish packages, Library › Capture and AI, and the Recording Director placeholder |
 | 3-step video flow | `flow.js`, `stage-path.js` | Flow links between a rough-cut job and its vertical-finish job (`flow_id`, `flow_stage`, `parent_job`), step payloads, video phases, and the ①②③ stage cards on the job page; jobs without flow fields keep the single-step page |
-| Review and editing | `job-detail.js`, `job-detail-data.js`, `job-detail-view.js`, `detail-layout.js`, `detail-tabs.js`, `job-actions.js`, `job-status.js`, `transcript-editor.js`, `kept-transcript.js`, `review-drafts.js`, `revision-history.js`, `enhancement-panel.js`, `download-section.js`, `cover-panel.js`, `preview-player.js` | Job detail data and markup, actions, transcript review, revisions, enhancements, downloads, covers, and playback |
+| Review and editing | `job-detail.js`, `job-detail-data.js`, `job-detail-view.js`, `detail-layout.js`, `detail-tabs.js`, `job-actions.js`, `approval.js`, `job-status.js`, `transcript-editor.js`, `kept-transcript.js`, `review-drafts.js`, `revision-history.js`, `enhancement-panel.js`, `download-section.js`, `cover-panel.js`, `preview-player.js` | Job detail data and markup, actions, approval, transcript review, revisions, enhancements, downloads, covers, and playback |
 | Settings and diagnostics | `settings.js`, `settings-schema.js`, `health.js`, `diagnostics.js` | Settings forms and schema, credentials, dependency health, and the Report an Issue card (preview, copy, save, GitHub form) |
 | Timeline and clips | `timeline.js`, `clip-editor.js`, `clip-time.js`, `damaged-range.js` | Canvas timeline, waveform, clip controls, time conversion, and invalid ranges |
 | Styling | `css/fonts.css`, `css/style.css` | Local font declarations, design tokens, layout, responsive behavior, and dark theme |

@@ -135,6 +135,10 @@ class JobRoutes:
         job_dir = self._safe_job_dir(job_name)
         if job_dir is None:
             return
+        payload = self._read_json()
+        if payload is None:
+            return
+        confirmed = payload.get("confirm_short_clips")
         job = load_job(job_dir / "job.json")
         if job is None:
             self._json({"error": "job not found"}, status=404)
@@ -152,7 +156,9 @@ class JobRoutes:
         if transcript_save_is_held(job) or lock.locked():
             self._json({"error": _save_busy_error(key)}, status=409)
             return
-        quality = evaluate_job_quality(settings, job_name)
+        quality = evaluate_job_quality(
+            settings, job_name, confirm_short_clips=confirmed if isinstance(confirmed, str) else ""
+        )
         if quality["blocking"]:
             self._json(
                 structured_error(
