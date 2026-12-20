@@ -327,7 +327,7 @@ function renderRoughStep(ctx) {
         <div class="stage-media wide" data-stage-media-slot></div>
       </div>
       <aside class="stage-card stage-summary">
-        ${keepsNothing(ctx) ? renderNoClips() : `<div class="stage-ok">${icon("check")}<span>${t("stage.rough_ready")}</span></div>`}
+        ${keepsNothing(ctx) ? `<div class="stage-primary">${renderNoClips()}</div>` : `<div class="stage-ok">${icon("check")}<span>${t("stage.rough_ready")}</span></div>`}
         ${summary.source > 0 ? `
           <div>
             <div class="stage-big">${formatTime(summary.source)}<span class="stage-arrow">→</span>${formatTime(summary.kept)}</div>
