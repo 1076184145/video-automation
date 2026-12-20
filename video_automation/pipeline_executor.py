@@ -33,6 +33,7 @@ from .render import (
     platform_variant_targets,
     render_final_video,
     render_platform_variants,
+    render_resolution,
     render_review_video,
     render_web_preview,
 )
@@ -325,8 +326,10 @@ def process_job(
                 )
 
         def subtitles_stage(stage_context: PipelineContext) -> None:
-            generate_ass_subtitles(settings, job.job_dir, force=force)
-            generate_clipped_ass_subtitles(settings, job.job_dir, force=force)
+            # For the video this job renders. Its layout may differ from that of its last video or crop plan.
+            play_res = render_resolution(job.job_dir, vertical=vertical_enabled) if render_final_enabled else None
+            generate_ass_subtitles(settings, job.job_dir, force=force, play_res=play_res)
+            generate_clipped_ass_subtitles(settings, job.job_dir, force=force, play_res=play_res)
 
         def crop_stage(stage_context: PipelineContext) -> None:
             generate_vertical_crop_plan(settings, job.job_dir, force=force)

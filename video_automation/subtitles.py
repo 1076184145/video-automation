@@ -1,5 +1,14 @@
+"""Captions as ASS files, laid out for the picture they are shown on.
+
+Font size, margins and line breaks of an ASS file are measured on its canvas (PlayRes), which is stretched over the picture.
+A render therefore passes the size of the picture it makes (``play_res``), and a file made for a picture of another shape is
+not used for it. Without a render in progress the layout of the job's last final video counts; before there is one, the
+vertical crop plan if the job has one, else the recording.
+"""
+
 from __future__ import annotations
 
+import re
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -9,18 +18,21 @@ from .clipped_captions import pauses_of, remap_captions
 from .config import Settings
 from .io_utils import read_json_file, write_text_atomic
 from .profanity import apply_replacements, censor_text
+from .render_timeline_map import final_video_is_vertical
 from .timeline_mapping import kept_clips as _kept_clips
 from .timeline_mapping import remap_segments
 
 
-def generate_ass_subtitles(settings: Settings, job_dir: Path, *, force: bool = False) -> Path:
+def generate_ass_subtitles(
+    settings: Settings, job_dir: Path, *, force: bool = False, play_res: tuple[int, int] | None = None
+) -> Path:
     output_path = job_dir / "subtitles.ass"
-    if output_path.exists() and output_path.stat().st_size > 0 and not force:
+    if not force and _fits(output_path, play_res):
         return output_path
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
     segments = prepare_subtitle_segments(settings, _segments_from_transcript(transcript), job_dir)
-    write_text_atomic(output_path, _ass_document(settings, segments, _play_resolution(job_dir)))
+    write_text_atomic(output_path, _ass_document(settings, segments, play_res or play_resolution(job_dir)))
     return output_path
 
 
@@ -30,15 +42,29 @@ def generate_clipped_ass_subtitles(
     *,
     force: bool = False,
     output_filename: str = "subtitles_clipped.ass",
+    play_res: tuple[int, int] | None = None,
 ) -> Path:
     output_path = job_dir / output_filename
-    if output_path.exists() and output_path.stat().st_size > 0 and not force:
+    if not force and _fits(output_path, play_res):
         return output_path
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
     segments = prepare_clipped_subtitle_segments(settings, _segments_from_transcript(transcript), job_dir)
-    write_text_atomic(output_path, _ass_document(settings, segments, _play_resolution(job_dir)))
+    write_text_atomic(output_path, _ass_document(settings, segments, play_res or play_resolution(job_dir)))
     return output_path
+
+
+def _fits(ass: Path, play_res: tuple[int, int] | None) -> bool:
+    """Whether a captions file is there and laid out for a picture of this shape. One that does not say for which picture it
+    was made, or that nobody asks a picture for, is taken as it is."""
+    try:
+        text = ass.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return False
+    canvas = {axis: int(value) for axis, value in re.findall(r"(?m)^PlayRes([XY]):\s*(\d+)", text)}
+    if play_res is None or not canvas.get("X") or not canvas.get("Y"):
+        return bool(text)
+    return abs(canvas["X"] * play_res[1] - canvas["Y"] * play_res[0]) <= 0.01 * canvas["Y"] * play_res[0]
 
 
 def segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = False) -> list[dict[str, Any]]:
@@ -159,8 +185,39 @@ def write_highlight_ass(
 
 
 def play_resolution(job_dir: Path) -> tuple[int, int]:
-    """Infer subtitle play resolution from crop plan or source manifest."""
-    return _play_resolution(job_dir)
+    """The picture to lay captions out for when no render says it, see the top of this file."""
+    crop_plan = read_json_file(job_dir / "crop_plan.json") or {}
+    target = crop_plan.get("target") if isinstance(crop_plan.get("target"), dict) else {}
+    width, height = _positive_int(target.get("width")), _positive_int(target.get("height"))
+    if width and height and final_video_is_vertical(job_dir) is not False:
+        return width, height
+    return source_resolution(job_dir)
+
+
+def source_resolution(job_dir: Path) -> tuple[int, int]:
+    """The size of the recording as it is shown. A phone held upright stores the picture on its side and notes the rotation,
+    which FFmpeg applies before any filter."""
+    manifest = read_json_file(job_dir / "manifest.json") or {}
+    for stream in manifest.get("streams", []):
+        if not isinstance(stream, dict) or stream.get("codec_type") != "video":
+            continue
+        width = _positive_int(stream.get("width"))
+        height = _positive_int(stream.get("height"))
+        if width and height:
+            return (height, width) if _on_its_side(stream) else (width, height)
+    return 1920, 1080
+
+
+def _on_its_side(stream: dict[str, Any]) -> bool:
+    entries = stream.get("side_data_list")
+    notes = [entry for entry in (entries if isinstance(entries, list) else []) if isinstance(entry, dict)]
+    turned = next((entry["rotation"] for entry in notes if "rotation" in entry), None)
+    if turned is None:  # older files and versions of FFprobe
+        turned = (stream.get("tags") or {}).get("rotate") if isinstance(stream.get("tags"), dict) else None
+    try:
+        return round(float(turned or 0)) % 180 == 90
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def _segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = False) -> list[dict[str, Any]]:
@@ -466,25 +523,6 @@ def _style_values(settings: Settings, play_res: tuple[int, int]) -> dict[str, An
         style["font_size"] = settings.ass_vertical_font_size
         style["margin_v"] = max(int(style["margin_v"]), 150)
     return style
-
-
-def _play_resolution(job_dir: Path) -> tuple[int, int]:
-    crop_plan = read_json_file(job_dir / "crop_plan.json") or {}
-    target = crop_plan.get("target") if isinstance(crop_plan.get("target"), dict) else {}
-    width = _positive_int(target.get("width"))
-    height = _positive_int(target.get("height"))
-    if width and height:
-        return width, height
-
-    manifest = read_json_file(job_dir / "manifest.json") or {}
-    for stream in manifest.get("streams", []):
-        if not isinstance(stream, dict) or stream.get("codec_type") != "video":
-            continue
-        width = _positive_int(stream.get("width"))
-        height = _positive_int(stream.get("height"))
-        if width and height:
-            return width, height
-    return 1920, 1080
 
 
 def _positive_int(value: Any) -> int:

@@ -130,11 +130,14 @@ def current_translation(job_dir: Path, target_language: str) -> dict[str, Any]:
     return read_json_file(_translation_path(job_dir, _target_code(target_language)))
 
 
-def write_translated_clipped_ass(settings: Settings, job_dir: Path, transcript: dict[str, Any]) -> Path:
-    """Write the captions of a translation for the clips, layout and style of the job as they are now."""
+def write_translated_clipped_ass(
+    settings: Settings, job_dir: Path, transcript: dict[str, Any], *, play_res: tuple[int, int] | None = None
+) -> Path:
+    """Write the captions of a translation for the clips and style of the job as they are now, and for a picture of this
+    size (see ``subtitles``)."""
     segments = prepare_clipped_subtitle_segments(settings, segments_from_transcript(transcript), job_dir)
     path = job_dir / translated_clipped_ass_name(transcript["target_language"])
-    write_text_atomic(path, ass_document(settings, segments, play_resolution(job_dir)))
+    write_text_atomic(path, ass_document(settings, segments, play_res or play_resolution(job_dir)))
     return path
 
 

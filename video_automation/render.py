@@ -25,7 +25,7 @@ from .resources import GPU_EXECUTION_GATE, rendering_uses_gpu
 from .task_queue import QueueControlRequested
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .subtitle_translation import current_translation, translated_track_language, write_translated_clipped_ass
-from .subtitles import generate_clipped_ass_subtitles
+from .subtitles import generate_clipped_ass_subtitles, source_resolution
 from .render_timeline_map import clip_record, put_in_place, read_timeline_map
 from .video_check import PROBLEMS, is_too_short, remove_file, unfinished, video_problem, video_seconds
 
@@ -167,14 +167,16 @@ def render_final_video(
     effective_settings, fallback_reason = effective_render_settings(settings)
     if vertical:
         generate_vertical_crop_plan(settings, job_dir, force=False)
+    play_res = render_resolution(job_dir, vertical=vertical)
     if translation:
-        write_translated_clipped_ass(settings, job_dir, translation)
+        write_translated_clipped_ass(settings, job_dir, translation, play_res=play_res)
     elif burn_subtitles:
         generate_clipped_ass_subtitles(
             settings,
             job_dir,
             force=force or vertical,
             output_filename=subtitle_filename or "subtitles_clipped.ass",
+            play_res=play_res,
         )
     if getattr(settings, "render_segment_parallel_enabled", False) and len(clips) >= 2:
         return _render_final_segmented(
@@ -1349,6 +1351,23 @@ def _safe_crop_filter(value: Any) -> str | None:
     return text if SAFE_CROP_FILTER_RE.fullmatch(text) else None
 
 
+def _vertical_filters(job_dir: Path) -> list[str]:
+    crop_plan = read_json_file(job_dir / "crop_plan.json")
+    crop_filter = _safe_crop_filter(crop_plan.get("ffmpeg_filter") if isinstance(crop_plan, dict) else None)
+    if crop_plan and crop_plan.get("status") == "ready" and crop_filter:
+        return [crop_filter]
+    return ["scale=1080:1920:force_original_aspect_ratio=increase", "crop=1080:1920"]
+
+
+def render_resolution(job_dir: Path, *, vertical: bool) -> tuple[int, int]:
+    """The size of the picture a final render makes. A vertical crop plan stays in the job when it is rendered as recorded
+    again, so it counts only for a vertical render; each of its filters scales to the size of the whole picture first."""
+    if not vertical:
+        return source_resolution(job_dir)
+    width, height = re.search(r"\bscale=(\d+):(\d+)", _vertical_filters(job_dir)[0]).groups()
+    return int(width), int(height)
+
+
 def _final_post_filters(
     job_dir: Path,
     *,
@@ -1358,13 +1377,7 @@ def _final_post_filters(
 ) -> list[str]:
     filters = []
     if vertical:
-        crop_plan = read_json_file(job_dir / "crop_plan.json")
-        crop_filter = _safe_crop_filter(crop_plan.get("ffmpeg_filter") if isinstance(crop_plan, dict) else None)
-        if crop_plan and crop_plan.get("status") == "ready" and crop_filter:
-            filters.append(crop_filter)
-        else:
-            filters.append("scale=1080:1920:force_original_aspect_ratio=increase")
-            filters.append("crop=1080:1920")
+        filters.extend(_vertical_filters(job_dir))
     if burn_subtitles:
         subtitles_path = _subtitle_burn_path(job_dir, subtitle_filename)
         filters.append(f"subtitles='{_ffmpeg_filter_path(subtitles_path)}'")
