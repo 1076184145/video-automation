@@ -44,7 +44,7 @@ def video_problem(path: Path, *, seconds: float | None = None, clips: int = 1) -
     ``seconds`` is how long it should last, when that is known, and ``clips`` from how many pieces it was put together."""
     try:
         stat = path.stat()
-        problem, lasts = _inspected(str(path), stat.st_size, stat.st_mtime_ns)
+        problem, lasts = _inspected(str(path), stat.st_size, stat.st_mtime_ns, stat.st_ino)
     except OSError:  # gone, or held by another program for the moment
         return None
     if problem is None and seconds and lasts and is_too_short(lasts, seconds, clips):
@@ -56,7 +56,7 @@ def video_seconds(path: Path) -> float | None:
     """How long the longest track of the video lasts, or None if that cannot be told."""
     try:
         stat = path.stat()
-        return _inspected(str(path), stat.st_size, stat.st_mtime_ns)[1]
+        return _inspected(str(path), stat.st_size, stat.st_mtime_ns, stat.st_ino)[1]
     except OSError:
         return None
 
@@ -69,8 +69,9 @@ def is_too_short(lasts: float, seconds: float, clips: int = 1) -> bool:
 
 
 @lru_cache(maxsize=4096)
-def _inspected(path: str, size: int, modified_at_ns: int) -> tuple[str | None, float | None]:
-    """The problem of the file, and how long its longest track lasts. ``size`` and ``modified_at_ns`` say which file it is."""
+def _inspected(path: str, size: int, modified_at_ns: int, inode: int) -> tuple[str | None, float | None]:
+    """The problem of the file, and how long its longest track lasts. The other values say which file it is: one that takes
+    its place can have the same size, and on Linux also the same time if both were written within a few milliseconds."""
     if size == 0:
         return "empty", None
     with open(path, "rb") as handle:

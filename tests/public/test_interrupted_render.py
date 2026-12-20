@@ -464,6 +464,21 @@ def test_a_whole_video_without_a_record_is_delivered(settings, job, api, kind):
     assert marked(job) == {}
 
 
+def test_a_video_that_takes_the_place_of_a_damaged_one_is_looked_at_again(tmp_path):
+    """Also when both have the same size and the same time, which on Linux moves in steps of some milliseconds."""
+    from video_automation.video_check import video_problem
+
+    video, other = tmp_path / "final.mp4", tmp_path / "other.mp4"
+    video.write_bytes(BROKEN["no-frames"])
+    other.write_bytes(mp4())
+    stat = video.stat()
+    os.utime(other, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert (other.stat().st_size, other.stat().st_mtime_ns) == (stat.st_size, stat.st_mtime_ns)
+    assert video_problem(video) == "no_picture"
+    os.replace(other, video)
+    assert video_problem(video) is None
+
+
 @pytest.fixture(params=[*BROKEN, "too-short"])
 def damaged(request, settings, job, ffmpeg) -> str:
     """A final video that was good and delivered, then damaged; the review video is still good."""
@@ -479,7 +494,9 @@ def damaged(request, settings, job, ffmpeg) -> str:
 
 def damage(video: Path, content: bytes) -> None:
     """Change the file, not what its record says about it, as a file system does that lost the end of it."""
-    video.write_bytes(content)
+    other = video.with_name("damaged.tmp")  # some have the size of the whole file: a file of its own is told apart at once
+    other.write_bytes(content)
+    os.replace(other, video)
     stat, path = video.stat(), timeline_map_path(video)
     record = read_json(path)
     record["media"].update(size_bytes=stat.st_size, modified_at_ns=str(stat.st_mtime_ns))
