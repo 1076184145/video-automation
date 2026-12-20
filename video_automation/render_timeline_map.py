@@ -136,7 +136,7 @@ def put_in_place(finished: Path, output: Path, record: dict[str, Any] | None, *,
     path = timeline_map_path(output)
     payload = {'version': 1, 'media': media_identity(finished, name=output.name), **record}
     previous = read_timeline_map(output)
-    before = path.read_bytes() if path.exists() else None
+    before = read_json_file(path)
     try:
         write_json_atomic(path, {**payload, 'previous': previous} if previous else payload)
         _replace(finished, output, check)
@@ -144,8 +144,8 @@ def put_in_place(finished: Path, output: Path, record: dict[str, Any] | None, *,
         with suppress(OSError):
             if before is None:
                 path.unlink(missing_ok=True)
-            else:
-                path.write_bytes(before)
+            else:  # in one step: on a full disk the new record stays, which knows the last video too
+                write_json_atomic(path, before)
         if isinstance(exc, OSError):
             raise RuntimeError(f'The finished {output.name} could not be saved: {exc.strerror}. The last video was kept.') from exc
         raise

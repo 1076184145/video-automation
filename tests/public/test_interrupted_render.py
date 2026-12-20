@@ -355,6 +355,42 @@ def test_a_video_is_not_replaced_without_the_record_of_its_clips(job, renders, f
     assert advise_error(failure.value)["code"] == "disk_space"
 
 
+def test_a_disk_that_is_full_to_the_last_byte_does_not_cost_the_record(job, renders, ffmpeg, monkeypatch):
+    """The new record was written, the video could not be replaced, and now nothing can be written any more. The last video
+    must still be known to show the clips of the last plan; without a record it would pass for one of the new plan."""
+    video, run = renders
+    run()
+    before = video.read_bytes()
+    write_plan(job, OTHER_PLAN)
+    record, full = timeline_map_path(video), False
+    real_replace, real_json, real_bytes = os.replace, render_timeline_map.write_json_atomic, Path.write_bytes
+
+    def replace_file(source: Any, target: Any) -> None:
+        nonlocal full
+        if Path(target) == video:
+            full = True
+            disk_error()
+        real_replace(source, target)
+
+    def write_json(path: Path, payload: Any) -> None:
+        if full and path == record:
+            disk_error()
+        real_json(path, payload)
+
+    def write_bytes(path: Path, content: bytes) -> int:
+        if full and path == record:
+            real_bytes(path, b"")  # the file is emptied before anything is written
+            disk_error()
+        return real_bytes(path, content)
+
+    monkeypatch.setattr(os, "replace", replace_file)
+    monkeypatch.setattr(render_timeline_map, "write_json_atomic", write_json)
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    with pytest.raises((RuntimeError, OSError), match="No space left on device"):
+        run()
+    assert (video.read_bytes(), shown(video)) == (before, spans_of(PLAN))
+
+
 def test_the_video_in_place_has_its_own_record_at_any_moment(job, renders, ffmpeg, monkeypatch):
     """The program can end between any two steps; the files are looked at before and after each of them."""
     video, run = renders
