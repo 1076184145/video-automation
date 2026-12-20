@@ -4,6 +4,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
+from .caption_text import as_written as _as_written
 from .clipped_captions import pauses_of, remap_captions
 from .config import Settings
 from .io_utils import read_json_file, write_text_atomic
@@ -40,9 +41,13 @@ def generate_clipped_ass_subtitles(
     return output_path
 
 
-def segments_from_transcript(transcript: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return normalized subtitle segments from a transcript payload."""
-    return _segments_from_transcript(transcript)
+def segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = False) -> list[dict[str, Any]]:
+    """Return normalized subtitle segments from a transcript payload.
+
+    ``as_written`` takes their text from the text of the transcript, with its spacing and corrections, and not from the
+    separate words.
+    """
+    return _segments_from_transcript(transcript, as_written=as_written)
 
 
 def kept_clips(cuts: dict[str, Any]) -> list[dict[str, Any]]:
@@ -155,12 +160,12 @@ def play_resolution(job_dir: Path) -> tuple[int, int]:
     return _play_resolution(job_dir)
 
 
-def _segments_from_transcript(transcript: dict[str, Any]) -> list[dict[str, Any]]:
+def _segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = False) -> list[dict[str, Any]]:
     segments: list[dict[str, Any]] = []
     for raw in transcript.get("segments", []):
         if not isinstance(raw, dict):
             continue
-        word_segments = _segments_from_words(raw)
+        word_segments = _segments_from_words(raw, as_written=as_written)
         if word_segments:
             segments.extend(word_segments)
             continue
@@ -179,7 +184,7 @@ def _segments_from_transcript(transcript: dict[str, Any]) -> list[dict[str, Any]
     return segments
 
 
-def _segments_from_words(raw_segment: dict[str, Any]) -> list[dict[str, Any]]:
+def _segments_from_words(raw_segment: dict[str, Any], *, as_written: bool = False) -> list[dict[str, Any]]:
     raw_words = raw_segment.get("words")
     if not isinstance(raw_words, list):
         return []
@@ -206,8 +211,14 @@ def _segments_from_words(raw_segment: dict[str, Any]) -> list[dict[str, Any]]:
         if isinstance(probability, (int, float)):
             word_payload["probability"] = float(probability)
         words.append(word_payload)
+    if as_written:
+        written = _as_written(str(raw_segment.get("text") or ""), [str(word["text"]) for word in words])
+        words = [{**word, "text": text} for word, text in zip(words, written or [], strict=False) if text]
     if not words:
         return []
+
+    def join(texts: list[str]) -> str:
+        return "".join(texts).strip() if as_written else _join_word_texts(texts)
 
     segments: list[dict[str, Any]] = []
     current: list[dict[str, Any]] = []
@@ -220,13 +231,17 @@ def _segments_from_words(raw_segment: dict[str, Any]) -> list[dict[str, Any]]:
     def flush() -> None:
         if not current:
             return
-        text = _join_word_texts([str(item["text"]) for item in current]).strip()
+        texts = [str(item["text"]) for item in current]
+        text = join(texts).strip()
         if text:
+            if not as_written:  # each word with the space before it, as in ``text``
+                texts = [(" " if index and _needs_word_space(texts[index - 1][-1], word[0]) else "") + word for index, word in enumerate(texts)]
             segment: dict[str, Any] = {
                 "start": round(current_start, 3),
                 "end": round(current_end, 3),
                 "text": text,
                 "word_count": len(current),
+                "words": [{**item, "text": word} for item, word in zip(current, texts, strict=True)],
             }
             probabilities = [float(item["probability"]) for item in current if isinstance(item.get("probability"), (int, float))]
             if probabilities:
@@ -239,7 +254,7 @@ def _segments_from_words(raw_segment: dict[str, Any]) -> list[dict[str, Any]]:
         text = str(word["text"])
         if current:
             gap = start - current_end
-            next_text = _join_word_texts([str(item["text"]) for item in current] + [text])
+            next_text = join([str(item["text"]) for item in current] + [text])
             should_split = (
                 gap >= max_gap
                 or end - current_start > max_duration

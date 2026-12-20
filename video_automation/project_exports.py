@@ -13,6 +13,7 @@ from .config import Settings
 from .cuts_version import read_cuts_file_version, require_kept_clips
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .profanity import apply_replacements, censor_text
+from .subtitles import segments_from_transcript
 from .timeline_mapping import frame_number, project_frame_spans, timeline_spans
 from .timeline_mapping import kept_clips as _kept_clips
 
@@ -310,33 +311,17 @@ def _links(item: ET.Element, item_id: str, linked_id: str, kind: str, index: int
 
 def _write_clipped_srt(settings: Settings, job_dir: Path, output_path: Path, clips: list[dict[str, float]]) -> None:
     transcript = read_json_file(job_dir / "transcript.json") or {}
-    segments = _transcript_segments(transcript)
+    # The same phrases as in the video. A recognised segment is up to 30 s long and can reach over many clips.
+    segments = segments_from_transcript(transcript, as_written=True)
     # Without a minimum duration every cue keeps its mapped time; only a word the edit left without any is added back.
     remapped = remap_captions(segments, clips, pauses_of(read_json_file(job_dir / "cuts.json") or {}))
-    lines: list[str] = []
-    for index, segment in enumerate(remapped, start=1):
+    blocks: list[str] = []
+    for segment in remapped:
         text = apply_replacements(str(segment["text"]), settings.subtitle_replacements)
         text = censor_text(text, settings.profanity_words, replacement=settings.subtitle_censor_replacement).strip()
-        if not text:
-            continue
-        lines.extend([str(index), f"{_srt_time(segment['start'])} --> {_srt_time(segment['end'])}", text, ""])
-    write_text_atomic(output_path, "\n".join(lines))
-
-
-def _transcript_segments(transcript: dict[str, Any]) -> list[dict[str, Any]]:
-    segments = []
-    for raw in transcript.get("segments", []):
-        if not isinstance(raw, dict):
-            continue
-        try:
-            start = float(raw["start"])
-            end = float(raw["end"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        text = str(raw.get("text") or "").strip()
-        if end > start and text:
-            segments.append({"start": start, "end": end, "text": text})
-    return segments
+        if text:
+            blocks.append(f"{len(blocks) + 1}\n{_srt_time(segment['start'])} --> {_srt_time(segment['end'])}\n{text}\n")
+    write_text_atomic(output_path, "\n".join(blocks))
 
 
 def _copy_segment(settings: Settings, source: Path, output: Path, start: float, duration: float) -> None:
