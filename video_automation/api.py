@@ -67,6 +67,7 @@ from .covers import generate_cover_candidates
 from .events import configure_event_store
 from .hooks import generate_uvr_plan
 from .io_utils import read_json_file, write_json_atomic
+from .job_options import explicit_flags
 from .jobs import Job, load_job, safe_job_dir
 from .library_api import (
     automation_repository_for,
@@ -450,6 +451,8 @@ def _queued_process_config(settings: Settings, payload: dict[str, Any]) -> tuple
         "whisper_language": str(effective.get("whisper_language") or "").strip() or None,
         "selected_stages": effective.get("recipe_stages") if isinstance(effective.get("recipe_stages"), list) else None,
     }, profile)
+    # A rerun that names a flag means it, also where the job's profile switches it on.
+    options.update({PIPELINE_FLAG_NAMES[flag]: bool(effective.get(flag, False)) for flag in explicit_flags(payload)})
     return job_settings, options
 
 

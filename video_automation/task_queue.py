@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .io_utils import _decode
+from .job_options import is_command, options_of_payload
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,11 @@ class QueueControlRequested(RuntimeError):
 
 def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+def _options_json(options: dict[str, Any]) -> str | None:
+    """NULL for none, so that a job whose options are not known stays recognizable."""
+    return json.dumps(options, ensure_ascii=False, separators=(",", ":")) if options else None
 
 
 class QueueRepository:
@@ -82,7 +88,8 @@ class QueueRepository:
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL,
                         started_at TEXT,
-                        completed_at TEXT
+                        completed_at TEXT,
+                        process_options_json TEXT
                     );
                     CREATE INDEX IF NOT EXISTS idx_task_queue_claim
                     ON task_queue(status, priority DESC, position ASC, created_at ASC);
@@ -98,9 +105,22 @@ class QueueRepository:
                     "INSERT OR IGNORE INTO queue_control(id, paused, updated_at) VALUES(1, 0, ?)",
                     (_now(),),
                 )
+                self._add_process_options(connection)
             self._initialized = True
 
+    @staticmethod
+    def _add_process_options(connection: sqlite3.Connection) -> None:
+        """Databases of older versions have no column for the options of a job."""
+        if any(row["name"] == "process_options_json" for row in connection.execute("PRAGMA table_info(task_queue)")):
+            return
+        try:
+            connection.execute("ALTER TABLE task_queue ADD COLUMN process_options_json TEXT")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc):  # else the server or its worker added it a moment ago
+                raise
+
     def enqueue(self, job_name: str, payload: dict[str, Any], *, priority: int = 0) -> dict[str, Any]:
+        """Queue a run or a command. A run brings the job's options; a command leaves the kept ones as they are."""
         normalized_job = str(job_name or "").strip()
         if not normalized_job:
             raise ValueError("job_name is required")
@@ -108,11 +128,13 @@ class QueueRepository:
             raise ValueError("payload must be an object")
         now = _now()
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             existing = connection.execute(
                 "SELECT * FROM task_queue WHERE job_name = ?", (normalized_job,)
             ).fetchone()
             if existing and existing["status"] in {"pending", "running", "paused"}:
                 return self._payload(existing)
+            options = self._kept_options(existing) if is_command(payload) else options_of_payload(payload)
             position = int(
                 connection.execute(
                     "SELECT COALESCE(MAX(position), -1) + 1 AS next_position FROM task_queue"
@@ -124,10 +146,10 @@ class QueueRepository:
                 INSERT INTO task_queue(
                     id, job_name, payload_json, status, priority, position, attempt,
                     retry_stage, worker_pid, heartbeat_at, error, pause_requested,
-                    cancel_requested, created_at, updated_at, started_at, completed_at
-                ) VALUES(?, ?, ?, 'pending', ?, ?, 0, NULL, NULL, NULL, NULL, 0, 0, ?, ?, NULL, NULL)
+                    cancel_requested, created_at, updated_at, started_at, completed_at, process_options_json
+                ) VALUES(?, ?, ?, 'pending', ?, ?, 0, NULL, NULL, NULL, NULL, 0, 0, ?, ?, NULL, NULL, ?)
                 ON CONFLICT(job_name) DO UPDATE SET
-                    payload_json = excluded.payload_json,
+                    payload_json = excluded.payload_json, process_options_json = excluded.process_options_json,
                     status = 'pending', priority = excluded.priority, position = excluded.position,
                     retry_stage = NULL, worker_pid = NULL, heartbeat_at = NULL, error = NULL,
                     pause_requested = 0, cancel_requested = 0, updated_at = excluded.updated_at,
@@ -141,6 +163,7 @@ class QueueRepository:
                     position,
                     now,
                     now,
+                    _options_json(options),
                 ),
             )
         return self.get(queue_id) or {}
@@ -156,6 +179,21 @@ class QueueRepository:
                 "SELECT * FROM task_queue WHERE job_name = ?", (job_name,)
             ).fetchone()
         return self._payload(row) if row else None
+
+    def process_options(self, job_name: str) -> dict[str, Any]:
+        """The options the job is processed with, whatever its queue item did last. Empty when none are known."""
+        with self._connect() as connection:
+            row = connection.execute("SELECT * FROM task_queue WHERE job_name = ?", (job_name,)).fetchone()
+        return self._kept_options(row)
+
+    @staticmethod
+    def _kept_options(row: sqlite3.Row | None) -> dict[str, Any]:
+        if row is None:
+            return {}
+        if row["process_options_json"] is None:  # queued by an older version: the payload of a run holds them
+            return options_of_payload(_decode(row["payload_json"], {}))
+        options = _decode(row["process_options_json"], {})
+        return options if isinstance(options, dict) else {}
 
     def list_items(self) -> list[dict[str, Any]]:
         with self._connect() as connection:
@@ -325,19 +363,21 @@ class QueueRepository:
         normalized_stage = str(stage or "").strip()
         if not normalized_stage:
             raise ValueError("stage is required")
-        payload_json = None
+        payload_json = options_json = None
         if payload is not None:
             payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            options_json = _options_json(options_of_payload(payload))
         with self._connect() as connection:
             connection.execute(
                 """
                 UPDATE task_queue SET status = 'pending', retry_stage = ?, attempt = attempt + 1,
                     worker_pid = NULL, heartbeat_at = NULL, error = NULL, pause_requested = 0,
                     cancel_requested = 0, payload_json = COALESCE(?, payload_json),
+                    process_options_json = COALESCE(?, process_options_json),
                     updated_at = ?, started_at = NULL, completed_at = NULL
                 WHERE id = ?
                 """,
-                (normalized_stage[:80], payload_json, _now(), queue_id),
+                (normalized_stage[:80], payload_json, options_json, _now(), queue_id),
             )
         return self.get(queue_id)
 
@@ -354,6 +394,7 @@ class QueueRepository:
         if not normalized_stage:
             raise ValueError("stage is required")
         payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        options_json = _options_json(options_of_payload(payload))
         now = _now()
         with self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -373,10 +414,10 @@ class QueueRepository:
                     INSERT INTO task_queue(
                         id, job_name, payload_json, status, priority, position, attempt,
                         retry_stage, worker_pid, heartbeat_at, error, pause_requested,
-                        cancel_requested, created_at, updated_at, started_at, completed_at
-                    ) VALUES(?, ?, ?, 'pending', 0, ?, 1, ?, NULL, NULL, NULL, 0, 0, ?, ?, NULL, NULL)
+                        cancel_requested, created_at, updated_at, started_at, completed_at, process_options_json
+                    ) VALUES(?, ?, ?, 'pending', 0, ?, 1, ?, NULL, NULL, NULL, 0, 0, ?, ?, NULL, NULL, ?)
                     """,
-                    (queue_id, normalized_job, payload_json, position, normalized_stage[:80], now, now),
+                    (queue_id, normalized_job, payload_json, position, normalized_stage[:80], now, now, options_json),
                 )
             else:
                 if row["status"] in {"pending", "running", "paused"}:
@@ -386,11 +427,11 @@ class QueueRepository:
                     """
                     UPDATE task_queue SET status = 'pending', retry_stage = ?, attempt = attempt + 1,
                         worker_pid = NULL, heartbeat_at = NULL, error = NULL, pause_requested = 0,
-                        cancel_requested = 0, payload_json = ?,
+                        cancel_requested = 0, payload_json = ?, process_options_json = ?,
                         updated_at = ?, started_at = NULL, completed_at = NULL
                     WHERE id = ?
                     """,
-                    (normalized_stage[:80], payload_json, now, queue_id),
+                    (normalized_stage[:80], payload_json, options_json, now, queue_id),
                 )
             stored = connection.execute("SELECT * FROM task_queue WHERE id = ?", (queue_id,)).fetchone()
             return self._payload(stored)

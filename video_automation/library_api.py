@@ -12,6 +12,7 @@ from .credentials import SystemCredentialStore
 from .current_video import RENDER_OUTDATED_MESSAGE, readable_plan, source_spans, video_is_outdated
 from .cuts_version import EMPTY_CUT_PLAN_MESSAGE, has_empty_cut_plan
 from .library import LibraryRepository
+from .job_options import is_command, with_records
 from .jobs import load_job
 from .providers.bilibili import BilibiliHttpTransport, BilibiliProvider
 from .preferences import PreferenceRepository
@@ -587,11 +588,24 @@ def _dispatch_queue(
     if action == "retry-stage":
         if item.get("status") not in {"failed", "completed", "canceled"}:
             raise ValueError("stage retry requires a terminal queue item")
-        retried = repository.retry_stage(queue_id, str(payload.get("stage") or ""))
+        retried = repository.retry_stage(queue_id, str(payload.get("stage") or ""), payload=_stage_payload(settings, repository, item))
         if retried:
             _project_queue_control(settings, retried)
         return 200, retried or item
     return 404, structured_error("not_found", "Queue action not found")
+
+
+def _stage_payload(settings: Any, repository: QueueRepository, item: dict[str, Any]) -> dict[str, Any] | None:
+    """What to queue for a stage of an item whose last work was a command; None keeps the payload of a run."""
+    payload = item.get("payload")
+    if not is_command(payload):
+        return None
+    job_name = str(item.get("job_name") or "")
+    options = repository.process_options(job_name)
+    job = load_job(Path(settings.jobs_dir) / job_name / "job.json") if job_name else None
+    if job is not None:
+        options = with_records(options, job)
+    return {**options, **{name: payload[name] for name in ("path", "_runtime_settings_snapshot") if name in payload}}
 
 
 def _project_queue_control(settings: Any, item: dict[str, Any]) -> None:

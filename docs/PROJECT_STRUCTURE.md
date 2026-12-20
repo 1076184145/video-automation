@@ -44,7 +44,7 @@ Do not move `input/`, `processing/`, `logs/`, `models/`, `venv/`, or `.env` as p
 
 | Area | Modules | Responsibility |
 |---|---|---|
-| Configuration and state | `config.py`, `credentials.py`, `jobs.py`, `io_utils.py` | Settings, OS credential references, job lifecycle, atomic file helpers |
+| Configuration and state | `config.py`, `credentials.py`, `jobs.py`, `job_options.py`, `io_utils.py` | Settings, OS credential references, job lifecycle, the processing options a job keeps for its reruns, atomic file helpers |
 | Media processing | `media.py`, `crop.py`, `render.py`, `progress.py`, `covers.py`, `segments.py`, `render_timeline_map.py`, `current_video.py` | ffprobe/ffmpeg operations, vertical framing, rendering, progress parsing, AI cover candidates, platform video segments, the record of which pieces of the recording a video plays, and the check that it still shows the clips of the cut plan |
 | Transcription and subtitles | `transcribe.py`, `transcribe_runtime.py`, `transcribe_runner.py`, `transcribe_worker.py`, `subtitles.py`, `clipped_captions.py`, `caption_text.py`, `transcript_edits.py`, `profanity.py` | Backend selection, supervised subprocess runtime, persistent worker protocol, transcript files, ASS subtitles, captions of short words at a cut, the words a caption keeps after an edit, the word times a transcript keeps when its text is corrected, text cleanup |
 | Cut planning and refinement | `cuts.py`, `profiles.py`, `clip_state.py`, `clip_evaluator.py`, `agent_policy.py`, `clip_operations.py`, `clip_refinement.py`, `speech_evidence.py` | Invalid segment logic, clip scoring, typed refinement state, pure evaluation/policy, isolated side effects, bounded orchestration, and the rule for confidently recognised speech |

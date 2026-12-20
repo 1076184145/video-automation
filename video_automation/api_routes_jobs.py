@@ -39,6 +39,7 @@ from .cuts_version import (
 from .job_save_lock import JobSaveLock, job_save_lock
 from .events import deferred_events
 from .io_utils import read_json_file, write_json_atomic
+from .job_options import with_changes, with_records
 from .jobs import Job, flow_job_payload, list_jobs, load_job, safe_job_dir
 from .library import new_revision_id
 from .library_api import (
@@ -609,10 +610,11 @@ class JobRoutes:
         if stage not in RERUN_STATUS:
             self._json({"error": f"unsupported stage: {stage}"}, status=400)
             return
-        # Optional per-job encoder ("retry on the CPU"). It is merged into this job's queue payload below, so it
-        # holds for this job's later reruns too; null clears it. RENDER_VIDEO_ENCODER in .env is never changed.
+        # Optional per-job encoder ("retry on the CPU"). It is kept with this job's options below, so it holds for
+        # this job's later reruns too; null clears it. RENDER_VIDEO_ENCODER in .env is never changed.
         try:
             job_encoder_override(payload.get("render_video_encoder"))
+            with_changes({}, payload)  # what cannot be kept is refused before anything is touched
             if job.flow_id:
                 # A rerun of a 3-stage flow job never becomes a highlights run, whatever the global default says.
                 payload = flow_job_payload(payload)
@@ -642,14 +644,14 @@ class JobRoutes:
                 return
             if settled == "settled":
                 job = load_job(job.job_dir / "job.json") or job
-            existing = queue_repository.get_by_job(job.job_dir.name)
-            queued_payload = dict((existing or {}).get("payload") or {})
-            queued_payload.update(payload)
-            # A completed enhancement may still own the previous queue payload.
-            queued_payload.pop("_command", None)
-            queued_payload.pop("_command_payload", None)
-            queued_payload["path"] = str(job.source_path)
-            queued_payload["_runtime_settings_snapshot"] = snapshot_runtime_settings(settings)
+            # The item may belong to a command that ran since (a package, an export), so the stage starts from the
+            # options kept for the job, changed only where the request names one.
+            options = with_records(queue_repository.process_options(job.job_dir.name), job)
+            queued_payload = {
+                **with_changes(options, payload),
+                "path": str(job.source_path),
+                "_runtime_settings_snapshot": snapshot_runtime_settings(settings),
+            }
             # job.json says "queued" before the worker can claim the item (as job creation does), and the
             # item becomes pending together with its stage, so a worker never starts on a finished-looking
             # job or on a plain item without the stage.
