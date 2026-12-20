@@ -109,6 +109,8 @@ export async function renderJobDetail(match, { signal } = {}) {
     rebaseCutsDraft(name, from, to);
     if (cutsEditorVersion === from) cutsEditorVersion = to;
   };
+  // The saved transcript this window's editor was loaded from, see bindTranscriptEditor.
+  const transcriptVersions = { saved: null, held: null };
   const followTranscriptSave = (result) => moveCutsBase(result?.prior_cuts_version, result?.cuts_version);
 
   const markEditing = (event) => {
@@ -529,14 +531,17 @@ export async function renderJobDetail(match, { signal } = {}) {
       }
 
       const timelineMapName = previewName ? `${previewName.slice(0, -4)}_timeline_map.json` : "";
-      let [manifest, corrupt, cutsSnapshot, transcript, silence, freeze, scene, waveform, stageTimings, cover, segments, metadata, highlights, highlightCut, highlightRender, publishPackage, projectExport, health, revisions, quality, timelineMap] = await Promise.all([
+      let [manifest, corrupt, cutsSnapshot, transcriptSnapshot, silence, freeze, scene, waveform, stageTimings, cover, segments, metadata, highlights, highlightCut, highlightRender, publishPackage, projectExport, health, revisions, quality, timelineMap] = await Promise.all([
         loadJobFile(name, files, "manifest.json", { signal }),
         loadJobFile(name, files, "corrupt.json", { signal }),
         API.getCutsSnapshot(name, { signal }).catch(async (error) => {
           if (isAbortError(error, signal)) throw error;
           return { cuts: await loadJobFile(name, files, "cuts.json", { signal }), cuts_version: null };
         }),
-        loadJobFile(name, files, "transcript.json", { signal }),
+        files.has("transcript.json") ? API.getTranscriptSnapshot(name, { signal }).catch(async (error) => {
+          if (isAbortError(error, signal)) throw error;
+          return { transcript: await loadJobFile(name, files, "transcript.json", { signal }), transcript_version: null };
+        }) : Promise.resolve(null),
         loadJobFile(name, files, "silence.json", { signal }),
         loadJobFile(name, files, "freeze.json", { signal }),
         loadJobFile(name, files, "scene.json", { signal }),
@@ -573,11 +578,20 @@ export async function renderJobDetail(match, { signal } = {}) {
       } else if (!isEditingClips) {
         cutsEditorVersion = cutsSnapshot.cuts_version;
       }
+      let transcript = transcriptSnapshot?.transcript ?? null;
       let transcriptDraft = loadReviewDraft(name, "transcript");
       if (transcriptDraft && transcriptDraftConfirmed(transcriptDraft.data, transcript?.segments, job.transcript_save)) {
         // The server confirmed the deferred save, and the saved transcript holds exactly these edits.
         clearReviewDraft(name, "transcript");
         transcriptDraft = null;
+      }
+      const transcriptVersion = transcriptSnapshot?.transcript_version || null;
+      // Rows being edited stay on the page, and with them the version they were loaded from.
+      if (!isEditingTranscript) {
+        Object.assign(transcriptVersions, { saved: transcriptVersion, held: null }, transcriptDraft ? { saved: null, ...transcriptDraft.transcript_versions } : {});
+      }
+      if (transcriptVersions.held && transcriptVersions.held === transcriptVersion) {
+        Object.assign(transcriptVersions, { saved: transcriptVersion, held: null });  // this window's held save was applied
       }
       if (transcriptDraft) {
         transcript = { ...(transcript || {}), segments: transcriptDraft.data };
@@ -615,7 +629,7 @@ export async function renderJobDetail(match, { signal } = {}) {
           bindDetailResizer(app),
           bindReviewActions(app, name, () => load(true)),
           bindJobActions(app, name, () => load(true)),
-          bindRevisionHistory(app, name, () => load(true), () => cutsEditorVersion, followTranscriptSave),
+          bindRevisionHistory(app, name, () => load(true), () => cutsEditorVersion, followTranscriptSave, () => transcriptVersions.saved),
           // keepClipEdits: the rows hold unsaved edits made after a save, or a drag or delete is still running on
           // them, so the reload must not replace them.
           bindClipEditor(app, name, ({ keepClipEdits = false } = {}) => {
@@ -627,7 +641,7 @@ export async function renderJobDetail(match, { signal } = {}) {
             return load(true);
           }, (editing) => {
             isEditingTranscript = editing;
-          }, seekSourcePosition, followTranscriptSave),
+          }, seekSourcePosition, followTranscriptSave, transcriptVersions),
           bindCoverActions(app, name, () => load(true)),
           bindEnhancementActions(app, name, () => load(true), seekPreview),
           bindDownloadActions(app)

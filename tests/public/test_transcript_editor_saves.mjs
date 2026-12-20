@@ -1,0 +1,227 @@
+// The transcript editor names the saved transcript its text was loaded from, so that a window left open cannot undo what
+// another one saved (web/js/transcript-editor.js). And the words a page shows for a cut are those with their own times,
+// written as in the transcript (web/js/kept-transcript.js).
+// Run by tests/public/test_transcript_editor_saves_ui.py, or directly: node --test tests/public/test_transcript_editor_saves.mjs
+import assert from "node:assert/strict";
+import test from "node:test";
+
+const storage = new Map([["videoAutomationLanguage", "en"]]);
+globalThis.localStorage = {
+  getItem(key) { return storage.has(key) ? storage.get(key) : null; },
+  setItem(key, value) { storage.set(key, String(value)); },
+  removeItem(key) { storage.delete(key); },
+};
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: { language: "en-US", platform: "test" } });
+globalThis.window = { addEventListener() {}, dispatchEvent() { return true; }, setTimeout: () => 0 };
+
+const page = { box: { innerHTML: "" }, toasts: [] };
+globalThis.document = {
+  documentElement: {},
+  getElementById: (id) => (id === "transcript-editor-message" ? page.box : id === "toast-container" ? { appendChild: (toast) => page.toasts.push(toast) } : null),
+  createElement: () => ({ setAttribute() {}, querySelector: () => ({ addEventListener() {} }) }),
+};
+
+const i18n = await import("../../web/js/i18n.js");
+const { en } = await import("../../web/js/i18n-en.js");
+const { zh } = await import("../../web/js/i18n-zh.js");
+const { API } = await import("../../web/js/api.js");
+const { projectKeptTranscript } = await import("../../web/js/kept-transcript.js");
+const { createDraftSaver, loadReviewDraft, saveReviewDraft } = await import("../../web/js/review-drafts.js");
+const { bindTranscriptEditor, renderTranscript } = await import("../../web/js/transcript-editor.js");
+
+const SEGMENTS = [{ start: 0, end: 2, text: "one two", words: [{ start: 0, end: 1, word: "one" }, { start: 1, end: 2, word: "two" }] }, { start: 3, end: 4, text: "three" }];
+
+function conflict(current) {
+  return Object.assign(new Error("The saved transcript no longer matches"), {
+    payload: { error: { code: "transcript_version_conflict" }, transcript_version: current },
+  });
+}
+
+// The job page's root, with the Save button, the rows' data and two rows.
+function editor(versions) {
+  page.box.innerHTML = "";
+  page.toasts.length = 0;
+  const listeners = {};
+  const data = { textContent: JSON.stringify(SEGMENTS) };
+  const inputs = SEGMENTS.map((segment, index) => ({ dataset: { index: String(index), start: String(segment.start), end: String(segment.end) }, value: segment.text }));
+  const button = {
+    id: "save-transcript", dataset: {}, disabled: false, innerHTML: "Save", textContent: "",
+    classList: { add() {}, remove() {} }, setAttribute() {}, removeAttribute() {},
+  };
+  const root = {
+    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+    removeEventListener() {},
+    querySelector: (selector) => ({ "#save-transcript": button, "[data-transcript-data]": data })[selector] || null,
+    querySelectorAll: (selector) => (selector === "[data-transcript-row] .transcript-input" ? inputs : []),
+  };
+  const calls = { reloads: 0, requests: [] };
+  const unbind = bindTranscriptEditor(root, "talk", async () => { calls.reloads += 1; }, () => {}, () => {}, () => {}, versions);
+  return { calls, inputs, unbind, save: () => Promise.all(listeners.click.map((fn) => fn({ target: button }))) };
+}
+
+async function withServer(answers, run) {
+  const original = API.updateTranscript;
+  const requests = [];
+  API.updateTranscript = async (...args) => {
+    requests.push(args);
+    const answer = answers.shift();
+    if (answer instanceof Error) throw answer;
+    return answer;
+  };
+  try {
+    return await run(requests);
+  } finally {
+    API.updateTranscript = original;
+    storage.delete("video-automation.review-draft.v1:talk:transcript");
+  }
+}
+
+test("a save names the transcript the rows were loaded from and goes on from the one it saved", async () => {
+  await withServer([{ transcript_version: "v2" }], async (requests) => {
+    const versions = { saved: "v1", held: null };
+    const { calls, inputs, save, unbind } = editor(versions);
+    inputs[0].value = "one too";
+    await save();
+    const [name, segments, expected] = requests[0];
+    assert.deepEqual([name, expected], ["talk", "v1"]);
+    assert.deepEqual(segments, [{ start: 0, end: 2, text: "one too" }, { start: 3, end: 4, text: "three" }]);
+    assert.deepEqual(versions, { saved: "v2", held: null });
+    assert.equal(calls.reloads, 1);
+    unbind();
+  });
+});
+
+test("the request carries the version only if there is one", async () => {
+  const original = globalThis.fetch;
+  const bodies = [];
+  globalThis.fetch = async (url, options) => {
+    bodies.push([String(url), JSON.parse(options.body)]);
+    return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  try {
+    await API.updateTranscript("a b", SEGMENTS, "v1");
+    await API.updateTranscript("a b", SEGMENTS);
+  } finally {
+    globalThis.fetch = original;
+  }
+  assert.ok(bodies[0][0].endsWith("/jobs/a%20b/transcript"));
+  assert.deepEqual(bodies.map(([, body]) => Object.keys(body)), [["segments", "expected_version"], ["segments"]]);
+  assert.equal(bodies[0][1].expected_version, "v1");
+});
+
+for (const [language, message, action] of [
+  ["en", "The saved transcript has changed since you began this edit. Nothing was saved, and your edit is still here.", "Load saved transcript"],
+  ["zh", "您开始编辑后，已保存的转写文本发生了变化。本次没有保存，您的修改仍保留在这里。", "载入已保存的转写文本"],
+]) {
+  test(`an edit of an earlier transcript is kept in the window and not saved (${language})`, async () => {
+    i18n.setLanguage(language);
+    await withServer([conflict("v2")], async (requests) => {
+      const versions = { saved: "v1", held: null };
+      const { calls, inputs, save, unbind } = editor(versions);
+      inputs[0].value = "one too";
+      saveReviewDraft("talk", "transcript", [{ start: 0, end: 2, text: "one too" }], undefined, versions);
+      await save();
+      assert.equal(requests.length, 1, "it is not sent again on its own");
+      assert.ok(page.box.innerHTML.includes(message) && page.box.innerHTML.includes(action), page.box.innerHTML);
+      assert.ok(page.box.innerHTML.includes('id="reload-latest-transcript"'));
+      assert.equal(page.toasts.length, 1);
+      assert.equal(calls.reloads, 0);
+      assert.equal(inputs[0].value, "one too");
+      assert.equal(loadReviewDraft("talk", "transcript").data[0].text, "one too");
+      assert.deepEqual(versions, { saved: "v1", held: null }, "saving again is refused again");
+      unbind();
+    });
+    i18n.setLanguage("en");
+  });
+}
+
+test("an edit that goes on after a held save follows that save, and only that one", async () => {
+  // 202: the server will save it when the render ends. The draft remembers which transcript that will leave.
+  const versions = { saved: "v1", held: null };
+  await withServer([{ pending: true, held_version: "v2" }, conflict("v2"), { transcript_version: "v3" }], async (requests) => {
+    const { inputs, save, unbind } = editor(versions);
+    inputs[0].value = "one too";
+    saveReviewDraft("talk", "transcript", [{ start: 0, end: 2, text: "one too" }], undefined, versions);
+    await save();
+    assert.deepEqual(versions, { saved: "v1", held: "v2" });
+    assert.deepEqual(loadReviewDraft("talk", "transcript").transcript_versions, { saved: "v1", held: "v2" });
+    // The render has ended, the page has not heard of it yet, and the user saves a further edit.
+    inputs[0].value = "one too many";
+    await save();
+    assert.deepEqual(requests.map(([, , expected]) => expected), ["v1", "v1", "v2"]);
+    assert.deepEqual(versions, { saved: "v3", held: null });
+    unbind();
+  });
+  await withServer([conflict("v9")], async (requests) => {
+    const other = { saved: "v1", held: "v2" };
+    const { save, unbind } = editor(other);
+    await save();
+    assert.equal(requests.length, 1, "somebody else saved v9");
+    assert.ok(page.box.innerHTML.includes("reload-latest-transcript"));
+    unbind();
+  });
+});
+
+test("a held save without a draft writes none", async () => {
+  await withServer([{ pending: true }], async () => {
+    const { save, unbind } = editor({ saved: "v1", held: null });
+    await save();
+    assert.equal(loadReviewDraft("talk", "transcript"), null);
+    unbind();
+  });
+});
+
+test("a transcript draft keeps its version, and clip drafts and drafts without one stay as they were", () => {
+  const store = new Map();
+  const memory = { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value), removeItem: (key) => store.delete(key) };
+  saveReviewDraft("talk", "transcript", SEGMENTS, memory, { saved: "v1", held: null });
+  assert.deepEqual(loadReviewDraft("talk", "transcript", memory).transcript_versions, { saved: "v1", held: null });
+  saveReviewDraft("talk", "transcript", SEGMENTS, memory, { saved: null, held: null });
+  assert.ok(!("transcript_versions" in loadReviewDraft("talk", "transcript", memory)));
+  saveReviewDraft("talk", "cuts", [{ start: 0, end: 1 }], memory, "a".repeat(64));
+  const cuts = loadReviewDraft("talk", "cuts", memory);
+  assert.equal(cuts.base_version, "a".repeat(64));
+  assert.ok(!("transcript_versions" in cuts));
+});
+
+test("a draft written by the timer has the version known by then", async () => {
+  const versions = { saved: "v1", held: null };
+  const saver = createDraftSaver("talk", "transcript", () => SEGMENTS, 5, () => versions);
+  saver.schedule();
+  versions.held = "v2";  // the save is answered before the timer fires
+  await new Promise((resolve) => { setTimeout(resolve, 30); });
+  assert.deepEqual(loadReviewDraft("talk", "transcript").transcript_versions, { saved: "v1", held: "v2" });
+  storage.delete("video-automation.review-draft.v1:talk:transcript");
+});
+
+test("the words of a partly kept line are written as in the transcript", () => {
+  const timed = (text, words) => [{ start: 0, end: words.length, text, words: words.map((word, i) => ({ start: i, end: i + 1, word })) }];
+  const shown = (segments, start, end) => projectKeptTranscript(segments, [{ start, end }]).map((item) => item.text);
+  assert.deepEqual(shown(timed("Well, we can't stop now.", ["Well,", "we", "can't", "stop", "now."]), 0, 3), ["Well, we can't"]);
+  assert.deepEqual(shown(timed("Well, we can't stop now.", [" Well,", " we", " can't", " stop", " now."]), 2, 5), ["can't stop now."]);
+  assert.deepEqual(shown(timed("the cat and the dog", ["the", "cat", "and", "the", "dog"]), 1, 5), ["cat and the dog"]);
+  assert.deepEqual(shown(timed("今天天气很好，我们去 NASA 参观", ["今天", "天气", "很好，", "我们", "去", "NASA", "参观"]), 2, 7), ["很好，我们去 NASA 参观"]);
+  assert.deepEqual(shown(timed("something else", ["one", "two"]), 0, 1), ["one"], "words that are not in the text stay as they are");
+});
+
+test("lines without word times are pointed out if others have them", () => {
+  const untimed = { start: 5, end: 6, text: "four" };
+  const note = (segments) => /data-untimed-lines>([^<]*)</.exec(renderTranscript({ segments }))?.[1] || "";
+  assert.ok(note(SEGMENTS).startsWith("1 line has no word times."));
+  assert.ok(note([...SEGMENTS, untimed]).startsWith("2 lines have no word times."));
+  assert.equal(note([SEGMENTS[0], { start: 5, end: 6, text: " " }]), "", "an empty line has no caption");
+  assert.equal(note([SEGMENTS[1], untimed]), "", "the recogniser gave none at all");
+  assert.equal(note([SEGMENTS[0]]), "");
+  i18n.setLanguage("zh");
+  assert.ok(note(SEGMENTS).startsWith("有 1 行没有词级时间。"));
+  i18n.setLanguage("en");
+});
+
+test("the new texts exist in both languages", () => {
+  assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
+  for (const key of ["transcript_version_conflict", "transcript_version_reload", "transcript_version_discard_confirm", "transcript_version_reload_before_restore", "transcript_untimed_lines"]) {
+    const texts = ["en", "zh"].map((language) => { i18n.setLanguage(language); return i18n.t(`job.${key}`); });
+    assert.ok(texts.every((text) => text && text !== `job.${key}`) && texts[0] !== texts[1], key);
+  }
+  i18n.setLanguage("en");
+});

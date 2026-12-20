@@ -106,7 +106,7 @@ Included in the local workflow:
 - Stage-aware progress, durable retries, and cooperative cancel/delete controls
 - Speech transcription with Whisper-compatible local backends
 - Silence, freeze, scene, and damaged-frame checks
-- Suggested cuts, transcript editing, line-bounded subtitles, and a horizontally scrollable clip editor
+- Suggested cuts, transcript editing (correcting a word keeps the timing of all the others), line-bounded subtitles, and a horizontally scrollable clip editor
 - Bounded local clip-boundary refinement that avoids partial words without increasing invalid-media coverage
 - Browser preview plus full-quality `final.mp4`
 - Vertical `1080x1920` output and subtitle burn-in

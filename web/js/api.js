@@ -165,11 +165,15 @@ export const API = {
   async generateAiCutDraft(name, payload) {
     return postJson(`/jobs/${encodeURIComponent(name)}/ai-cut-draft`, payload, 120000);
   },
-  async updateTranscript(name, segments) {
+  async getTranscriptSnapshot(name, options) {
+    return requestJson(`/jobs/${encodeURIComponent(name)}/transcript`, options);
+  },
+  // `expectedVersion` names the saved transcript the edit was made in; without one nothing is compared.
+  async updateTranscript(name, segments, expectedVersion = null) {
     return requestJson(`/jobs/${encodeURIComponent(name)}/transcript`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ segments })
+      body: JSON.stringify({ segments, ...(expectedVersion ? { expected_version: expectedVersion } : {}) })
     });
   },
   async saveClipFeedback(name, payload) {

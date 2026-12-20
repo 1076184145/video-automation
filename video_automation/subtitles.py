@@ -164,6 +164,7 @@ def play_resolution(job_dir: Path) -> tuple[int, int]:
 
 
 def _segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = False) -> list[dict[str, Any]]:
+    as_written = as_written or bool(transcript.get("edited_in_web"))  # then the text is the user's, letter by letter
     segments: list[dict[str, Any]] = []
     for raw in transcript.get("segments", []):
         if not isinstance(raw, dict):
@@ -207,7 +208,7 @@ def _segments_from_words(raw_segment: dict[str, Any], *, as_written: bool = Fals
             continue
         if end <= start:
             continue
-        if end - start > max_word_duration:
+        if end - start > max_word_duration and not raw_word.get("approximate"):  # see transcript_edits
             end = start + max_word_duration
         word_payload: dict[str, Any] = {"start": start, "end": end, "text": text}
         probability = raw_word.get("probability")

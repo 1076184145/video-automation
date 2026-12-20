@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from . import native_cuts
+from .caption_text import as_written
 from .config import Settings
 from .cuts_version import (
     CutsVersionConflict,
@@ -257,6 +258,7 @@ def update_cuts_from_editor(job_dir: Path, clips: list[dict[str, Any]]) -> dict[
         edited_clips = _score_content_value(edited_clips)
     else:
         edited_clips = scored_clips
+    edited_clips = _with_written_text(edited_clips, transcript_segments)
 
     semantic_highlights = _semantic_highlights(job_dir, current)
     edited_clips = _attach_semantic_highlights(edited_clips, semantic_highlights)
@@ -558,12 +560,12 @@ def _summarize_segments(transcript_payload: dict[str, Any]) -> list[dict[str, An
             "start": segment.get("start"),
             "end": segment.get("end"),
             "text": _truncate_text(str(segment.get("text", "")).strip(), 4096),
-            "words": _summarize_words(words),
+            "words": summarize_words(words),
         })
     return summarized
 
 
-def _summarize_words(words: list[Any]) -> list[dict[str, Any]]:
+def summarize_words(words: list[Any]) -> list[dict[str, Any]]:
     summarized: list[dict[str, Any]] = []
     for word in words[:200]:
         if not isinstance(word, dict):
@@ -590,6 +592,33 @@ def _attach_transcript_to_clips(clips: list[dict[str, Any]], transcript_segments
         value["transcript_segments"] = overlapping[:20]
         enriched.append(value)
     return enriched
+
+
+def _with_written_text(clips: list[dict[str, Any]], transcript_segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Give clips the words they play as the transcript writes them, with its spaces, and none of those cut out."""
+    written = []
+    for segment in transcript_segments:
+        raw = segment.get("words") if isinstance(segment, dict) else None
+        words = [word for word in raw if isinstance(word, dict)] if isinstance(raw, list) else []
+        texts = as_written(str(segment.get("text") or ""), [str(word.get("word") or "").strip() for word in words]) if words else None
+        written.append([{**word, "word": text} for word, text in zip(words, texts, strict=True)] if texts else None)
+    if not any(written):
+        return clips
+
+    result = []
+    for clip in clips:
+        if not clip.get("subtitle_override"):
+            parts = []
+            for segment, words in zip(transcript_segments, written, strict=True):
+                if not _segments_for_clip(clip, [segment]):
+                    continue
+                if words:
+                    parts.append("".join(word["word"] for word in words if _segments_for_clip(clip, [word])).strip())
+                else:
+                    parts.append(_clip_text_from_segments(clip, [segment]))
+            clip = {**clip, "transcript_text": _truncate_text(" ".join(part for part in parts if part), 160)}
+        result.append(clip)
+    return result
 
 
 def _clip_text_from_segments(clip: dict[str, Any], segments: list[dict[str, Any]]) -> str:

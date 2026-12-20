@@ -58,6 +58,7 @@ from .llm_tools import call_structured_llm
 from .pipeline_spec import PIPELINE_STAGE_SPECS
 from .profiles import job_encoder_override
 from .provider_errors import ProviderRequestError, provider_error_code
+from .transcript_edits import transcript_version
 from .render import generate_render_preview
 from .resources import CrossProcessFileLock, ResourceWaitTimeout
 from .routing import RouteMatch
@@ -432,7 +433,23 @@ class JobRoutes:
         })
         self._json(result)
 
+    def _route_get_job_transcript(self, matched: RouteMatch, _query: str) -> None:
+        """The saved transcript and its version, which an edit of it names (``expected_version``)."""
+        job_dir = self._safe_job_dir(matched.params.get("job_name", ""))
+        if job_dir is None:
+            return
+        if not (job_dir / "job.json").is_file():
+            self._json({"error": "job not found"}, status=404)
+            return
+        with job_save_lock(job_dir):
+            transcript = read_json_file(job_dir / "transcript.json")
+        self._json({"transcript": transcript, "transcript_version": transcript_version(transcript)})
+
     def _route_update_job_transcript(self, matched: RouteMatch, _query: str) -> None:
+        """Save an edited transcript: the start, end and text of every segment (``transcript_edits`` keeps the rest).
+
+        With ``expected_version`` the edit is refused if the saved transcript is not the one it was made in any more.
+        Clients that do not name one save as before."""
         settings = self.api_context.settings
         # Settled below, under the job's lock, before a direct save; holding an edit changes no job file, and the
         # held edit's apply settles first too.
@@ -446,6 +463,7 @@ class JobRoutes:
         if payload is None:
             return
         segments = payload.get("segments", [])
+        expected = payload.get("expected_version")
         key = _held_transcript_key(job)
         with _transcript_apply_lock(key):
             # Decide again under the lock. Queue ownership is authoritative: a worker writes
@@ -459,15 +477,22 @@ class JobRoutes:
             try:
                 if not isinstance(segments, list):
                     raise RuntimeError("segments must be a list")
-                validate_transcript_segments(segments)
+                held_version = transcript_version(validate_transcript_segments(segments))
             except Exception as exc:
                 self._json({"error": str(exc)}, status=400)
                 return
             if mode == "hold":
                 # A managed task (e.g. the review re-render after "Save cuts") owns the job files.
                 # Hold the edit and apply it once when that task ends.
+                current = _saved_transcript_version(job.job_dir)
+                if expected is not None and expected != current:
+                    self._json(_transcript_version_conflict(current), status=409)
+                    return
+                # What an unfinished save left in the job may still be taken back, and the text from before it is
+                # not a newer transcript: an edit accepted on top of it names none.
+                unsettled = _backup_folders(job.job_dir.parent, job.job_dir.name)
                 try:
-                    hold_transcript_save(self.api_context, job, segments)
+                    hold_transcript_save(self.api_context, job, segments, None if unsettled else current)
                 except Exception:
                     logging.getLogger(__name__).exception(
                         "Could not store the held transcript save for %s", job.job_dir.name
@@ -482,7 +507,8 @@ class JobRoutes:
                         status=500,
                     )
                     return
-                self._json({"job": self._job_payload(job), "pending": True}, status=202)
+                versions = {} if expected is None else {"held_version": held_version}
+                self._json({"job": self._job_payload(job), "pending": True, **versions}, status=202)
                 return
             # What an earlier save of this job left behind is settled before this one changes the job; if it
             # cannot be yet, this save is refused and changes nothing (a held edit stays held).
@@ -492,6 +518,10 @@ class JobRoutes:
                 return
             if settled == "settled":
                 job = load_job(job.job_dir / "job.json") or job
+            current = _saved_transcript_version(job.job_dir)
+            if expected is not None and expected != current:
+                self._json(_transcript_version_conflict(current), status=409)
+                return
             # This newer full transcript supersedes a held edit only once it is saved. If it fails, its
             # files are restored, its caller gets the error, and a held edit stays queued for the applier.
             _bump_transcript_save_generation(key)
@@ -508,8 +538,9 @@ class JobRoutes:
             # process holds it (its claim then fails and it is dropped there).
             _clear_transcript_save_state(key)
             _forget_held_transcript(settings, job.job_dir.name)
+        versions = {} if expected is None else {"transcript_version": transcript_version(transcript)}
         self._json(
-            {"job": self._job_payload(job), "transcript": transcript, "revision": revision, **cuts_versions}
+            {"job": self._job_payload(job), "transcript": transcript, "revision": revision, **cuts_versions, **versions}
         )
 
     def _transcript_save_mode(self, job: Job) -> str:
@@ -882,6 +913,20 @@ def _restore_job_fields(job: Job, previous: tuple[Any, Any, Any]) -> bool:
         logging.getLogger(__name__).exception("Could not restore the status of %s", job.job_dir.name)
         return False
     return True
+
+
+def _saved_transcript_version(job_dir: Path) -> str:
+    return transcript_version(read_json_file(job_dir / "transcript.json"))
+
+
+def _transcript_version_conflict(current: str) -> dict[str, Any]:
+    return {
+        **structured_error(
+            "transcript_version_conflict",
+            "The saved transcript no longer matches the version this edit is based on. Nothing was saved.",
+        ),
+        "transcript_version": current,
+    }
 
 
 def _cuts_snapshot_unavailable() -> dict[str, Any]:
@@ -1440,6 +1485,9 @@ def _job_change_guard(settings: Any, job: Job) -> Iterator[tuple[int, dict[str, 
 HELD_TRANSCRIPT_POLL_SECONDS = 0.25
 TRANSCRIPT_SAVE_BUSY = "a transcript save is still being applied; try again in a moment"
 HELD_APPLY_INTERRUPTED = "the API stopped while this transcript edit was being applied; it was not saved, save it again"
+HELD_TRANSCRIPT_REPLACED = (
+    "the transcript was replaced while this edit waited, so it was not saved; load the saved transcript and edit it again"
+)
 CUTS_SAVE_BUSY = "a clips save is still being applied; try again in a moment"
 _held_transcripts: dict[str, dict[str, Any]] = {}
 _transcript_save_outcomes: dict[str, dict[str, Any]] = {}
@@ -1516,12 +1564,13 @@ def transcript_save_state(job: Job) -> dict[str, Any] | None:
         return dict(outcome) if outcome is not None else None
 
 
-def hold_transcript_save(api_context: Any, job: Job, segments: list[Any]) -> None:
+def hold_transcript_save(api_context: Any, job: Job, segments: list[Any], base_version: str | None = None) -> None:
     """Hold an edit until the managed task ends. Its copy in the library database (which a restarted API
     resumes) is written first, in one transaction: if that write fails, it raises and nothing changes, so an
-    edit held earlier stays held in memory and in the database, and the caller must not acknowledge this one."""
-    hold_id = repository_for(api_context.settings).hold_transcript_save(job.job_dir.name, segments)
-    _hold_transcript_in_memory(api_context, job, segments, hold_id)
+    edit held earlier stays held in memory and in the database, and the caller must not acknowledge this one.
+    ``base_version`` names the transcript the edit was made in: it is not applied to another one."""
+    hold_id = repository_for(api_context.settings).hold_transcript_save(job.job_dir.name, segments, base_version)
+    _hold_transcript_in_memory(api_context, job, segments, hold_id, base_version)
 
 
 def _forget_held_transcript(settings: Any, job_name: str, hold_id: str | None = None) -> None:
@@ -1558,19 +1607,23 @@ def resume_held_transcript_saves(api_context: Any) -> None:
             _forget_held_transcript(settings, item["job_name"], item["hold_id"])
             continue
         if item.get("state", "pending") == "pending":
-            _hold_transcript_in_memory(api_context, job, item["segments"], item["hold_id"])
+            _hold_transcript_in_memory(api_context, job, item["segments"], item["hold_id"], item.get("base_version"))
         else:
             _record_transcript_save_outcome(
                 _held_transcript_key(job), {"state": "failed", "error": item.get("error") or HELD_APPLY_INTERRUPTED}
             )
 
 
-def _hold_transcript_in_memory(api_context: Any, job: Job, segments: list[Any], hold_id: str) -> None:
+def _hold_transcript_in_memory(
+    api_context: Any, job: Job, segments: list[Any], hold_id: str, base_version: str | None = None
+) -> None:
     key = _held_transcript_key(job)
     with _held_transcripts_lock:
         start_applier = key not in _held_transcripts
         # The client sends the full transcript, so the latest edit wins.
-        _held_transcripts[key] = {"segments": segments, "state": "pending", "hold_id": hold_id}
+        _held_transcripts[key] = {
+            "segments": segments, "state": "pending", "hold_id": hold_id, "base_version": base_version,
+        }
         _transcript_save_outcomes.pop(key, None)
         _transcript_save_generations[key] = _transcript_save_generations.get(key, 0) + 1
     if start_applier:
@@ -1652,6 +1705,10 @@ def _apply_held_transcript_when_idle(api_context: Any, job_dir: Any, key: str) -
                 held["state"] = "applying"
                 _transcript_save_generations[key] = _transcript_save_generations.get(key, 0) + 1
             try:
+                # The task itself can have written another transcript (speech recognition run again). That one is
+                # newer than the edit, which is reported failed; the client still has it.
+                if held["base_version"] not in (None, _saved_transcript_version(job_dir)):
+                    raise RuntimeError(HELD_TRANSCRIPT_REPLACED)
                 _transcript, _revision, cuts_versions = _apply_transcript_save_with_cuts_versions(
                     api_context.settings, job, held["segments"]
                 )
