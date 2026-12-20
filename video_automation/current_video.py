@@ -1,7 +1,7 @@
 """Whether a job's rendered video still shows the clips its cut plan keeps.
 
-A new plan does not remove the video of the last one: rerunning "Plan cuts", or stopping a render, leaves it in the job
-folder. What a video shows is proved only by its timeline map (``render_timeline_map``): the pieces of the recording it
+A new plan does not remove the video of the last one: rerunning "Plan cuts", or stopping a run before its render begins,
+leaves it in the job folder. What a video shows is proved only by its timeline map (``render_timeline_map``): the pieces of the recording it
 plays, in their order. That the file exists, is new or has the right duration proves nothing. A video is refused when it is
 known to show other clips. When that cannot be told it is used as before: videos of older versions and copied files have no
 valid map, and imported jobs may have no plan.
