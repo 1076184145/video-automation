@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from video_automation import subtitle_translation
-from video_automation.subtitles import generate_ass_subtitles, generate_clipped_ass_subtitles
+from video_automation.subtitles import generate_ass_subtitles, generate_clipped_ass_subtitles, prepare_subtitle_segments
 
 from test_clipped_captions import MINIMUM, lasts, read_ass, shown
 
@@ -235,3 +235,10 @@ def test_random_recordings_show_every_confident_word_once(both, settings, seed):
     for start, end, text in edited:
         assert places[text][0] - 0.006 <= start and end <= places[text][1] + 0.006, "inside its own clip"
         assert lasts((start, end)) >= MINIMUM
+
+
+def test_captions_can_still_be_prepared_without_a_job(settings):
+    """Nothing but the settings decides then, as before: no pauses and no end of the video are known."""
+    used = replace(settings, subtitle_replacements=(("wrong", "right"),))
+    segments = [{"start": 0.0, "end": 0.1, "text": "too short"}, {"start": 1.0, "end": 2.0, "text": "wrong word"}]
+    assert prepare_subtitle_segments(used, segments) == [{"start": 1.0, "end": 2.0, "text": "right word"}]

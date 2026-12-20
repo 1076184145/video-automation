@@ -19,7 +19,7 @@ def generate_ass_subtitles(settings: Settings, job_dir: Path, *, force: bool = F
         return output_path
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
-    segments = prepare_subtitle_segments(settings, job_dir, _segments_from_transcript(transcript))
+    segments = prepare_subtitle_segments(settings, _segments_from_transcript(transcript), job_dir)
     write_text_atomic(output_path, _ass_document(settings, segments, _play_resolution(job_dir)))
     return output_path
 
@@ -36,7 +36,7 @@ def generate_clipped_ass_subtitles(
         return output_path
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
-    segments = prepare_clipped_subtitle_segments(settings, job_dir, _segments_from_transcript(transcript))
+    segments = prepare_clipped_subtitle_segments(settings, _segments_from_transcript(transcript), job_dir)
     write_text_atomic(output_path, _ass_document(settings, segments, _play_resolution(job_dir)))
     return output_path
 
@@ -55,10 +55,13 @@ def kept_clips(cuts: dict[str, Any]) -> list[dict[str, Any]]:
     return _kept_clips(cuts)
 
 
-def prepare_subtitle_segments(settings: Settings, job_dir: Path, segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return the captions to show on the whole recording, see ``clipped_captions`` for short words."""
-    cuts = read_json_file(job_dir / "cuts.json") or {}
-    manifest = read_json_file(job_dir / "manifest.json") or {}
+def prepare_subtitle_segments(
+    settings: Settings, segments: list[dict[str, Any]], job_dir: Path | None = None
+) -> list[dict[str, Any]]:
+    """Return the captions to show on the whole recording, see ``clipped_captions`` for short words. The job tells where
+    the pauses and the end of the video are."""
+    cuts = (read_json_file(job_dir / "cuts.json") if job_dir else None) or {}
+    manifest = (read_json_file(job_dir / "manifest.json") if job_dir else None) or {}
     durations = [payload.get("duration_seconds") for payload in (manifest, cuts)]
     video_end = next((value for value in durations if isinstance(value, (int, float)) and 0 < value < float("inf")), None)
     last = max([video_end or 0.0, *(float(segment["end"]) for segment in segments)])
@@ -66,12 +69,12 @@ def prepare_subtitle_segments(settings: Settings, job_dir: Path, segments: list[
 
 
 def prepare_clipped_subtitle_segments(
-    settings: Settings, job_dir: Path, segments: list[dict[str, Any]]
+    settings: Settings, segments: list[dict[str, Any]], job_dir: Path
 ) -> list[dict[str, Any]]:
     """Return the captions to show on the edited timeline, see ``clipped_captions`` for short words at a cut."""
     cuts = read_json_file(job_dir / "cuts.json") or {}
     clips = _kept_clips(cuts)
-    return _shown_captions(settings, segments, clips, cuts) if clips else prepare_subtitle_segments(settings, job_dir, segments)
+    return _shown_captions(settings, segments, clips, cuts) if clips else prepare_subtitle_segments(settings, segments, job_dir)
 
 
 def _shown_captions(

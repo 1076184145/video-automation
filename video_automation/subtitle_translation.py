@@ -209,12 +209,12 @@ def _write_translated_text_outputs(job_dir: Path, target: str, segments: list[di
 
 
 def _write_translated_ass_outputs(settings: Settings, job_dir: Path, target: str, transcript: dict[str, Any]) -> None:
-    segments = prepare_subtitle_segments(settings, job_dir, segments_from_transcript(transcript))
+    segments = prepare_subtitle_segments(settings, segments_from_transcript(transcript), job_dir)
     write_text_atomic(
         job_dir / f"subtitles_translated_{target}.ass",
         ass_document(settings, segments, play_resolution(job_dir)),
     )
-    clipped_segments = prepare_clipped_subtitle_segments(settings, job_dir, segments_from_transcript(transcript))
+    clipped_segments = prepare_clipped_subtitle_segments(settings, segments_from_transcript(transcript), job_dir)
     write_text_atomic(
         job_dir / f"subtitles_translated_{target}_clipped.ass",
         ass_document(settings, clipped_segments, play_resolution(job_dir)),
