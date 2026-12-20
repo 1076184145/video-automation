@@ -18,7 +18,7 @@ const i18n = await import("../../web/js/i18n.js");
 const { renderDashboardJobsForTest } = await import("../../web/js/dashboard.js");
 const { renderDownloadsSection } = await import("../../web/js/download-section.js");
 const { renderEnhancements } = await import("../../web/js/enhancement-panel.js");
-const { earlierFilesNote, selectPreviewName } = await import("../../web/js/job-detail-view.js");
+const { earlierFilesNote, selectPreviewName, updateJobDetailView } = await import("../../web/js/job-detail-view.js");
 const { hasAssetPack } = await import("../../web/js/flow.js");
 const { renderStageBody, renderStageHeader, stageMediaFile } = await import("../../web/js/stage-path.js");
 const { earlierPlanFiles, earlierPlanReason, fileMap } = await import("../../web/js/utils.js");
@@ -76,6 +76,26 @@ for (const [language, title, note, warning] of [
     }
   });
 }
+
+test("the job page says that a translation does not fit the transcript any more", (context) => {
+  i18n.setLanguage("en");
+  const sections = new Map();
+  const section = () => ({ innerHTML: "", querySelector: () => null, querySelectorAll: () => [] });
+  const { getElementById, querySelector } = document;
+  context.after(() => Object.assign(document, { getElementById, querySelector }));
+  document.querySelector = () => null;
+  document.getElementById = (id) => {
+    if (!id.startsWith("section-")) return null;
+    if (!sections.has(id)) sections.set(id, section());
+    return sections.get(id);
+  };
+  const translated = { ...entry("transcript_translated_ja.json", true), earlier_reason: "translation_outdated" };
+  const item = { ...job(false), files: [entry("final.mp4", false), translated] };
+  updateJobDetailView(item, fileMap(item), {});  // the page gets the job and what it loaded for it, as in job-detail.js
+  const panel = sections.get("section-enhancements").innerHTML;
+  assert.match(panel, /id="render-translated-subtitles"/);
+  assert.ok(panel.includes("No longer matches the transcript: Japanese."), "a button that is off says why");
+});
 
 test("a project folder of an earlier transcript or video is not offered as current", () => {
   i18n.setLanguage("en");

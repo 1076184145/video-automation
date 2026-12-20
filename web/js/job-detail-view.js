@@ -342,7 +342,7 @@ export function updateJobDetailView(
   syncKeptTranscript(document);
 
   safeRenderHtml("section-covers", () => renderCovers(basename(job.job_dir), files, payload.cover, manifest, cuts, transcript, payload.health));
-  safeRenderHtml("section-enhancements", () => renderEnhancements(basename(job.job_dir), files, payload));
+  safeRenderHtml("section-enhancements", () => renderEnhancements(basename(job.job_dir), files, { ...payload, job }));
   safeRenderHtml("section-downloads", () => renderDownloadsSection(
     basename(job.job_dir), files, earlierPlanFiles(job),
     earlierFilesNote(job),
