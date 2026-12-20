@@ -128,16 +128,22 @@ export function bindJobActions(root, jobName, reload) {
 export function renderJobError(job) {
   const advice = job.error_advice;
   if (!advice || typeof advice !== "object") return `<div class="error">${errorHintHtml(job.error)}</div>`;
-  const steps = Array.isArray(advice.next_steps) ? advice.next_steps : [];
+  // The server writes its advice in Chinese; some of it is here in both languages.
+  const own = (part) => {
+    const key = `error_advice.${advice.code}.${part}`;
+    const text = t(key);
+    return text === key ? "" : text;
+  };
+  const steps = own("steps") ? own("steps").split("\n") : Array.isArray(advice.next_steps) ? advice.next_steps : [];
   const actions = Array.isArray(advice.actions) ? advice.actions : [];
   const raw = advice.raw_error || job.error || "";
   return `
     <div class="error error-advice-card">
       <div class="error-advice-head">
-        <strong>${escapeHtml(advice.title || t("error_hint.title"))}</strong>
+        <strong>${escapeHtml(own("title") || advice.title || t("error_hint.title"))}</strong>
         <span>${escapeHtml(advice.code || "error")}</span>
       </div>
-      <p>${escapeHtml(advice.summary || t("error_hint.generic"))}</p>
+      <p>${escapeHtml(own("summary") || advice.summary || t("error_hint.generic"))}</p>
       ${steps.length ? `
         <div class="error-advice-section">
           <b>${t("error_advice.next_steps")}</b>
@@ -145,13 +151,13 @@ export function renderJobError(job) {
         </div>` : ""}
       ${actions.length ? `
         <div class="error-advice-actions">
-          ${actions.map((action) => renderErrorAdviceAction(action, job)).join("")}
+          ${actions.map((action) => renderErrorAdviceAction(action, job, own("action"))).join("")}
         </div>` : ""}
       ${raw ? `<details class="error-advice-raw"><summary>${t("error_advice.raw")}</summary><pre>${escapeHtml(raw)}</pre></details>` : ""}
     </div>`;
 }
 
-function renderErrorAdviceAction(action, job) {
+function renderErrorAdviceAction(action, job, ownLabel = "") {
   if (!action || typeof action !== "object") return "";
   const cpu = Boolean(cpuRetryOverride(action));
   // The CPU retry reruns the stage that failed, as "Rerun this stage" does (render_final only when the job does
@@ -160,7 +166,7 @@ function renderErrorAdviceAction(action, job) {
     ? { ...action, stage: failedStage(job, action.stage || "render_final"), rerun_options: flowRerunOptions(job) }
     : action));
   // The CPU retry is a known per-job action: label it in the UI language instead of the server's text.
-  const label = cpu ? t("stage.cpu_retry") : (action.label || t("common.retry"));
+  const label = cpu ? t("stage.cpu_retry") : (ownLabel || action.label || t("common.retry"));
   return `<button class="button" type="button" data-error-action="${encoded}">${escapeHtml(label)}</button>`;
 }
 

@@ -93,10 +93,11 @@ def ffmpeg(monkeypatch) -> list[dict[str, Any]]:
         filters = " ".join(str(part) for part in command)
         burned = re.search(r"subtitles='([^']+)'", filters)
         output = Path(command[-1])
+        name = re.sub(r"^\.rendering-\w+-", "", output.name)  # the name it gets when it is complete
         ass = Path(burned[1].replace("\\:", ":").replace("\\\\", "/")) if burned else None
         text = ass.read_text(encoding="utf-8") if ass else ""
-        runs.append({"filters": filters, "ass": ass.name if ass else "", "text": text, "output": output.name})
-        output.write_text(f"{output.name}: {cues(text)}", encoding="utf-8")
+        runs.append({"filters": filters, "ass": ass.name if ass else "", "text": text, "output": name})
+        output.write_text(f"{name}: {cues(text)}", encoding="utf-8")
         return CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(render, "_run_ffmpeg_with_resource_gate", run)

@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
-from .current_video import preferred_video as _preferred_video
+from .current_video import damage_of, preferred_video
 from .io_utils import read_json_file, write_json_atomic
 
 
@@ -15,13 +15,18 @@ PLATFORM_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
+def _rendered_video(job_dir: Path) -> Path | None:
+    video = preferred_video(job_dir)
+    return None if video is None or damage_of(video) else video
+
+
 def generate_platform_export_plan(settings: Settings, job_dir: Path, *, force: bool = False) -> dict[str, Any]:
     output_path = job_dir / "platform_export_plan.json"
     if output_path.exists() and not force:
         cached = read_json_file(output_path)
         if cached is not None:
             return cached
-    media = _preferred_video(job_dir)
+    media = _rendered_video(job_dir)
     payload = {
         "status": "ready" if media else "waiting_for_render",
         "source_video": str(media) if media else "",
@@ -44,7 +49,7 @@ def generate_bgm_mix_plan(settings: Settings, job_dir: Path, *, force: bool = Fa
         cached = read_json_file(output_path)
         if cached is not None:
             return cached
-    media = _preferred_video(job_dir)
+    media = _rendered_video(job_dir)
     payload = {
         "status": "ready" if settings.bgm_path and media else "not_configured",
         "source_video": str(media) if media else "",

@@ -1,0 +1,614 @@
+"""A render that does not end well leaves the last good video alone, and a damaged video is not delivered.
+
+FFmpeg writes to a file of its own beside the video. Only a file that can be opened, has a picture and lasts as long as its
+clips takes the place of the last video, together with the record of its clips. Stopping the render, an encoder or disk
+error, or a program that has the last video open changes nothing in the job. A video that is damaged all the same (by an
+older version, or a broken copy) is refused wherever a video is delivered, also when nothing is known about its clips, and
+no other video is used in its place. A whole video without a record is used as before.
+"""
+
+from __future__ import annotations
+
+import errno
+import json
+import os
+import socket
+import struct
+import threading
+from dataclasses import replace
+from http.client import HTTPConnection
+from pathlib import Path
+from subprocess import CompletedProcess
+from typing import Any, Callable
+
+import pytest
+
+from video_automation import publish, render, render_timeline_map, segments
+from video_automation.api import _execute_managed_job_command, create_server
+from video_automation.api_job_utils import job_files
+from video_automation.cleanup import cleanup_jobs
+from video_automation.error_advisor import advise_error
+from video_automation.jobs import Job
+from video_automation.render_timeline_map import read_timeline_map, timeline_map_path
+from video_automation.task_queue import QueueControlRequested
+
+from pipeline_support import read_json
+
+pytestmark = pytest.mark.real_videos
+
+DAMAGED = "The video file is damaged or incomplete"
+
+
+# ----- small MP4 files: all parts are there, only the picture is empty -----
+
+def box(kind: bytes, *content: bytes) -> bytes:
+    body = b"".join(content)
+    return struct.pack(">I4s", len(body) + 8, kind) + body
+
+
+def track(handler: bytes, seconds: float, samples: int) -> bytes:
+    times = box(b"mdhd", bytes(12), struct.pack(">II", 1000, round(seconds * 1000)), bytes(4))
+    sizes = box(b"stbl", box(b"stsz", bytes(4), struct.pack(">II", 100, samples)))
+    # QuickTime files name a second handler, for the data.
+    return box(b"trak", box(b"mdia", times, box(b"hdlr", bytes(8), handler, bytes(13)), box(b"minf", box(b"hdlr", bytes(8), b"url ", bytes(13)), sizes)))
+
+
+START = box(b"ftyp", b"isom\0\0\2\0")
+
+
+def index(seconds: float = 8.0, *, picture: float | None = None, samples: int = 240) -> bytes:
+    return box(b"moov", track(b"vide", seconds if picture is None else picture, samples), track(b"soun", seconds, 400))
+
+
+def mp4(seconds: float = 8.0, text: str = "") -> bytes:
+    return START + index(seconds) + box(b"mdat", text.encode().ljust(4000, b"\0"))
+
+
+WHOLE = {
+    "index-first": mp4(),
+    "index-last": START + box(b"mdat", bytes(4000)) + index(),
+    "large-sizes": START + index() + struct.pack(">I4sQ", 1, b"mdat", 4016) + bytes(4000),
+    "data-up-to-the-end": START + index() + struct.pack(">I4s", 0, b"mdat") + bytes(4000),
+    "in-fragments": START + index(0, samples=0) + box(b"moof", bytes(40)) + box(b"mdat", bytes(4000)),
+    "more-after-the-video": mp4() + b"\xff\xff\xff\xffnote by another program",
+    "old-quicktime": box(b"wide") + box(b"mdat", bytes(4000)) + index(),
+    "sound-only-track-is-longer": START + index(8.0, picture=5.0) + box(b"mdat", bytes(4000)),
+    "matroska": b"\x1aE\xdf\xa3" + bytes(4000),
+    "transport-stream": (b"\x47" + bytes(187)) * 20,
+}
+BROKEN = {
+    "empty": b"",
+    "other-bytes": b"not a video " * 500,
+    "zeros": bytes(6000),
+    "stopped-while-encoding": START + box(b"free") + struct.pack(">I4s", 0, b"mdat") + bytes(4000),
+    "cut-in-the-picture": mp4()[:-2000],
+    "cut-in-the-index": mp4()[:300],
+    "cut-after-the-index": START + index(),
+    "fragments-cut": WHOLE["in-fragments"][:-10],
+    "sound-only": START + box(b"moov", track(b"soun", 8.0, 400)) + box(b"mdat", bytes(4000)),
+    "no-frames": START + index(samples=0) + box(b"mdat", bytes(4000)),
+}
+
+
+# ----- a job with two kept clips, 8 seconds -----
+
+def clip(start: float, end: float) -> dict[str, Any]:
+    return {"start": start, "end": end, "duration": round(end - start, 3), "keep": True}
+
+
+PLAN, OTHER_PLAN = [clip(0.0, 4.0), clip(10.0, 14.0)], [clip(4.0, 8.0), clip(10.0, 14.0)]
+
+
+def write_plan(job: Job, clips: list[dict[str, Any]]) -> None:
+    payload = {"status": "needs_review", "duration_seconds": 20.0, "clips": clips}
+    (job.job_dir / "cuts.json").write_text(json.dumps(payload), encoding="utf-8")
+
+
+def spans_of(clips: list[dict[str, Any]]) -> list[tuple[float, float]]:
+    return [(item["start"], item["end"]) for item in clips]
+
+
+def shown(video: Path) -> list[tuple[float, float]] | None:
+    record = read_timeline_map(video)
+    return record and [(span["source_start"], span["source_end"]) for span in record["spans"]]
+
+
+@pytest.fixture
+def job(make_job) -> Job:
+    job = make_job(status="needs_review")
+    for name, payload in {
+        "manifest.json": {"duration_seconds": 20.0, "source_path": str(job.source_path), "width": 1280, "height": 720, "fps": 30,
+                          "streams": [{"codec_type": "video", "width": 1280, "height": 720}]},
+        "transcript.json": {"segments": [{"start": 0.5, "end": 1.5, "text": " Hello"}, {"start": 10.5, "end": 11.5, "text": " again"}]},
+    }.items():
+        (job.job_dir / name).write_text(json.dumps(payload), encoding="utf-8")
+    job.source_path.parent.mkdir(parents=True, exist_ok=True)
+    job.source_path.write_bytes(b"the recording")
+    write_plan(job, PLAN)
+    return job
+
+
+class FakeFFmpeg:
+    """Writes what it is told to the file FFmpeg would write. ``last`` is for the run that writes the whole video."""
+
+    def __init__(self) -> None:
+        self.parts: bytes = mp4(4.0)
+        self.last: bytes = mp4(8.0, "first")
+        self.ends: Callable[[], None] = lambda: None  # what happens after the last one was written
+        self.code = 0
+        self.outputs: list[Path] = []
+
+    def __call__(self, *args: Any, **_: Any) -> CompletedProcess:
+        command = args[-1]
+        output = Path(command[-1])
+        self.outputs.append(output)
+        if output.name.startswith("segment_") or output.name == "merged.mp4":
+            output.write_bytes(self.parts)
+            return CompletedProcess(command, 0, "", "")
+        output.write_bytes(self.last)
+        self.ends()
+        return CompletedProcess(command, self.code, "", "No space left on device" if self.code else "")
+
+
+@pytest.fixture(autouse=True)
+def ffmpeg(monkeypatch) -> FakeFFmpeg:
+    fake = FakeFFmpeg()
+    monkeypatch.setattr(render, "_run_ffmpeg_with_resource_gate", fake)
+    monkeypatch.setattr(render, "run_ffmpeg_with_progress", fake)
+    monkeypatch.setattr(render, "_valid_media_output", lambda settings, path: path.is_file() and path.stat().st_size > 0)  # FFprobe finds a codec
+    monkeypatch.setattr(render, "_refresh_web_preview", lambda *args, **kwargs: None)
+    monkeypatch.setattr(segments, "_probe_duration", lambda settings, source: 8.0)
+    monkeypatch.setattr(segments, "_copy_segment", lambda settings, source, output, start, duration: output.write_bytes(source.read_bytes()))
+    return fake
+
+
+RENDERS = {
+    "review": ("review.mp4", {}),
+    "final": ("final.mp4", {"burn_subtitles": True}),
+    "segmented": ("final.mp4", {}),
+    "segmented-with-captions": ("final.mp4", {"burn_subtitles": True}),
+    "platform-version": ("variants/bilibili.mp4", {"output_filename": "variants/bilibili.mp4"}),
+}
+
+
+@pytest.fixture(params=list(RENDERS))
+def renders(request, settings, job) -> tuple[Path, Callable[..., Path]]:
+    """The video of a render, and the render itself."""
+    name, options = RENDERS[request.param]
+    chosen = replace(settings, render_segment_parallel_enabled=request.param.startswith("segmented"))
+    (job.job_dir / "variants").mkdir()
+
+    def run(**extra: Any) -> Path:
+        if name == "review.mp4":
+            return render.render_review_video(chosen, job.job_dir, job.source_path, force=True, **extra)
+        return render.render_final_video(chosen, job.job_dir, job.source_path, force=True, **options, **extra)
+
+    return job.job_dir / name, run
+
+
+def contents(job: Job) -> dict[str, tuple[bytes, int]]:
+    """Every video with its record, and whatever a render writes on the way."""
+    return {
+        path.relative_to(job.job_dir).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in job.job_dir.rglob("*")
+        if path.is_file() and (path.suffix == ".mp4" or "timeline_map" in path.name or "concat" in path.name or path.name == "final_render_preview.json")
+    }
+
+
+def unchanged(job: Job, before: dict[str, tuple[bytes, int]]) -> bool:
+    """The same files, and the videos with the same times; a record can have been written again."""
+    now = contents(job)
+    return now.keys() == before.keys() and all(
+        now[name][0] == before[name][0] and (now[name][1] == before[name][1] or name.endswith(".json")) for name in before
+    )
+
+
+def stop() -> None:
+    raise QueueControlRequested("canceled")
+
+
+def disk_error() -> None:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+# ----- a render that does not end well -----
+
+@pytest.mark.parametrize("written", [mp4(8.0, "second"), BROKEN["stopped-while-encoding"], b""], ids=["playable", "unfinished", "nothing"])
+@pytest.mark.parametrize("ends", [stop, disk_error], ids=["stopped", "disk-error"])
+@pytest.mark.parametrize("earlier", [True, False], ids=["earlier-video", "first-video"])
+def test_a_stopped_render_changes_nothing_in_the_job(job, renders, ffmpeg, earlier, ends, written):
+    video, run = renders
+    if earlier:
+        run()
+        assert shown(video) == spans_of(PLAN)
+    write_plan(job, OTHER_PLAN)
+    before = contents(job)
+    ffmpeg.last, ffmpeg.ends = written, ends
+    with pytest.raises((QueueControlRequested, OSError)):
+        run()
+    assert contents(job) == before
+    assert not list(job.job_dir.glob(".render*")), "nothing of the attempt stays"
+    assert video.exists() is earlier
+    assert (shown(video) == spans_of(PLAN)) is earlier, "the video is still known to show the clips of the last plan"
+
+
+@pytest.mark.parametrize("part", ["unfinished", "failed"])
+def test_a_render_stopped_in_one_of_its_parts_changes_nothing(settings, job, ffmpeg, monkeypatch, part):
+    chosen = replace(settings, render_segment_parallel_enabled=True)
+    render.render_final_video(chosen, job.job_dir, job.source_path)
+    write_plan(job, OTHER_PLAN)
+    before = contents(job)
+
+    def stopped(_settings: Any, command: list[str], **_: Any) -> CompletedProcess:
+        Path(command[-1]).write_bytes(BROKEN["stopped-while-encoding"])
+        if part == "unfinished":
+            stop()
+        return CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(render, "_run_ffmpeg_with_resource_gate", stopped)
+    with pytest.raises(RuntimeError):
+        render.render_final_video(chosen, job.job_dir, job.source_path)
+    assert contents(job) == before
+    assert not list(job.job_dir.glob(".render*"))
+
+
+def test_a_failed_encoder_changes_nothing(job, renders, ffmpeg):
+    _video, run = renders
+    run()
+    before = contents(job)
+    ffmpeg.last, ffmpeg.code = mp4(8.0, "second"), 1
+    with pytest.raises(RuntimeError, match="No space left on device"):
+        run()
+    assert contents(job) == before
+
+
+@pytest.mark.parametrize("kind", [*BROKEN, "too-short"])
+def test_a_video_that_is_not_whole_does_not_replace_the_last_one(job, renders, ffmpeg, kind):
+    """FFmpeg can end without an error all the same, and FFprobe still finds the codec in most of these files."""
+    _video, run = renders
+    run()
+    before = contents(job)
+    ffmpeg.last = mp4(5.0) if kind == "too-short" else BROKEN[kind]
+    with pytest.raises(RuntimeError, match="it lasts 5.0 s, its clips 8.0 s" if kind == "too-short" else "invalid or incomplete media file"):
+        run()
+    assert contents(job) == before
+
+
+@pytest.mark.parametrize(("error", "stage", "again"), [
+    ("ffmpeg review render produced an invalid or incomplete media file: it cannot be opened. Render it again.", "render_review", "render_review"),
+    (f"{DAMAGED}. Render it again.", "render_web_preview", "render_final"),
+], ids=["new-video", "video-of-the-job"])
+def test_the_advice_is_to_render_the_video_that_is_damaged(error, stage, again):
+    advice = advise_error(error, stage=stage)
+    assert (advice["code"], [(action["type"], action["stage"]) for action in advice["actions"]]) == ("render_invalid", [("rerun_stage", again)])
+    assert set(advice["actions"][0]) == {"type", "label", "stage"}
+
+
+@pytest.mark.parametrize("seconds", [7.6, 8.0, 8.4])
+def test_small_differences_in_length_are_normal(job, renders, ffmpeg, seconds):
+    video, run = renders
+    ffmpeg.last = mp4(seconds)
+    run()
+    assert video.read_bytes() == ffmpeg.last
+
+
+def test_canceling_in_the_last_moment_is_still_canceling(job, renders, ffmpeg):
+    video, run = renders
+    run()
+    before = contents(job)
+    asked: list[str] = []
+    ffmpeg.last, ffmpeg.ends = mp4(8.0, "second"), lambda: asked.append("canceled")
+    with pytest.raises(QueueControlRequested):
+        run(control_callback=lambda: asked[-1] if asked else None)
+    assert contents(job) == before
+    # Pausing is not giving up: the finished video is kept, and the queue pauses after this stage.
+    asked.clear()
+    ffmpeg.ends = lambda: asked.append("paused")
+    run(control_callback=lambda: asked[-1] if asked else None)
+    assert video.read_bytes() == ffmpeg.last
+
+
+# ----- putting the new video in place -----
+
+def test_a_video_that_is_open_in_another_program_stays(job, renders, ffmpeg, monkeypatch):
+    video, run = renders
+    run()
+    before = contents(job)
+    write_plan(job, OTHER_PLAN)
+    ffmpeg.last = mp4(8.0, "second")
+    real = os.replace
+
+    def held(source: Any, target: Any) -> None:
+        if Path(target) == video:
+            raise PermissionError(errno.EACCES, "The file is used by another process")
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", held)
+    monkeypatch.setattr(render_timeline_map, "REPLACE_WAIT_SECONDS", 0.0, raising=False)
+    with pytest.raises(RuntimeError, match="open in another program") as failure:
+        run()
+    assert unchanged(job, before)
+    advice = advise_error(failure.value, stage="render_final")
+    assert (advice["code"], advice["actions"][0]["stage"]) == ("video_in_use", "render_final")
+    monkeypatch.setattr(os, "replace", real)
+    run()
+    assert (video.read_bytes(), shown(video)) == (ffmpeg.last, spans_of(OTHER_PLAN))
+
+
+def test_a_video_is_not_replaced_without_the_record_of_its_clips(job, renders, ffmpeg, monkeypatch):
+    video, run = renders
+    run()
+    before = contents(job)
+    write_plan(job, OTHER_PLAN)
+    ffmpeg.last = mp4(8.0, "second")
+    real = render_timeline_map.write_json_atomic
+
+    def full(path: Path, payload: Any) -> None:
+        if path == timeline_map_path(video):
+            disk_error()
+        real(path, payload)
+
+    monkeypatch.setattr(render_timeline_map, "write_json_atomic", full)
+    with pytest.raises(RuntimeError, match="No space left on device") as failure:
+        run()
+    assert unchanged(job, before)
+    assert advise_error(failure.value)["code"] == "disk_space"
+
+
+def test_the_video_in_place_has_its_own_record_at_any_moment(job, renders, ffmpeg, monkeypatch):
+    """The program can end between any two steps; the files are looked at before and after each of them."""
+    video, run = renders
+    run()
+    first = video.read_bytes()
+    write_plan(job, OTHER_PLAN)
+    ffmpeg.last = mp4(8.0, "second")
+    seen: list[tuple[bytes, Any]] = []
+    real = os.replace
+
+    def look() -> None:
+        seen.append((video.read_bytes(), shown(video)))
+
+    def watched(source: Any, target: Any) -> None:
+        look()
+        real(source, target)
+        look()
+
+    monkeypatch.setattr(os, "replace", watched)
+    run()
+    look()
+    assert (first, spans_of(PLAN)) in seen
+    assert seen[-1] == (ffmpeg.last, spans_of(OTHER_PLAN))
+    assert set(map(repr, seen)) == {repr((first, spans_of(PLAN))), repr((ffmpeg.last, spans_of(OTHER_PLAN)))}
+    assert "previous" not in read_json(timeline_map_path(video))
+
+
+def test_files_of_other_attempts_are_left_alone_and_never_shown(settings, job, renders):
+    """Another program may be writing them. What a program that ended left there goes with the intermediate files."""
+    _video, run = renders
+    others = [".rendering-0a1b2c3d-final.mp4", "variants/.rendering-0a1b2c3d-bilibili.mp4", "segments/.partial-douyin_part_01.mp4",
+              ".render_segments-0a1b2c3d/segment_000.mp4", ".render_segments/segment_000.mp4"]
+    for name in others:
+        (job.job_dir / name).parent.mkdir(exist_ok=True)
+        (job.job_dir / name).write_bytes(BROKEN["stopped-while-encoding"])
+    run()
+    assert all((job.job_dir / name).exists() for name in others)
+    assert not {file["name"] for file in job_files(job.job_dir)} & set(others)
+
+    (job.job_dir / "final.mp4").write_bytes(mp4())
+    job.set_status("done")
+    state = {**read_json(job.job_dir / "job.json"), "updated_at": "2020-01-01T00:00:00"}
+    (job.job_dir / "job.json").write_text(json.dumps(state), encoding="utf-8")
+    cleanup_jobs(settings, days=1, mode="intermediates")
+    assert not any((job.job_dir / name).exists() for name in others)
+    assert (job.job_dir / "final.mp4").exists()
+
+
+def test_the_notes_about_the_final_video_are_those_of_the_one_in_place(settings, job, ffmpeg):
+    """They are read for the layout of translated videos and for where segments begin."""
+    render.render_final_video(settings, job.job_dir, job.source_path, vertical=True)
+    notes = job.job_dir / "final_render_preview.json"
+    assert (read_json(notes)["vertical"], Path(read_json(notes)["command"][-1]).name) == (True, "final.mp4")
+    before = notes.read_bytes()
+    ffmpeg.ends = stop
+    with pytest.raises(QueueControlRequested):
+        render.render_final_video(settings, job.job_dir, job.source_path, force=True, vertical=False)
+    assert notes.read_bytes() == before
+    assert render_timeline_map.final_video_is_vertical(job.job_dir) is True
+
+
+# ----- what counts as a video -----
+
+@pytest.mark.parametrize("kind", list(WHOLE))
+def test_a_whole_video_without_a_record_is_delivered(settings, job, api, kind):
+    """A video of an older version, or one that was copied into the job."""
+    (job.job_dir / "final.mp4").write_bytes(WHOLE[kind])
+    assert api("POST", f"/jobs/{job.job_dir.name}/publish/package", {"platforms": ["douyin"]})[0] == 202
+    package = publish.generate_publish_package(settings, job.job_dir, platforms=["douyin"])
+    assert package["source_video"]["name"] == "final.mp4"
+    assert marked(job) == {}
+
+
+@pytest.fixture(params=[*BROKEN, "too-short"])
+def damaged(request, settings, job, ffmpeg) -> str:
+    """A final video that was good and delivered, then damaged; the review video is still good."""
+    render.render_review_video(settings, job.job_dir, job.source_path)
+    render.render_final_video(settings, job.job_dir, job.source_path)
+    for command in ("generate_segments", "generate_publish_package"):
+        execute(settings, job, command, platforms=["douyin"])
+    execute(settings, job, "generate_project_export", targets=["jianying"])
+    assert marked(job) == {}
+    damage(job.job_dir / "final.mp4", mp4(5.0) if request.param == "too-short" else BROKEN[request.param])
+    return request.param
+
+
+def damage(video: Path, content: bytes) -> None:
+    """Change the file, not what its record says about it, as a file system does that lost the end of it."""
+    video.write_bytes(content)
+    stat, path = video.stat(), timeline_map_path(video)
+    record = read_json(path)
+    record["media"].update(size_bytes=stat.st_size, modified_at_ns=str(stat.st_mtime_ns))
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+
+@pytest.fixture
+def api(settings):
+    server = create_server(replace(settings, api_host="127.0.0.1", api_port=0), start_queue_worker=False)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+
+    def call(method: str, path: str, body: Any = None) -> tuple[int, Any]:
+        client = HTTPConnection(*server.server_address, timeout=10)
+        try:
+            client.request(method, path, None if body is None else json.dumps(body), {"Content-Type": "application/json"})
+            response = client.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            client.close()
+
+    call.address = server.server_address
+    try:
+        yield call
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def execute(settings, job: Job, command: str, **payload: Any) -> None:
+    """Run a queued command the way the queue worker does."""
+    _execute_managed_job_command(settings, job, command, payload, control_callback=lambda: None)
+
+
+def marked(job: Job) -> dict[str, str]:
+    return {file["name"]: file["earlier_reason"] for file in job_files(job.job_dir) if file.get("from_earlier_plan")}
+
+
+def test_a_damaged_video_is_refused_and_no_other_one_is_used(settings, job, api, damaged):
+    """Every way out, with the output of the good video still there, and when it is asked for again."""
+    name = job.job_dir.name
+    for path, command in (("publish/package", "generate_publish_package"), ("segments/generate", "generate_segments")):
+        for force in (False, True):
+            payload = {"platforms": ["douyin"], "force": force}
+            status, body = api("POST", f"/jobs/{name}/{path}", payload)
+            assert (status, body["error"]["code"], body["error"]["action"]) == (409, "render_invalid", "rerun_render")
+            with pytest.raises(RuntimeError, match=DAMAGED):
+                execute(settings, job, command, **payload)
+    status, body = api("POST", "/api/v1/publish-attempts", {"job_id": name, "provider": "bilibili"})
+    assert (status, body["error"]["code"]) == (409, "render_invalid")
+    status, body = api("POST", f"/jobs/{name}/approve", {})
+    assert status == 409 and [item["code"] for item in body["error"]["details"]["blocking"]] == ["render_invalid"]
+    assert api("GET", "/publish/packages")[1]["items"] == []
+    assert read_json(job.job_dir / "job.json")["status"] == "needs_review"
+
+
+def test_a_damaged_video_is_shown_as_damaged(settings, job, damaged, ffmpeg):
+    reasons = marked(job)
+    assert reasons["final.mp4"] == "render_invalid"
+    assert {"publish_package.json", "segments_manifest.json"} <= set(reasons), "they were made from it"
+    assert not {"review.mp4", "cuts.json", "transcript.json"} & set(reasons)
+
+    render.render_final_video(settings, job.job_dir, job.source_path)  # not forced: a damaged video is not reused
+    assert (job.job_dir / "final.mp4").read_bytes() == ffmpeg.last
+    for command in ("generate_segments", "generate_publish_package"):
+        execute(settings, job, command, platforms=["douyin"])
+    execute(settings, job, "generate_project_export", targets=["jianying"])
+    assert marked(job) == {}
+
+
+def test_exports_do_without_a_damaged_video(settings, job, damaged):
+    """The recording and the clips are enough for both; only a timeline that has to play the rendered video needs it."""
+    folder = job.job_dir / "project_exports" / "jianying_package"
+    assert (folder / "final.mp4").exists()
+    execute(settings, job, "generate_project_export", targets=["premiere", "jianying"])
+    assert not (folder / "final.mp4").exists()
+    assert (folder / "review.mp4").read_bytes() == (job.job_dir / "review.mp4").read_bytes()
+    assert job.source_path.name in (job.job_dir / "project_exports" / "premiere" / "premiere_timeline.xml").read_text("utf-8")
+    job.source_path.unlink()
+    with pytest.raises(RuntimeError, match=DAMAGED):
+        execute(settings, job, "generate_project_export", targets=["premiere"], force=True)
+
+
+@pytest.mark.parametrize("plan", ["other", "none", "empty"])
+def test_a_damaged_video_is_refused_whatever_is_known_about_its_clips(settings, job, api, plan):
+    (job.job_dir / "final.mp4").write_bytes(BROKEN["cut-in-the-picture"])
+    if plan == "none":
+        (job.job_dir / "cuts.json").unlink()
+    else:
+        write_plan(job, OTHER_PLAN if plan == "other" else [])
+    status, body = api("POST", f"/jobs/{job.job_dir.name}/publish/package", {"platforms": ["douyin"]})
+    assert (status, body["error"]["code"]) == (409, "cut_plan_empty" if plan == "empty" else "render_invalid")
+    assert marked(job)["final.mp4"] == ("cut_plan_empty" if plan == "empty" else "render_invalid")
+
+
+def test_the_only_video_being_damaged_is_not_the_same_as_having_none(job, api):
+    status, _ = api("POST", f"/jobs/{job.job_dir.name}/publish/package", {"platforms": ["douyin"]})
+    assert status == 202
+    body = api("POST", f"/jobs/{job.job_dir.name}/approve", {})[1]
+    assert [item["code"] for item in body["error"]["details"]["blocking"]] == ["render_missing"]
+    (job.job_dir / "review.mp4").write_bytes(b"")
+    body = api("POST", f"/jobs/{job.job_dir.name}/approve", {})[1]
+    assert [item["code"] for item in body["error"]["details"]["blocking"]] == ["render_invalid"]
+
+
+def test_other_damaged_videos_are_marked_too(settings, job):
+    render.render_final_video(settings, job.job_dir, job.source_path)
+    names = ["review.mp4", "web_preview.mp4", "highlight.mp4", "final_translated_en.mp4", "variants/bilibili.mp4", "segments/douyin_part_01.mp4"]
+    for name in names:
+        (job.job_dir / name).parent.mkdir(exist_ok=True)
+        (job.job_dir / name).write_bytes(BROKEN["cut-in-the-picture"])
+    assert marked(job) == dict.fromkeys(names, "render_invalid")
+
+
+def test_a_segment_that_was_cut_only_in_part_is_not_used(settings, job, monkeypatch):
+    render.render_final_video(settings, job.job_dir, job.source_path)
+    part = job.job_dir / "segments" / "douyin_part_01.mp4"
+    whole = segments._copy_segment
+    monkeypatch.setattr(segments, "_copy_segment", lambda settings, source, output, start, duration: output.write_bytes(BROKEN["cut-in-the-picture"]))
+    with pytest.raises(RuntimeError, match="could not be cut"):
+        execute(settings, job, "generate_segments", platforms=["douyin"])
+    assert list(part.parent.iterdir()) == []
+    monkeypatch.setattr(segments, "_copy_segment", whole)
+    execute(settings, job, "generate_segments", platforms=["douyin"])
+    good = part.read_bytes()
+    part.write_bytes(good[:-100])  # listed, but damaged since
+    execute(settings, job, "generate_segments", platforms=["douyin"])
+    assert part.read_bytes() == good
+
+
+def test_the_small_copy_for_the_page_is_not_made_from_another_video(settings, job, damaged):
+    with pytest.raises(RuntimeError, match=DAMAGED):
+        render.render_web_preview(settings, job.job_dir, force=True)
+    assert not (job.job_dir / "web_preview.mp4").exists()
+
+
+# ----- a player that has the video open -----
+
+def test_a_video_can_be_replaced_while_a_player_holds_it(job, api):
+    """A paused player keeps its connection open. It must neither keep the new video out nor get parts of both."""
+    video = job.job_dir / "final.mp4"
+    size = 24 * 1024 * 1024  # more than the system keeps for a connection nobody reads from
+    video.write_bytes(b"a" * size)
+    with socket.create_connection(api.address, timeout=10) as player:
+        player.sendall(f"GET /jobs/{job.job_dir.name}/files/final.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{api.address[1]}\r\nConnection: close\r\n\r\n".encode())
+        answer = player.recv(65536)
+        assert answer.startswith(b"HTTP/1.") and b"200" in answer[:20]
+        new = video.with_name("new.mp4")
+        new.write_bytes(b"b" * size)
+        deadline = threading.Event()
+        for _ in range(100):  # the server may be reading a piece at this moment
+            try:
+                os.replace(new, video)
+                break
+            except PermissionError:
+                deadline.wait(0.02)
+        assert not new.exists(), "the open connection kept the video from being replaced"
+        while True:
+            try:
+                piece = player.recv(1024 * 1024)
+            except ConnectionError:
+                break
+            if not piece:
+                break
+            answer += piece
+    body = answer.partition(b"\r\n\r\n")[2]
+    assert set(body) == {ord("a")} and len(body) < size

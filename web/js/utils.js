@@ -116,13 +116,16 @@ export function earlierPlanFiles(job) {
 
 /**
  * Why the job has no current video although there are old files: "cut_plan_empty" when its plan keeps no clips,
- * "render_outdated" when the video it would deliver shows other clips than the plan keeps, else "".
+ * "render_invalid" when the video it would deliver is damaged, "render_outdated" when it shows other clips than the plan
+ * keeps, else "".
  */
 export function earlierPlanReason(job) {
   const earlier = earlierPlanFiles(job || {});
   if ([...earlier.values()].some((file) => (file.earlier_reason || "cut_plan_empty") === "cut_plan_empty")) return "cut_plan_empty";
   const files = new Set((job?.files || []).map((file) => file.name));
-  return earlier.has(files.has("final.mp4") ? "final.mp4" : "review.mp4") ? "render_outdated" : "";
+  const video = earlier.get(files.has("final.mp4") ? "final.mp4" : "review.mp4");
+  if (!video) return "";
+  return video.earlier_reason === "render_invalid" ? "render_invalid" : "render_outdated";
 }
 
 /** A job file's modification time in nanoseconds, or null when the server does not send one. */

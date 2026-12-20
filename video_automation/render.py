@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -15,16 +16,18 @@ from typing import Any
 
 from .config import Settings
 from .crop import generate_vertical_crop_plan
-from .current_video import readable_plan, shows_plan, source_spans
+from .current_video import RENDER_INVALID_MESSAGE, damage_of, preferred_video, readable_plan, shows_plan, source_spans
 from .cuts_version import require_kept_clips
 from .highlight_cut import generate_highlight_cut
 from .process_tree import process_group_popen_kwargs
 from .progress import ControlCallback, ProgressCallback, run_ffmpeg_with_progress
 from .resources import GPU_EXECUTION_GATE, rendering_uses_gpu
+from .task_queue import QueueControlRequested
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .subtitle_translation import current_translation, translated_track_language, write_translated_clipped_ass
 from .subtitles import generate_clipped_ass_subtitles
-from .render_timeline_map import copy_proxy_timeline_map, read_timeline_map, write_clip_timeline_map
+from .render_timeline_map import clip_record, put_in_place, read_timeline_map
+from .video_check import PROBLEMS, is_too_short, remove_file, unfinished, video_problem, video_seconds
 
 
 LOGGER = logging.getLogger(__name__)
@@ -94,24 +97,27 @@ def render_review_video(
     effective_settings = _settings_for_preview(settings, preview)
     output_path = Path(preview["output_path"])
     force = force or shows_plan(output_path, readable_plan(job_dir)) is False
-    if output_path.exists() and output_path.stat().st_size > 0 and not force:
+    if output_path.exists() and not force and damage_of(output_path) is None:
         if refresh_web_preview:
             _refresh_web_preview(settings, job_dir, source_path=output_path, force=False)
         return output_path
-    duration_seconds = _clips_duration(preview.get("clips", []))
-    result = _run_ffmpeg_with_resource_gate(
-        effective_settings,
-        [str(part) for part in preview["command"]],
-        duration_seconds=duration_seconds,
-        progress_callback=progress_callback,
-        timeout=_render_timeout_seconds(effective_settings, duration_seconds),
-        resource_wait_callback=resource_wait_callback,
-        resource_acquired_callback=resource_acquired_callback,
-        control_callback=control_callback,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"ffmpeg review render failed: {result.stderr.strip()}")
-    write_clip_timeline_map(output_path, preview.get("clips", []))
+    clips = preview.get("clips", [])
+    duration_seconds = _clips_duration(clips)
+    with unfinished(output_path) as partial:
+        result = _run_ffmpeg_with_resource_gate(
+            effective_settings,
+            _writing_to(partial, preview["command"]),
+            duration_seconds=duration_seconds,
+            progress_callback=progress_callback,
+            timeout=_render_timeout_seconds(effective_settings, duration_seconds),
+            resource_wait_callback=resource_wait_callback,
+            resource_acquired_callback=resource_acquired_callback,
+            control_callback=control_callback,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"ffmpeg review render failed: {result.stderr.strip()}")
+        _require_whole(effective_settings, partial, "ffmpeg review render", clips)
+        _put_in_place(partial, output_path, clip_record(clips), control_callback)
     if refresh_web_preview:
         _refresh_web_preview(settings, job_dir, source_path=output_path, force=force)
     return output_path
@@ -137,16 +143,18 @@ def render_final_video(
 
     ``subtitle_filename`` chooses the captions to burn in. The file of a translation is made from that translation, every
     other one from the transcript; both for the clips, the layout and the style of this render.
+
+    An earlier video stays as it is until the new one is complete, also when this render is stopped or fails.
     """
     output_path = (job_dir / output_filename).resolve()
     try:
         output_path.relative_to(job_dir.resolve())
     except ValueError as exc:
         raise RuntimeError("final render output must stay inside the job directory") from exc
-    require_kept_clips(job_dir)  # before an earlier video is returned or removed
+    require_kept_clips(job_dir)  # before an earlier video is returned
     force = force or shows_plan(output_path, readable_plan(job_dir)) is False
-    if output_path.exists() and output_path.stat().st_size > 0 and not force:
-        if _valid_media_output(settings, output_path):
+    if output_path.exists() and not force:
+        if damage_of(output_path) is None and _valid_media_output(settings, output_path):
             if refresh_web_preview:
                 _refresh_web_preview(settings, job_dir, source_path=output_path, force=False)
             return output_path
@@ -154,9 +162,7 @@ def render_final_video(
     if not clips:
         raise RuntimeError("cuts.json has no clips marked keep=true")
     language = translated_track_language(subtitle_filename) if burn_subtitles else None
-    translation = current_translation(job_dir, language) if language else None  # or an error, before the old video is removed
-    if output_path.exists():
-        _remove_failed_output(output_path)
+    translation = current_translation(job_dir, language) if language else None  # or an error, before anything is rendered
 
     effective_settings, fallback_reason = effective_render_settings(settings)
     if vertical:
@@ -222,26 +228,23 @@ def render_final_video(
         "effective_encoder": effective_settings.render_video_encoder,
         "encoder_fallback_reason": fallback_reason or "",
     }
-    write_json_atomic(job_dir / "final_render_preview.json", preview)
-
     duration_seconds = _clips_duration(clips) or _duration_from_manifest(job_dir)
-    result = _run_ffmpeg_with_resource_gate(
-        effective_settings,
-        command,
-        duration_seconds=duration_seconds,
-        progress_callback=progress_callback,
-        timeout=_render_timeout_seconds(effective_settings, duration_seconds),
-        resource_wait_callback=resource_wait_callback,
-        resource_acquired_callback=resource_acquired_callback,
-        control_callback=control_callback,
-    )
-    if result.returncode != 0:
-        _remove_failed_output(output_path)
-        raise RuntimeError(f"ffmpeg final render failed: {result.stderr.strip()}")
-    if not _valid_media_output(settings, output_path):
-        _remove_failed_output(output_path)
-        raise RuntimeError("ffmpeg final render produced an invalid or incomplete media file")
-    write_clip_timeline_map(output_path, clips, vertical=vertical)
+    with unfinished(output_path) as partial:
+        result = _run_ffmpeg_with_resource_gate(
+            effective_settings,
+            _writing_to(partial, command),
+            duration_seconds=duration_seconds,
+            progress_callback=progress_callback,
+            timeout=_render_timeout_seconds(effective_settings, duration_seconds),
+            resource_wait_callback=resource_wait_callback,
+            resource_acquired_callback=resource_acquired_callback,
+            control_callback=control_callback,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"ffmpeg final render failed: {result.stderr.strip()}")
+        _require_whole(settings, partial, "ffmpeg final render", clips)
+        _put_in_place(partial, output_path, clip_record(clips, vertical=vertical), control_callback)
+    write_json_atomic(job_dir / "final_render_preview.json", preview)  # what the video in place was made with
     if refresh_web_preview:
         _refresh_web_preview(settings, job_dir, source_path=output_path, force=True)
     return output_path
@@ -340,14 +343,51 @@ def _render_final_segmented(
     segments encode concurrently. Subtitle burn-in and BGM mixing run once in a
     short finish pass over the merged output; when neither is needed the
     concat itself is stream-copied into the final file with zero re-encode.
+    The parts are kept in a folder of this attempt, which is removed at the end.
     """
+    segments_dir = job_dir / f".render_segments-{uuid.uuid4().hex[:8]}"
+    segments_dir.mkdir()
+    try:
+        with unfinished(output_path) as partial:
+            preview = _render_segments(
+                settings, effective_settings, job_dir, source_path, segments_dir, partial, output_path,
+                clips=clips, vertical=vertical, burn_subtitles=burn_subtitles, subtitle_filename=subtitle_filename,
+                fallback_reason=fallback_reason, progress_callback=progress_callback,
+                resource_wait_callback=resource_wait_callback, resource_acquired_callback=resource_acquired_callback,
+                control_callback=control_callback,
+            )
+            _put_in_place(partial, output_path, clip_record(clips, vertical=vertical), control_callback)
+    finally:
+        _remove_folder(segments_dir)
+    write_json_atomic(job_dir / "final_render_preview.json", preview)  # what the video in place was made with
+    if refresh_web_preview:
+        _refresh_web_preview(settings, job_dir, source_path=output_path, force=True)
+    return output_path
+
+
+def _render_segments(
+    settings: Settings,
+    effective_settings: Settings,
+    job_dir: Path,
+    source_path: Path,
+    segments_dir: Path,
+    partial: Path,
+    output_path: Path,
+    *,
+    clips: list[dict[str, Any]],
+    vertical: bool,
+    burn_subtitles: bool,
+    subtitle_filename: str | None,
+    fallback_reason: str | None,
+    progress_callback: ProgressCallback | None,
+    resource_wait_callback: Callable[[], None] | None,
+    resource_acquired_callback: Callable[[], None] | None,
+    control_callback: ControlCallback | None,
+) -> dict[str, Any]:
+    """Write the whole video to ``partial``, and return what final_render_preview.json says about it."""
     segment_filters = _final_post_filters(job_dir, vertical=vertical, burn_subtitles=False)
     workers = max(1, min(8, int(getattr(effective_settings, "render_segment_workers", 2) or 2)))
     total_duration = _clips_duration(clips)
-    segments_dir = job_dir / ".render_segments"
-    if segments_dir.exists():
-        shutil.rmtree(segments_dir)
-    segments_dir.mkdir(parents=True)
 
     commands: list[list[str]] = []
 
@@ -374,8 +414,7 @@ def _render_final_segmented(
         )
         if result.returncode != 0:
             raise RuntimeError(f"ffmpeg segment {index:03d} render failed: {result.stderr.strip()}")
-        if not _valid_media_output(effective_settings, segment_path):
-            raise RuntimeError(f"segment {index:03d} produced an invalid or incomplete media file")
+        _require_whole(effective_settings, segment_path, f"segment {index:03d}")
 
     pool = ThreadPoolExecutor(max_workers=min(workers, len(clips)))
     futures = []
@@ -397,24 +436,27 @@ def _render_final_segmented(
 
     subtitle_path = _subtitle_burn_path(job_dir, subtitle_filename) if burn_subtitles else None
     bgm_path = settings.bgm_path if settings.bgm_path and settings.bgm_path.exists() else None
+    merged_path = segments_dir / "merged.mp4"
     concat_command = build_concat_command(
         effective_settings,
         [segments_dir / f"segment_{index:03d}.mp4" for index in range(len(clips))],
-        output_path if subtitle_path is None and bgm_path is None else segments_dir / "merged.mp4",
+        merged_path,
     )
     finish_command: list[str] | None = None
     if subtitle_path is not None or bgm_path is not None:
         finish_command = build_segment_finish_command(
             effective_settings,
-            segments_dir / "merged.mp4",
+            merged_path,
             output_path,
             subtitle_path=subtitle_path,
             bgm_path=bgm_path,
             duration=total_duration,
         )
+    else:
+        concat_command = _writing_to(output_path, concat_command)
 
     concat_result = run_ffmpeg_with_progress(
-        [str(part) for part in concat_command],
+        concat_command if finish_command is not None else _writing_to(partial, concat_command),
         duration_seconds=total_duration,
         control_callback=control_callback,
         timeout=_render_timeout_seconds(effective_settings, total_duration),
@@ -430,7 +472,7 @@ def _render_final_segmented(
         )
         finish_result = _run_ffmpeg_with_resource_gate(
             effective_settings,
-            finish_command,
+            _writing_to(partial, finish_command),
             duration_seconds=total_duration,
             progress_callback=finish_progress,
             timeout=_render_timeout_seconds(effective_settings, total_duration),
@@ -439,14 +481,10 @@ def _render_final_segmented(
             control_callback=control_callback,
         )
         if finish_result.returncode != 0:
-            _remove_failed_output(output_path)
             raise RuntimeError(f"ffmpeg finish pass failed: {finish_result.stderr.strip()}")
 
-    if not _valid_media_output(effective_settings, output_path):
-        _remove_failed_output(output_path)
-        raise RuntimeError("segmented final render produced an invalid or incomplete media file")
-
-    preview = {
+    _require_whole(effective_settings, partial, "segmented final render", clips)
+    return {
         "status": "ready",
         "source_path": str(source_path),
         "output_path": str(output_path),
@@ -472,12 +510,6 @@ def _render_final_segmented(
         "effective_encoder": effective_settings.render_video_encoder,
         "encoder_fallback_reason": fallback_reason or "",
     }
-    write_json_atomic(job_dir / "final_render_preview.json", preview)
-    shutil.rmtree(segments_dir, ignore_errors=True)
-    write_clip_timeline_map(output_path, clips, vertical=vertical)
-    if refresh_web_preview:
-        _refresh_web_preview(settings, job_dir, source_path=output_path, force=True)
-    return output_path
 
 
 def build_segment_render_command(
@@ -668,22 +700,26 @@ def render_highlight_video(
     preview = generate_highlight_render_preview(settings, job_dir, source_path, force=force)
     effective_settings = _settings_for_preview(settings, preview)
     output_path = Path(preview["output_path"])
-    if output_path.exists() and output_path.stat().st_size > 0 and not force:
+    if output_path.exists() and not force and damage_of(output_path) is None:
         _refresh_web_preview(settings, job_dir, source_path=output_path, force=False)
         return output_path
-    duration_seconds = _clips_duration(preview.get("clips", []))
-    result = _run_ffmpeg_with_resource_gate(
-        effective_settings,
-        [str(part) for part in preview["command"]],
-        duration_seconds=duration_seconds,
-        progress_callback=progress_callback,
-        timeout=_render_timeout_seconds(effective_settings, duration_seconds),
-        resource_wait_callback=resource_wait_callback,
-        resource_acquired_callback=resource_acquired_callback,
-        control_callback=control_callback,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"ffmpeg highlight render failed: {result.stderr.strip()}")
+    clips = preview.get("clips", [])
+    duration_seconds = _clips_duration(clips)
+    with unfinished(output_path) as partial:
+        result = _run_ffmpeg_with_resource_gate(
+            effective_settings,
+            _writing_to(partial, preview["command"]),
+            duration_seconds=duration_seconds,
+            progress_callback=progress_callback,
+            timeout=_render_timeout_seconds(effective_settings, duration_seconds),
+            resource_wait_callback=resource_wait_callback,
+            resource_acquired_callback=resource_acquired_callback,
+            control_callback=control_callback,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"ffmpeg highlight render failed: {result.stderr.strip()}")
+        _require_whole(effective_settings, partial, "ffmpeg highlight render", clips)
+        _put_in_place(partial, output_path, None, control_callback)
     preview["status"] = "done"
     write_json_atomic(job_dir / "highlight_render_preview.json", preview)
     _refresh_web_preview(settings, job_dir, source_path=output_path, force=True)
@@ -814,15 +850,17 @@ def render_web_preview(
 ) -> Path | None:
     if not settings.web_preview_enabled:
         return None
-    source_path = _valid_web_preview_source(source_path) or _web_preview_source(job_dir)
+    source_path = source_path if source_path and source_path.is_file() else preferred_video(job_dir)
     if source_path is None:
         return None
+    if damage_of(source_path):
+        raise RuntimeError(RENDER_INVALID_MESSAGE)
     output_path = job_dir / "web_preview.mp4"
     if (
         output_path.exists()
-        and output_path.stat().st_size > 0
         and output_path.stat().st_mtime >= source_path.stat().st_mtime
         and not force
+        and damage_of(output_path) is None
     ):
         return output_path
 
@@ -847,22 +885,62 @@ def render_web_preview(
         _clips_duration(_kept_clips(_read_json(job_dir / "cuts.json")))
         or _duration_from_manifest(job_dir)
     )
-    result = _run_ffmpeg_with_resource_gate(
-        effective_settings,
-        command,
-        duration_seconds=duration_seconds,
-        progress_callback=progress_callback,
-        timeout=_render_timeout_seconds(effective_settings, duration_seconds),
-        resource_wait_callback=resource_wait_callback,
-        resource_acquired_callback=resource_acquired_callback,
-        control_callback=control_callback,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"ffmpeg web preview render failed: {result.stderr.strip()}")
+    with unfinished(output_path) as partial:
+        result = _run_ffmpeg_with_resource_gate(
+            effective_settings,
+            _writing_to(partial, command),
+            duration_seconds=duration_seconds,
+            progress_callback=progress_callback,
+            timeout=_render_timeout_seconds(effective_settings, duration_seconds),
+            resource_wait_callback=resource_wait_callback,
+            resource_acquired_callback=resource_acquired_callback,
+            control_callback=control_callback,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"ffmpeg web preview render failed: {result.stderr.strip()}")
+        spans = source_timeline["spans"] if source_timeline else []
+        clips = [{"start": span["output_start"], "end": span["output_end"]} for span in spans]
+        _require_whole(effective_settings, partial, "ffmpeg web preview render", clips)
+        _put_in_place(partial, output_path, {"spans": spans} if spans else None, control_callback)
     payload["status"] = "done"
     write_json_atomic(job_dir / "web_preview.json", payload)
-    copy_proxy_timeline_map(source_path, output_path, source_timeline)
     return output_path
+
+
+def _writing_to(partial: Path, command: list[Any]) -> list[str]:
+    """The command with another output file, which is its last argument."""
+    return [*(str(part) for part in command[:-1]), str(partial)]
+
+
+def _require_whole(settings: Settings, video: Path, what: str, clips: list[Any] | None = None) -> None:
+    """Raise if a video that FFmpeg has just written is not one, or is shorter than the clips it was made from."""
+    problem = video_problem(video)
+    if problem or not _valid_media_output(settings, video):
+        reason = PROBLEMS.get(problem or "unreadable")
+        raise RuntimeError(f"{what} produced an invalid or incomplete media file: {reason}. Render it again.")
+    lasts, planned = video_seconds(video), _clips_duration(clips or [])
+    if lasts and is_too_short(lasts, planned, len(clips or [])):
+        raise RuntimeError(
+            f"{what} produced an invalid or incomplete media file: it lasts {lasts:.1f} s, its clips {planned:.1f} s. "
+            "The recording may be damaged or end early. Check its last part, or drop the clips from there, and render again."
+        )
+
+
+def _put_in_place(partial: Path, output: Path, record: dict[str, Any] | None, control_callback: ControlCallback | None) -> None:
+    """Replace the last video by the finished one, unless the render was canceled in the meantime."""
+    def check() -> None:
+        if control_callback and control_callback() == "canceled":
+            raise QueueControlRequested("canceled")
+
+    check()
+    put_in_place(partial, output, record, check=check)
+
+
+def _remove_folder(path: Path) -> None:
+    """Remove a work folder of this attempt. On Windows a program that was just stopped can hold a file for a moment."""
+    for file in path.glob("*"):
+        remove_file(file)
+    shutil.rmtree(path, ignore_errors=True)
 
 
 def _run_ffmpeg_with_resource_gate(
@@ -989,13 +1067,6 @@ def _valid_media_output(settings: Settings, path: Path) -> bool:
     return result.returncode == 0 and bool(result.stdout.strip())
 
 
-def _remove_failed_output(path: Path) -> None:
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        LOGGER.warning("Could not remove incomplete render output: %s", path)
-
-
 def _render_timeout_seconds(settings: Settings, duration_seconds: float) -> int:
     duration = max(1.0, float(duration_seconds or 0.0))
     multiplier = 2.5 if rendering_uses_gpu(settings) else 8.0
@@ -1110,20 +1181,6 @@ def _refresh_web_preview(settings: Settings, job_dir: Path, *, source_path: Path
                 ],
             },
         )
-
-
-def _web_preview_source(job_dir: Path) -> Path | None:
-    for filename in ("final.mp4", "review.mp4"):
-        path = job_dir / filename
-        if _valid_web_preview_source(path):
-            return path
-    return None
-
-
-def _valid_web_preview_source(path: Path | None) -> Path | None:
-    if path and path.exists() and path.stat().st_size > 0:
-        return path
-    return None
 
 
 def _web_preview_encoding_args(settings: Settings) -> list[str]:

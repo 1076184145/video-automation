@@ -8,6 +8,7 @@ from typing import Any
 
 from .config import Settings
 from .io_utils import read_json_file
+from .video_check import is_unfinished
 
 
 TERMINAL_JOB_STATUSES = frozenset({"needs_review", "done", "failed", "canceled"})
@@ -131,7 +132,7 @@ def _intermediate_paths(job_dir: Path) -> list[Path]:
         if path.is_symlink() or not path.is_file():
             continue
         name = path.name.lower()
-        if name in INTERMEDIATE_FILE_NAMES or _is_temporary_name(name):
+        if name in INTERMEDIATE_FILE_NAMES or _is_temporary_name(name) or is_unfinished(path.relative_to(job_dir).as_posix()):
             paths.append(path)
     return sorted(paths, key=lambda path: str(path).lower())
 

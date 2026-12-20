@@ -113,7 +113,7 @@ function stateOf(job) {
   return "done";
 }
 
-/** Why there is no current video: the plan keeps nothing, or the video was made from an earlier one ("" if neither). */
+/** Why there is no current video: the plan keeps nothing, or the video is damaged or was made from an earlier plan ("" if none of them). */
 function withoutVideo(ctx) {
   if (Array.isArray(ctx.cuts?.clips) && ctx.cuts.clips.length === 0) return "cut_plan_empty";
   return earlierPlanReason(ctx.job);
@@ -165,7 +165,7 @@ export function stepperItems({ rough, finish, step, roughName = "" }) {
   }[finishState];
   const lineOf = (item, state, line) => {
     const reason = ["needs", "done"].includes(state) ? earlierPlanReason(item) : "";
-    return reason ? t(reason === "cut_plan_empty" ? "stage.line_no_clips" : "stage.line_render_again") : line;
+    return { cut_plan_empty: t("stage.line_no_clips"), render_invalid: t("stage.line_damaged"), render_outdated: t("stage.line_render_again") }[reason] || line;
   };
   return [
     { step: FLOW_ROUGH, name: t("stage.name_1"), state: roughState === "needs" ? "done" : roughState, line: lineOf(rough, roughState, roughLine), href: roughHref(1), active: step === FLOW_ROUGH, percent: percentOf(rough) },
@@ -361,13 +361,14 @@ function renderRoughStep(ctx) {
 }
 
 function renderWithoutVideo(ctx) {
-  if (withoutVideo(ctx) === "cut_plan_empty") {
+  const reason = withoutVideo(ctx);
+  if (reason === "cut_plan_empty") {
     return `
       <div class="stage-primary-copy"><b>${t("error.cut_plan_empty")}</b></div>
       <button class="button primary stage-cta" type="button" data-stage-open-workspace="review">${t("stage.review_cuts")}</button>`;
   }
   return `
-    <div class="stage-primary-copy"><b>${t("error.render_outdated")}</b></div>
+    <div class="stage-primary-copy"><b>${t(`error.${reason}`)}</b></div>
     <button class="button primary stage-cta" type="button" data-stage-rerun="render_final" ${exportBusy(ctx.job) ? "disabled" : ""}>${t("stage.render_again")}</button>`;
 }
 

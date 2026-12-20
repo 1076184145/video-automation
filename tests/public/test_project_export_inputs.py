@@ -20,9 +20,8 @@ import pytest
 from video_automation import project_exports
 from video_automation.api_job_utils import job_files
 from video_automation.project_exports import generate_project_exports
-from video_automation.render_timeline_map import write_clip_timeline_map
 
-from pipeline_support import read_json
+from pipeline_support import read_json, write_clip_timeline_map
 
 A, B = (0.0, 4.0), (10.0, 14.0)
 TEXT = [(0.5, 3.5, "first words"), (10.5, 13.5, "second words")]

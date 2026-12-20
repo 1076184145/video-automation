@@ -3,7 +3,7 @@
 A folder is brought up to date file by file. The small files (timeline, subtitles, notes) are made each time and written
 when they differ, so a corrected transcript, other clips or other subtitle settings always reach them. Videos and covers
 are copied with their times, so a copy with the size and time of the file in the job is that file, and no large video has to
-be read to find out. Nothing that the job does not have any more stays in the folder. Every file is replaced in one step,
+be read to find out. A damaged video is not copied. Nothing that the job does not have any more stays in the folder. Every file is replaced in one step,
 and the manifest is written last: after a failed or interrupted export each file is either the old or the new one, and the
 next export looks at all of them again.
 
@@ -27,7 +27,7 @@ from typing import Any
 
 from .clipped_captions import pauses_of, remap_captions
 from .config import Settings
-from .current_video import RENDER_OUTDATED_MESSAGE, preferred_video, shows_plan
+from .current_video import RENDER_INVALID_MESSAGE, RENDER_OUTDATED_MESSAGE, damage_of, preferred_video, shows_plan
 from .cuts_version import read_cuts_file_version, require_kept_clips
 from .io_utils import read_json_file, replace_file, write_json_atomic
 from .profanity import apply_replacements, censor_text
@@ -151,7 +151,7 @@ def _made_from_current(job_dir: Path, record: dict[str, Any], now: dict[str, Any
     return (
         all(made_from.get(key) == value for key, value in now.items())
         and isinstance(videos, dict)
-        and all(_identity(job_dir / name) == identity for name, identity in videos.items())
+        and all(_identity(job_dir / name) == identity and not damage_of(job_dir / name) for name, identity in videos.items())
     )
 
 
@@ -240,8 +240,8 @@ def _export_jianying(
     videos: dict[str, Any] = {}
     for name in (*_VIDEOS, *_ADDITIONS):
         source = job_dir / name
-        # A video that shows an earlier cut is left out. Without it the folder is made from the recording alone.
-        if source.is_file() and not (name in _VIDEOS and shows_plan(source, {"clips": clips}) is False):
+        # A video that is damaged or shows an earlier cut is left out. Without it the folder is made from the recording alone.
+        if source.is_file() and not (name in _VIDEOS and (damage_of(source) or shows_plan(source, {"clips": clips}) is False)):
             if name in _VIDEOS:
                 videos[name] = _identity(source)
             copied.append(_copy_file(job_dir, source, target_dir / name, force=force))
@@ -492,6 +492,8 @@ def _premiere_source_and_clips(job_dir: Path, manifest: dict[str, Any], clips: l
     fallback = preferred_video(job_dir)
     if fallback is None:
         raise RuntimeError("source media is missing and final.mp4/review.mp4 is not available")
+    if damage_of(fallback):
+        raise RuntimeError(RENDER_INVALID_MESSAGE)
     if shows_plan(fallback, {"clips": clips}) is False:
         raise RuntimeError(RENDER_OUTDATED_MESSAGE)
     duration = _duration_for_rendered(job_dir, fallback)
@@ -547,7 +549,7 @@ def _source_summary(job_dir: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     return {
         "original_path": str(source) if source else "",
         "original_exists": bool(source and source.exists()),
-        "rendered_fallback": str(fallback) if fallback else "",
+        "rendered_fallback": str(fallback) if fallback and not damage_of(fallback) else "",
     }
 
 

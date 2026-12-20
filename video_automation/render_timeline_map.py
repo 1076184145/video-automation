@@ -1,9 +1,18 @@
+"""The record beside a rendered video: which pieces of the recording it plays, and when.
+
+A record names its video by size and time, so it never speaks for another file with the same name. A new video takes the
+place of the last one only when it is complete, and its record with it (``put_in_place``).
+"""
+
 from __future__ import annotations
 
 import logging
 import math
+import os
 import re
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
+from contextlib import suppress
 from pathlib import Path
 from stat import S_ISREG
 from typing import Any
@@ -21,6 +30,8 @@ _SIDECARS = {
 # Other renders of the cut plan: translated videos, and one video for each further platform.
 _TRANSLATED = re.compile(r'final_translated_\w+\.mp4')
 _TIMING_FIELDS = ('source_start', 'source_end', 'output_start', 'output_end')
+# How long a finished video waits for another program, such as a player, to let go of the one it replaces.
+REPLACE_WAIT_SECONDS = 20.0
 
 
 def _sidecar(media: Path) -> str | None:
@@ -39,9 +50,11 @@ def timeline_map_path(media: Path) -> Path:
     return media.with_name(sidecar)
 
 
-def media_identity(media: Path) -> dict | None:
+def media_identity(media: Path, *, name: str | None = None) -> dict | None:
+    """How a record names its video. ``name`` is the one the file is going to have, if it has another one now."""
     media = Path(media)
-    if _sidecar(media) is None:
+    name = name or media.name
+    if _sidecar(media.with_name(name)) is None:
         return None
     try:
         stat = media.stat()
@@ -50,7 +63,7 @@ def media_identity(media: Path) -> dict | None:
     if not S_ISREG(stat.st_mode) or stat.st_size <= 0:
         return None
     return {
-        'name': media.name,
+        'name': name,
         'size_bytes': stat.st_size,
         'modified_at_ns': str(stat.st_mtime_ns),
     }
@@ -81,16 +94,6 @@ def _is_valid_payload(payload: Any, identity: dict) -> bool:
     return True
 
 
-def _publish(media: Path, payload: dict) -> Path | None:
-    path = timeline_map_path(media)
-    try:
-        write_json_atomic(path, payload)
-    except OSError:
-        _LOG.warning('unable to write timeline map %s', path, exc_info=True)
-        return None
-    return path
-
-
 def read_timeline_map(media: Path) -> dict | None:
     identity = media_identity(media)
     if identity is None:
@@ -99,50 +102,72 @@ def read_timeline_map(media: Path) -> dict | None:
         payload = read_json_file(timeline_map_path(media))
     except (OSError, ValueError, TypeError):
         return None
-    return payload if _is_valid_payload(payload, identity) else None
+    # While one video replaces another, and after a program that ended in that moment, the file holds the records of both.
+    for record in (payload, (payload or {}).get('previous')):
+        if _is_valid_payload(record, identity):
+            return {key: value for key, value in record.items() if key != 'previous'}
+    return None
 
 
 def final_video_is_vertical(job_dir: Path) -> bool | None:
     """The layout the final video was last rendered in, also after saved edits removed that video; None if not recorded."""
-    vertical = (read_json_file(timeline_map_path(Path(job_dir) / 'final.mp4')) or {}).get('vertical')
+    final = Path(job_dir) / 'final.mp4'
+    vertical = (read_timeline_map(final) or read_json_file(timeline_map_path(final)) or {}).get('vertical')
     return vertical if isinstance(vertical, bool) else None
 
 
-def write_clip_timeline_map(media: Path, clips: Iterable[dict[str, Any]], *, vertical: bool | None = None) -> Path | None:
-    identity = media_identity(media)
-    if identity is None:
-        return None
+def clip_record(clips: Iterable[dict[str, Any]], *, vertical: bool | None = None) -> dict[str, Any]:
+    """What the record of a video made from these clips says about them."""
+    record: dict[str, Any] = {'spans': [_span_to_dict(span) for span in timeline_spans(clips)]}
+    return record if vertical is None else {**record, 'vertical': vertical}
+
+
+def put_in_place(finished: Path, output: Path, record: dict[str, Any] | None, *, check: Callable[[], None] = lambda: None) -> None:
+    """Make a finished video the one named ``output``, and ``record`` the record of its clips (None if they are not known).
+
+    Two files cannot be replaced in one step. The new record is written first and keeps the one of the video that is still
+    there, so the video in place is described by its own record at any moment. If the video cannot be replaced, the last
+    one stays, with its record. ``check`` is called while waiting and can raise to give up."""
+    with suppress(PermissionError), finished.open('r+b') as handle:
+        os.fsync(handle.fileno())  # its content is on the disk before it takes the place of a good video
+    if record is None:
+        _replace(finished, output, check)  # the record of the last video does not fit this one, so nothing is claimed
+        return
+    path = timeline_map_path(output)
+    payload = {'version': 1, 'media': media_identity(finished, name=output.name), **record}
+    previous = read_timeline_map(output)
+    before = path.read_bytes() if path.exists() else None
     try:
-        spans = [_span_to_dict(span) for span in timeline_spans(clips)]
-        if not spans:
-            return None
-        payload = {'version': 1, 'media': identity, 'spans': spans}
-        if vertical is not None:
-            payload['vertical'] = vertical
-        return _publish(media, payload)
-    except (OSError, TypeError, ValueError, AttributeError, KeyError):
-        _LOG.warning('unable to build timeline map for %s', media, exc_info=True)
-        return None
+        write_json_atomic(path, {**payload, 'previous': previous} if previous else payload)
+        _replace(finished, output, check)
+    except BaseException as exc:
+        with suppress(OSError):
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(before)
+        if isinstance(exc, OSError):
+            raise RuntimeError(f'The finished {output.name} could not be saved: {exc.strerror}. The last video was kept.') from exc
+        raise
+    identity = media_identity(output)  # some network drives round the time of a file
+    if identity is not None and (previous or identity != payload['media']):
+        try:
+            write_json_atomic(path, {**payload, 'media': identity})
+        except OSError:
+            _LOG.warning('unable to update timeline map %s', path, exc_info=True)
 
 
-def copy_proxy_timeline_map(
-    source: Path, output: Path, source_map: dict | None
-) -> Path | None:
-    source = Path(source)
-    output = Path(output)
-    if output.name != 'web_preview.mp4' or source.name not in {'review.mp4', 'final.mp4'}:
-        return None
-    if source.parent.resolve() != output.parent.resolve():
-        return None
-    source_identity = media_identity(source)
-    output_identity = media_identity(output)
-    if source_identity is None or output_identity is None:
-        return None
-    if not _is_valid_payload(source_map, source_identity):
-        return None
-    payload = {
-        'version': 1,
-        'media': output_identity,
-        'spans': source_map['spans'],
-    }
-    return _publish(output, payload)
+def _replace(finished: Path, output: Path, check: Callable[[], None]) -> None:
+    deadline = time.monotonic() + REPLACE_WAIT_SECONDS
+    while True:
+        try:
+            os.replace(finished, output)
+            return
+        except PermissionError as exc:  # on Windows, as long as another program has the last video open
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f'{output.name} is open in another program, so the new video could not replace it. '
+                    'The last video was kept. Close that program and render again.'
+                ) from exc
+        check()
+        time.sleep(0.2)

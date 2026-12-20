@@ -28,7 +28,7 @@ if str(ROOT) not in sys.path:
 
 from pipeline_support import FAKED_STEPS, PROCESS_OPTIONS, FakeMedia, job_logger  # noqa: E402
 
-from video_automation import config, pipeline_executor  # noqa: E402
+from video_automation import config, pipeline_executor, video_check  # noqa: E402
 from video_automation.jobs import Job  # noqa: E402
 
 FORBID_SKIPS_ENV = "VA_TESTS_FORBID_SKIPS"
@@ -43,6 +43,7 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "native: needs the video_automation_native extension (deselect with -m 'not native' in a fallback run)",
     )
+    config.addinivalue_line("markers", "real_videos: the video files of the test are checked like those of a job")
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -70,6 +71,21 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     skipped = reporter.stats.get("skipped", []) if reporter is not None else []
     if _skips_forbidden() and skipped and session.exitstatus == 0:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.fixture(autouse=True)
+def placeholder_videos(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Most tests write a few words where a video belongs, so a file that cannot be opened passes for a whole one. Tests
+    about damaged files are marked ``real_videos``."""
+    if request.node.get_closest_marker("real_videos"):
+        return
+    inspect = video_check._inspected
+
+    def inspected(*file: Any) -> tuple[str | None, float | None]:
+        problem, seconds = inspect(*file)
+        return (None, None) if problem == "unreadable" else (problem, seconds)
+
+    monkeypatch.setattr(video_check, "_inspected", inspected)
 
 
 @pytest.fixture

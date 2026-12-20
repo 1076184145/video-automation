@@ -1,10 +1,12 @@
-"""Whether a job's rendered video still shows the clips its cut plan keeps.
+"""Whether a job's rendered video is whole, and still shows the clips its cut plan keeps.
 
-A new plan does not remove the video of the last one: rerunning "Plan cuts", or stopping a run before its render begins,
-leaves it in the job folder. What a video shows is proved only by its timeline map (``render_timeline_map``): the pieces of the recording it
-plays, in their order. That the file exists, is new or has the right duration proves nothing. A video is refused when it is
-known to show other clips. When that cannot be told it is used as before: videos of older versions and copied files have no
-valid map, and imported jobs may have no plan.
+A new plan does not remove the video of the last one: rerunning "Plan cuts", or stopping the render that follows it, leaves
+it in the job folder. What a video shows is proved only by its timeline map (``render_timeline_map``): the pieces of the
+recording it plays, in their order. That the file exists, is new or has the right duration proves nothing. A video is refused
+when it is known to show other clips. When that cannot be told it is used as before: videos of older versions and copied
+files have no valid map, and imported jobs may have no plan.
+
+A damaged file is another matter (``video_check``): it is no video to deliver, whatever is known about its clips.
 """
 
 from __future__ import annotations
@@ -15,8 +17,10 @@ from typing import Any
 from .cuts_version import read_cuts_snapshot, require_kept_clips
 from .render_timeline_map import read_timeline_map
 from .timeline_mapping import kept_clips, timeline_spans
+from .video_check import video_problem
 
 RENDER_OUTDATED_MESSAGE = "The video does not match the current clips. Render it again."
+RENDER_INVALID_MESSAGE = "The video file is damaged or incomplete. Render it again."
 
 
 def source_spans(cuts: dict[str, Any]) -> list[tuple[float, float]]:
@@ -36,12 +40,19 @@ def shows_plan(video: Path, cuts: dict[str, Any] | None) -> bool | None:
     return source_spans(cuts) == [(span["source_start"], span["source_end"]) for span in rendered["spans"]]
 
 
+def damage_of(video: Path) -> str | None:
+    """Why the video file is not whole (a key of ``video_check.PROBLEMS``), or None if nothing is known against it. A video
+    with a record of its clips also has to last as long as they do."""
+    spans = (read_timeline_map(video) or {}).get("spans") or []
+    return video_problem(video, seconds=spans[-1]["output_end"] if spans else None, clips=len(spans))
+
+
 def preferred_video(job_dir: Path) -> Path | None:
     """The video a job delivers: final.mp4, or review.mp4 when there is none. A newer review.mp4 does not stand in for
-    an outdated final.mp4, which is what people publish."""
+    an outdated or damaged final.mp4, which is what people publish."""
     for name in ("final.mp4", "review.mp4"):
         path = job_dir / name
-        if path.exists() and path.stat().st_size > 0:
+        if path.is_file():
             return path
     return None
 
@@ -60,10 +71,18 @@ def video_is_outdated(job_dir: Path) -> bool:
     return video is not None and shows_plan(video, readable_plan(job_dir)) is False
 
 
+def video_is_damaged(job_dir: Path) -> bool:
+    """Whether the video the job would deliver is known to be broken or incomplete."""
+    video = preferred_video(job_dir)
+    return video is not None and damage_of(video) is not None
+
+
 def require_current_video(job_dir: Path) -> Path | None:
     """The video to deliver (None if nothing is rendered). Raises when the plan keeps nothing, or when the video is known
-    to show other clips than it keeps."""
+    to be damaged or to show other clips than it keeps."""
     require_kept_clips(job_dir)
+    if video_is_damaged(job_dir):
+        raise RuntimeError(RENDER_INVALID_MESSAGE)
     if video_is_outdated(job_dir):
         raise RuntimeError(RENDER_OUTDATED_MESSAGE)
     return preferred_video(job_dir)

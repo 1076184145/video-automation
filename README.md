@@ -183,7 +183,7 @@ Speech models may download and initialize on first use. Later jobs reuse local m
 
 **A running job does not stop immediately after I click Cancel**
 
-Cancellation is cooperative: the job first changes to **Canceling** while the active transcription or render subprocess is terminated and its resources are released. If the app was interrupted, restart it and use the recovery or delete action shown for the stale job.
+Cancellation is cooperative: the job first changes to **Canceling** while the active transcription or render subprocess is terminated and its resources are released. The last finished video stays in place until a new render is complete. If the app was interrupted, restart it and use the recovery or delete action shown for the stale job.
 
 **CUDA or GPU processing fails**
 

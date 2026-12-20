@@ -9,7 +9,14 @@ from typing import Any, Callable
 
 from .automation import AutomationRepository
 from .credentials import SystemCredentialStore
-from .current_video import RENDER_OUTDATED_MESSAGE, readable_plan, source_spans, video_is_outdated
+from .current_video import (
+    RENDER_INVALID_MESSAGE,
+    RENDER_OUTDATED_MESSAGE,
+    readable_plan,
+    source_spans,
+    video_is_damaged,
+    video_is_outdated,
+)
 from .cuts_version import EMPTY_CUT_PLAN_MESSAGE, has_empty_cut_plan
 from .library import LibraryRepository
 from .job_options import is_command, with_records
@@ -192,10 +199,14 @@ def outdated_video_error(job_dir: Path) -> dict[str, Any] | None:
     """Why the job's video cannot be delivered as the result of its cut plan; None if nothing is known against it."""
     if has_empty_cut_plan(job_dir):
         return empty_cut_plan_error()
-    if not video_is_outdated(job_dir):
+    damaged = video_is_damaged(job_dir)
+    if not damaged and not video_is_outdated(job_dir):
         return None
-    if not source_spans(readable_plan(job_dir) or {}):  # every clip is dropped: rendering again would fail
+    plan = readable_plan(job_dir)
+    if plan is not None and not source_spans(plan):  # every clip is dropped: rendering again would fail
         return empty_cut_plan_error()
+    if damaged:
+        return structured_error("render_invalid", RENDER_INVALID_MESSAGE, action="rerun_render")
     return structured_error("render_outdated", RENDER_OUTDATED_MESSAGE, action="rerun_render")
 
 

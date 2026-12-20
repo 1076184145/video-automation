@@ -37,6 +37,7 @@ import {
 export function earlierFilesNote(job) {
   const reasons = new Set([...earlierPlanFiles(job).values()].map((file) => file.earlier_reason || "cut_plan_empty"));
   if (reasons.has("cut_plan_empty")) return "download.earlier_note";
+  if (reasons.has("render_invalid")) return "download.earlier_invalid_note";
   return reasons.has("render_outdated") ? "download.earlier_video_note" : "download.earlier_text_note";
 }
 

@@ -22,9 +22,9 @@ import pytest
 from video_automation import project_exports, publish, render, segments
 from video_automation.api import _execute_managed_job_command, create_server
 from video_automation.cuts_version import cut_write_if_current, read_cuts_file_version
-from video_automation.render_timeline_map import timeline_map_path, write_clip_timeline_map
+from video_automation.render_timeline_map import timeline_map_path
 
-from pipeline_support import read_json
+from pipeline_support import read_json, write_clip_timeline_map
 
 
 def clip(start: float, end: float, keep: bool = True) -> dict[str, Any]:

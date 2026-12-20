@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from .current_video import preferred_video, shows_plan, source_spans
+from .current_video import damage_of, preferred_video, shows_plan, source_spans
 from .cuts import summarize_words
 from .cuts_version import read_cuts_snapshot
 from .events import publish_event
@@ -20,6 +20,7 @@ from .queue_worker import process_is_alive
 from .segments import current_segments
 from .subtitle_translation import translation_problem
 from .transcript_edits import with_word_times
+from .video_check import is_unfinished
 
 
 TERMINAL_JOB_STATUSES = frozenset({"needs_review", "done", "failed", "canceled"})
@@ -174,6 +175,8 @@ _CUT_PLAN_OUTPUT = re.compile(
     r"|segments_manifest\.json|publish_package\.json|publish_extension_manifest\.json|project_export_manifest\.json"
     r"|(segments|variants|publish_packages|project_exports)/.+"
 )
+# What that output is made from, and the one rendered video that is not.
+_OUTPUT_SOURCES = ("cuts.json", "transcript.json", "highlight.mp4")
 _VIDEO_OF_THE_PLAN = re.compile(r"((?:final|review|web_preview|final_translated_\w+|variants/\w+))(?:\.mp4|_timeline_map\.json)")
 _TRANSLATED_FILE = re.compile(r"(final|transcript|subtitles)_translated_(zh|en|ko|ja)(?:_clipped|_timeline_map)?\.\w+")
 _EXPORT_FILE = re.compile(r"project_exports/(premiere|jianying)(?:_package)?/.+")
@@ -185,22 +188,24 @@ _PACKAGE_FILE = re.compile(r"publish_package\.json|publish_extension_manifest\.j
 def _earlier_output(job_dir: Path, outputs: tuple[tuple[str, int, int], ...]) -> dict[str, str]:
     """Which output does not belong to the clips the cut plan keeps now, and why: ``cut_plan_empty``, ``render_outdated``,
     or ``export_outdated`` for a project folder of another plan, transcript or video while the job's video is current.
+    A video file that is damaged is ``render_invalid``, also when there is no plan.
 
-    ``outputs`` holds the name, time and size of cuts.json and transcript.json and of every file made from the plan.
+    ``outputs`` holds the name, time and size of the files in _OUTPUT_SOURCES and of every file made from the plan.
     Listings ask for every job each time; the files are read again only after one of them changed.
     """
     written = {name: modified_at_ns for name, modified_at_ns, _ in outputs}
+    damaged = {name: "render_invalid" for name in written if name.endswith(".mp4") and damage_of(job_dir / name)}
     try:
         cuts = read_cuts_snapshot(job_dir).cuts
     except ValueError:
-        return {}
+        return damaged
     if cuts is None or "cuts.json" not in written:
-        return {}
-    output = [name for name in written if name not in ("cuts.json", "transcript.json")]
+        return damaged
+    output = [name for name in written if name not in _OUTPUT_SOURCES]
     if cuts.get("clips") == []:
-        return dict.fromkeys(output, "cut_plan_empty")
+        return {**damaged, **dict.fromkeys(output, "cut_plan_empty")}
     video = preferred_video(job_dir)
-    outdated = video is not None and shows_plan(video, cuts) is False
+    outdated = video is not None and (video.name in damaged or shows_plan(video, cuts) is False)
 
     def after_the_plan(name: str) -> bool:
         return written[name] >= written["cuts.json"]
@@ -231,12 +236,12 @@ def _earlier_output(job_dir: Path, outputs: tuple[tuple[str, int, int], ...]) ->
         return known if known is not None else (video is not None and not outdated) or after_the_plan(name)
 
     if not source_spans(cuts):
-        return {name: "cut_plan_empty" for name in output if not is_current(name)}
+        return {**damaged, **{name: "cut_plan_empty" for name in output if not is_current(name)}}
 
     def reason(name: str) -> str:
         return "render_outdated" if outdated or not name.startswith("project_export") else "export_outdated"
 
-    return {name: reason(name) for name in output if not is_current(name)}
+    return {**{name: reason(name) for name in output if not is_current(name)}, **damaged}
 
 
 @lru_cache(maxsize=4096)
@@ -262,8 +267,9 @@ def _outdated_translations(job_dir: Path, files: tuple[tuple[str, int, int], ...
 
 
 def job_files(job_dir: Path) -> list[dict[str, Any]]:
-    """The files of a job. Output that was made from other clips than the plan keeps now, or from another text, has
-    ``from_earlier_plan`` set, and ``earlier_reason`` (see ``_earlier_output`` and ``_outdated_translations``)."""
+    """The files of a job, without videos that are still being written. Output that was made from other clips than the plan
+    keeps now, or from another text, and damaged videos have ``from_earlier_plan`` set, and ``earlier_reason`` (see
+    ``_earlier_output`` and ``_outdated_translations``)."""
     if not job_dir.exists():
         return []
     files: list[dict[str, Any]] = []
@@ -272,13 +278,15 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
     # entry that vanished after it was listed is skipped, instead of failing the whole listing.
     listed = [Path(folder) / name for folder, _subfolders, names in os.walk(job_dir) for name in names]
     for path in sorted(listed):
+        relative_name = str(path.relative_to(job_dir)).replace("\\", "/")
+        if is_unfinished(relative_name):
+            continue
         try:
             if not path.is_file():
                 continue
             stat = path.stat()
         except FileNotFoundError:
             continue
-        relative_name = str(path.relative_to(job_dir)).replace("\\", "/")
         files.append({
             "name": relative_name,
             "path": str(path),
@@ -288,7 +296,7 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
         })
     outputs = tuple(
         (file["name"], int(file["modified_at_ns"]), file["size_bytes"]) for file in files
-        if file["name"] in ("cuts.json", "transcript.json") or _CUT_PLAN_OUTPUT.fullmatch(file["name"])
+        if file["name"] in _OUTPUT_SOURCES or _CUT_PLAN_OUTPUT.fullmatch(file["name"])
     )
     translations = tuple(
         (file["name"], int(file["modified_at_ns"]), file["size_bytes"]) for file in files

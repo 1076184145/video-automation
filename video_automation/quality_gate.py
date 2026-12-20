@@ -9,7 +9,7 @@ from typing import Any
 from .clip_evaluator import clip_windows_fingerprint
 from .clip_operations import clip_windows_from_payload
 from .clip_state import ClipQualityReport
-from .current_video import RENDER_OUTDATED_MESSAGE, shows_plan
+from .current_video import RENDER_INVALID_MESSAGE, RENDER_OUTDATED_MESSAGE, damage_of, preferred_video, shows_plan
 from .cuts_version import has_empty_cut_plan
 
 
@@ -142,11 +142,12 @@ def _check_cut_plan(context: _GateContext) -> None:
 
 
 def _check_render(context: _GateContext) -> None:
-    output = context.root / "final.mp4"
-    if not output.is_file():
-        output = context.root / "review.mp4"
-    if not output.is_file() or output.stat().st_size < 1:
+    output = preferred_video(context.root)
+    if output is None:
         context.blocking.append(_item("render_missing", "A final or review video is required."))
+        return
+    if damage_of(output):
+        context.blocking.append(_item("render_invalid", RENDER_INVALID_MESSAGE))
         return
     current = shows_plan(output, context.cuts)
     if current is False or (current is None and context.short_clips_confirmed):

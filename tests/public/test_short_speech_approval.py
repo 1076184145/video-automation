@@ -22,9 +22,8 @@ from video_automation.api import create_server
 from video_automation.clip_evaluator import ExcludedWindow, evaluate_clip_windows, transcript_word_windows
 from video_automation.clip_refinement import refine_clip_boundaries
 from video_automation.clip_state import ClipWindow
-from video_automation.render_timeline_map import write_clip_timeline_map
 
-from pipeline_support import read_json
+from pipeline_support import read_json, write_clip_timeline_map
 
 DURATION = 30.0
 # "Yes." is heard at 8.787-9.257 s, between two long pauses, and timed at 9.26-9.80 s.
