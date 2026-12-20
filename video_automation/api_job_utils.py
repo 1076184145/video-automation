@@ -223,8 +223,12 @@ def _earlier_output(job_dir: Path, outputs: tuple[tuple[str, int, int], ...]) ->
             known = True if True in exports.values() else False if None not in exports.values() else None
         if match := _VIDEO_OF_THE_PLAN.fullmatch(name):
             known = shows_plan(job_dir / f"{match[1]}.mp4", cuts)
+            # Saving the clips or the transcript removes final.mp4 and review.mp4, but not the copies and versions of them,
+            # which show the words from before the save. (A translated video is compared with its translation.)
+            if video is None and not match[1].startswith("final_translated_"):
+                known = known is not False and after_the_plan(name)
         # Without a record of its own, only what was written after the clips changed can belong to them.
-        return known if known is not None else not outdated or after_the_plan(name)
+        return known if known is not None else (video is not None and not outdated) or after_the_plan(name)
 
     if not source_spans(cuts):
         return {name: "cut_plan_empty" for name in output if not is_current(name)}

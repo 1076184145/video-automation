@@ -396,6 +396,34 @@ def test_a_package_is_not_offered_after_saved_cuts_removed_its_video(settings, j
     assert marked(api, job) >= {"publish_package.json", "segments_manifest.json", "segments/douyin_part_01.mp4"}
 
 
+@pytest.mark.parametrize("saved", ["transcript", "cuts"])
+@pytest.mark.parametrize("mapped", [True, False])
+def test_the_browser_copy_of_a_video_that_a_save_removed_is_not_current(settings, job, api, saved, mapped):
+    """Saving a correction or other clips removes final.mp4. Its small copy and the platform versions stay in the folder: they
+    show the words and the clips from before the save, also where their timeline map still fits the plan, or is missing."""
+    write_plan(job.job_dir, [A], invalid_segments=[], highlight_signals={"scene_count": 0, "scenes": []})
+    copies = ["web_preview.mp4", "variants/bilibili.mp4"]
+    for name in copies:
+        video = render_video(job.job_dir, [A], name)
+        if not mapped:
+            timeline_map_path(video).unlink()
+    (job.job_dir / "web_preview.json").write_text("{}", encoding="utf-8")
+    copies.append("web_preview.json")
+    assert not marked(api, job)
+    if saved == "transcript":
+        status, body = api("POST", f"/jobs/{job.job_dir.name}/transcript", {"segments": [{"start": 0.5, "end": 1.0, "text": "Hullo"}]})
+    else:
+        _, version = api("GET", f"/jobs/{job.job_dir.name}/cuts")
+        status, body = api("POST", f"/jobs/{job.job_dir.name}/cuts", {"expected_version": version["cuts_version"], "clips": [B]})
+    assert status in (200, 202), body
+    assert not (job.job_dir / "final.mp4").exists()
+    assert marked(api, job) >= set(copies)
+
+    render_video(job.job_dir, [A if saved == "transcript" else B])
+    render_video(job.job_dir, [A if saved == "transcript" else B], "web_preview.mp4")
+    assert not marked(api, job) & {"final.mp4", "web_preview.mp4"}
+
+
 # ----- project files -----
 
 def export(settings, job, **payload: Any) -> dict[str, Any]:
