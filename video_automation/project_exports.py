@@ -10,6 +10,7 @@ from typing import Any
 
 from .clipped_captions import pauses_of, remap_captions
 from .config import Settings
+from .cuts_version import read_cuts_file_version, require_kept_clips
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .profanity import apply_replacements, censor_text
 from .timeline_mapping import frame_number, project_frame_spans, timeline_spans
@@ -27,10 +28,14 @@ def generate_project_exports(
     force: bool = False,
 ) -> dict[str, Any]:
     selected = _normalize_targets(targets)
+    require_kept_clips(job_dir)
     manifest_path = job_dir / "project_export_manifest.json"
+    cuts_version = read_cuts_file_version(job_dir)
     if manifest_path.exists() and not force:
         cached = read_json_file(manifest_path)
-        if isinstance(cached, dict) and _manifest_satisfies(cached, selected, include_clips):
+        # Files exported for other cuts, or by a version that did not note them, are written again.
+        force = not isinstance(cached, dict) or cached.get("cuts_version") != cuts_version
+        if not force and _manifest_satisfies(cached, selected, include_clips):
             return cached
 
     cuts = read_json_file(job_dir / "cuts.json") or {}
@@ -61,6 +66,7 @@ def generate_project_exports(
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "targets": selected,
         "include_clips": include_clips,
+        "cuts_version": cuts_version,
         "source_media": _source_summary(job_dir, media_manifest),
         "exports": exports,
         "errors": errors,

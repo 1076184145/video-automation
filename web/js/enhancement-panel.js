@@ -1,7 +1,7 @@
 import { API } from "./api.js";
 import { renderAiDisclosure } from "./ai-disclosure.js";
 import { fileIcon } from "./download-section.js";
-import { t } from "./i18n.js";
+import { localizedErrorMessage, t } from "./i18n.js";
 import { providerErrorMessageKey } from "./provider-errors.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { escapeHtml, formatTime } from "./utils.js";
@@ -412,7 +412,7 @@ async function runEnhancement(button, action, reload, successKey) {
     await reload();
   } catch (error) {
     const messageKey = providerErrorMessageKey(error.message);
-    const message = messageKey ? t(messageKey) : error.message;
+    const message = messageKey ? t(messageKey) : localizedErrorMessage(error);
     setEnhancementMessage(escapeHtml(message), true);
     showToast(message, "error");
   } finally {

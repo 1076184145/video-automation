@@ -7,8 +7,9 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
+from .cuts_version import require_kept_clips
 from .io_utils import read_json_file, write_json_atomic
-from .plans import PLATFORM_PRESETS, _preferred_video
+from .plans import PLATFORM_PRESETS, _preferred_video, file_record, made_from
 
 
 MAX_PLATFORM_SEGMENTS = 1000
@@ -21,9 +22,13 @@ def generate_platform_segments(
     platforms: list[str] | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
+    require_kept_clips(job_dir)
     source = _preferred_video(job_dir)
     if source is None:
         raise RuntimeError("final.mp4 or review.mp4 is required before generating segments")
+    reusable = set() if force else {
+        (segment.get("file"), segment.get("start"), segment.get("end")) for segment in _listed_segments(current_segments(job_dir, source))
+    }
     selected = _normalize_platforms(platforms or list(settings.export_platforms))
     duration = _probe_duration(settings, source)
     if duration <= 0:
@@ -37,6 +42,7 @@ def generate_platform_segments(
         "status": "ready",
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "source_video": str(source),
+        "source": file_record(source),
         "duration_seconds": round(duration, 3),
         "platforms": [],
     }
@@ -47,15 +53,17 @@ def generate_platform_segments(
         segments = []
         for index, (start, end) in enumerate(ranges, start=1):
             output = output_dir / f"{platform}_part_{index:02d}.mp4"
-            if force or not output.exists() or output.stat().st_size == 0:
-                _copy_segment(settings, source, output, start, end - start)
-            segments.append({
+            segment = {
                 "index": index,
                 "file": str(output.relative_to(job_dir)),
                 "start": round(start, 3),
                 "end": round(end, 3),
                 "duration": round(end - start, 3),
-            })
+            }
+            listed = (segment["file"], segment["start"], segment["end"]) in reusable
+            if not listed or not output.exists() or output.stat().st_size == 0:
+                _copy_segment(settings, source, output, start, end - start)
+            segments.append(segment)
         manifest["platforms"].append({
             "name": platform,
             "resolution": preset.get("resolution", "source"),
@@ -65,6 +73,35 @@ def generate_platform_segments(
         })
     write_json_atomic(job_dir / "segments_manifest.json", manifest)
     return manifest
+
+
+def current_segments(job_dir: Path, video: Path) -> dict[str, Any]:
+    """The segment list, if its segments were cut from this video and not from an earlier render; else empty."""
+    manifest = read_json_file(job_dir / "segments_manifest.json")
+    if not isinstance(manifest, dict):
+        return {}
+    if "source" in manifest:
+        return manifest if made_from(manifest["source"], video) else {}
+    # Older lists do not describe the video. Segments cut from it are newer than it.
+    try:
+        parts = [job_dir / str(segment["file"]).replace("\\", "/") for segment in _listed_segments(manifest)]
+        rendered = video.stat().st_mtime_ns
+        current = bool(parts) and all(part.stat().st_mtime_ns >= rendered for part in parts)
+    except (KeyError, OSError):
+        return {}
+    name = str(manifest.get("source_video") or "").replace("\\", "/").rsplit("/", 1)[-1]
+    return manifest if current and name == video.name else {}
+
+
+def _listed_segments(manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    platforms = manifest.get("platforms")
+    return [
+        segment
+        for platform in (platforms if isinstance(platforms, list) else [])
+        if isinstance(platform, dict) and isinstance(platform.get("segments"), list)
+        for segment in platform["segments"]
+        if isinstance(segment, dict)
+    ]
 
 
 def _normalize_platforms(platforms: list[str]) -> list[str]:

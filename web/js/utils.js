@@ -104,10 +104,14 @@ export function stageForStatus(status) {
   return STATUS_TO_STAGE[status] || "";
 }
 
+/** The job's current files. Output of an earlier cut plan, which the server marks, is not current. */
 export function fileMap(job) {
-  const map = new Map();
-  for (const file of job.files || []) map.set(file.name, file);
-  return map;
+  return new Map((job.files || []).filter((file) => !file.from_earlier_plan).map((file) => [file.name, file]));
+}
+
+/** Output of an earlier plan that the job folder still holds while the present plan keeps no clips. */
+export function earlierPlanFiles(job) {
+  return new Map((job.files || []).filter((file) => file.from_earlier_plan).map((file) => [file.name, file]));
 }
 
 /** A job file's modification time in nanoseconds, or null when the server does not send one. */

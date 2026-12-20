@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .cuts_version import has_empty_cut_plan
 from .events import publish_event
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .jobs import Job, load_job
@@ -148,9 +151,31 @@ def safe_int(value: Any) -> int | None:
         return None
 
 
+# Everything made from the cut plan. The rest comes from the recording or its transcript, or has a plan of its own
+# (highlight.mp4).
+_CUT_PLAN_OUTPUT = re.compile(
+    r"(final|review|web_preview)(\.mp4|_timeline_map\.json)|final_translated_\w+\.mp4|web_preview\.json"
+    r"|(final_)?render_preview\.json|render_review\.ps1|subtitles_clipped(_\w+)?\.ass|subtitles_translated_\w+_clipped\.ass"
+    r"|segments_manifest\.json|publish_package\.json|publish_extension_manifest\.json|project_export_manifest\.json"
+    r"|(segments|variants|publish_packages|project_exports)/.+"
+)
+
+
+@lru_cache(maxsize=4096)
+def _keeps_nothing(job_dir: Path, _modified_at_ns: int, _size: int) -> bool:
+    """Listings ask for every job each time; the plan is read again only after it changed."""
+    return has_empty_cut_plan(job_dir)
+
+
 def job_files(job_dir: Path) -> list[dict[str, Any]]:
+    """The files of a job. While its plan keeps nothing, output of an earlier plan has ``from_earlier_plan`` set."""
     if not job_dir.exists():
         return []
+    try:
+        plan = (job_dir / "cuts.json").stat()
+        outdated = _keeps_nothing(job_dir, plan.st_mtime_ns, plan.st_size)
+    except OSError:
+        outdated = False
     files: list[dict[str, Any]] = []
     # Jobs change while they are listed: atomic writes rename their temp files into place and renders
     # remove their work folders. os.walk skips a folder that is gone by the time it is read, and an
@@ -170,6 +195,7 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
             "size_bytes": stat.st_size,
             "modified_at": int(stat.st_mtime),
             "modified_at_ns": str(stat.st_mtime_ns),
+            **({"from_earlier_plan": True} if outdated and _CUT_PLAN_OUTPUT.fullmatch(relative_name) else {}),
         })
     return files
 

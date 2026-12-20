@@ -24,6 +24,7 @@ import { renderRevisionHistory } from "./revision-history.js";
 import {
   STAGES,
   basename,
+  earlierPlanFiles,
   escapeHtml,
   formatDate,
   formatTime,
@@ -335,7 +336,7 @@ export function updateJobDetailView(
 
   safeRenderHtml("section-covers", () => renderCovers(basename(job.job_dir), files, payload.cover, manifest, cuts, transcript, payload.health));
   safeRenderHtml("section-enhancements", () => renderEnhancements(basename(job.job_dir), files, payload));
-  safeRenderHtml("section-downloads", () => renderDownloadsSection(basename(job.job_dir), files));
+  safeRenderHtml("section-downloads", () => renderDownloadsSection(basename(job.job_dir), files, earlierPlanFiles(job)));
 
   safeHtml("section-meta", `
     <div class="meta">${t("common.created")}: ${escapeHtml(formatDate(job.created_at))} · ${t("common.duration")}: ${formatTime(manifest.duration_seconds || cuts.duration_seconds || 0)}</div>

@@ -18,7 +18,7 @@ import {
   jobFlow,
   roughCutPayload,
 } from "./flow.js";
-import { t } from "./i18n.js";
+import { localizedErrorMessage, t } from "./i18n.js";
 import { icon } from "./icons.js";
 import { renderJobError } from "./job-actions.js";
 import { setButtonLoading, showToast } from "./toast.js";
@@ -731,7 +731,7 @@ export function bindStagePath(root, { getContext, reload, rerender: repaintStage
       await refresh();
       pollWhileBusy();
     } catch (error) {
-      showToast(`${t("stage.export_failed")} ${error.message || ""}`, "error");
+      showToast(`${t("stage.export_failed")} ${localizedErrorMessage(error)}`, "error");
     } finally {
       if (button.isConnected) setButtonLoading(button, false);
     }

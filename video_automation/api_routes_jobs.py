@@ -43,6 +43,7 @@ from .jobs import Job, flow_job_payload, list_jobs, load_job, safe_job_dir
 from .library import new_revision_id
 from .library_api import (
     delete_job_records,
+    empty_cut_plan_error,
     evaluate_job_quality,
     job_library_fields,
     job_library_fields_map,
@@ -65,6 +66,10 @@ from .subtitles import generate_ass_subtitles, generate_clipped_ass_subtitles
 
 
 RERUN_STATUS = frozenset(PIPELINE_STAGE_SPECS)
+# The other commands work from the recording, its transcript or a plan of their own (highlights).
+COMMANDS_USING_KEPT_CLIPS = frozenset({
+    "generate_publish_package", "generate_segments", "generate_project_export", "render_translated_subtitles",
+})
 
 # A rough-cut draft is one bounded text request. It may only drop whole kept occurrences; the remainder keeps
 # its saved order, times and keep flags, so no edited clip content is sent or changed.
@@ -832,8 +837,8 @@ class JobRoutes:
                 status=409,
             )
             return None
-        if command in {"generate_project_export", "render_translated_subtitles"} and has_empty_cut_plan(job.job_dir):
-            self._json({"error": "No clips to render or export. Review the cuts first."}, status=409)
+        if command in COMMANDS_USING_KEPT_CLIPS and has_empty_cut_plan(job.job_dir):
+            self._json(empty_cut_plan_error(), status=409)
             return None
         payload = {
             "path": str(job.source_path),

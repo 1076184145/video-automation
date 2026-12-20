@@ -295,6 +295,7 @@ export const zh = {
   "quality.check.audio_loudness_missing": "缺少音量响度数据，发布前请试听确认。",
   "quality.check.audio_loudness": "音量响度超出设定范围。",
   "quality.check.audio_loudness_ok": "音量响度符合设定范围。",
+  "error.cut_plan_empty": "剪辑单没有保留任何片段，请先检查剪辑。",
   "error.quality_gate_failed": "请先处理所有质量检查阻塞项，再通过审核。",
   "preferences.title": "本地偏好",
   "preferences.note": "只根据你的明确修改在本机统计，不上传，也不改写历史任务。",
@@ -818,7 +819,9 @@ Object.assign(zh, {
   "download.group_covers": "封面",
   "download.group_project": "工程文件",
   "download.group_audio": "音频",
-  "download.group_debug": "调试数据"
+  "download.group_debug": "调试数据",
+  "download.group_earlier": "来自之前的剪辑单",
+  "download.earlier_note": "当前剪辑单没有保留任何片段。以下文件由之前的剪辑单生成，仅保留作参考。"
 });
 
 Object.assign(zh, {

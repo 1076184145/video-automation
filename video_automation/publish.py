@@ -6,8 +6,10 @@ from typing import Any
 from urllib.parse import quote
 
 from .config import Settings
+from .cuts_version import require_kept_clips
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
-from .plans import PLATFORM_PRESETS, _preferred_video
+from .plans import PLATFORM_PRESETS, _preferred_video, file_record, made_from
+from .segments import current_segments
 
 
 def generate_publish_package(
@@ -17,17 +19,18 @@ def generate_publish_package(
     platforms: list[str] | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
+    require_kept_clips(job_dir)
     output_path = job_dir / "publish_package.json"
-    if output_path.exists() and not force:
-        cached = read_json_file(output_path)
-        if cached is not None:
-            return cached
     video = _preferred_video(job_dir)
     if video is None:
         raise RuntimeError("final.mp4 or review.mp4 is required before generating a publish package")
+    if output_path.exists() and not force:
+        cached = read_json_file(output_path)
+        if isinstance(cached, dict) and made_from(cached.get("source_video"), video):
+            return cached
     metadata = read_json_file(job_dir / "metadata.json") or {}
     cover_manifest = read_json_file(job_dir / "cover_manifest.json") or {}
-    segments = read_json_file(job_dir / "segments_manifest.json") or {}
+    segments = current_segments(job_dir, video)
     manifest = read_json_file(job_dir / "manifest.json") or {}
     selected_platforms = _normalize_platforms(platforms or list(settings.export_platforms))
     covers = _selected_covers(job_dir, cover_manifest)
@@ -351,13 +354,10 @@ def _safe_job_file(job_dir: Path, filename: str) -> Path:
 
 
 def _file_entry(job_dir: Path, path: Path) -> dict[str, Any]:
-    stat = path.stat()
     return {
-        "name": path.name,
+        **file_record(path),
         "path": str(path),
         "relative_path": str(path.relative_to(job_dir)).replace("\\", "/") if _inside(path, job_dir) else path.name,
-        "size_bytes": stat.st_size,
-        "modified_at": int(stat.st_mtime),
     }
 
 

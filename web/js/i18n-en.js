@@ -319,6 +319,7 @@ export const en = {
   "quality.check.audio_loudness_missing": "Audio loudness metadata is unavailable; listen before publishing.",
   "quality.check.audio_loudness": "Audio loudness is outside the configured range.",
   "quality.check.audio_loudness_ok": "Audio loudness is within the configured range.",
+  "error.cut_plan_empty": "The cut plan keeps no clips. Review the cuts first.",
   "error.quality_gate_failed": "Quality checks must be resolved before approval.",
   "preferences.title": "Local preferences",
   "preferences.note": "Learns only from explicit edits on this device. Nothing is uploaded or applied to historical jobs.",
@@ -815,7 +816,9 @@ Object.assign(en, {
   "download.group_covers": "Covers",
   "download.group_project": "Project Files",
   "download.group_audio": "Audio",
-  "download.group_debug": "Debug Data"
+  "download.group_debug": "Debug Data",
+  "download.group_earlier": "From an earlier cut plan",
+  "download.earlier_note": "The cut plan keeps no clips now. These files were made from an earlier plan and are kept for reference."
 });
 
 Object.assign(en, {

@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from .automation import AutomationRepository
 from .credentials import SystemCredentialStore
+from .cuts_version import EMPTY_CUT_PLAN_MESSAGE, has_empty_cut_plan
 from .library import LibraryRepository
 from .jobs import load_job
 from .providers.bilibili import BilibiliHttpTransport, BilibiliProvider
@@ -179,6 +180,10 @@ def structured_error(
     if details is not None:
         error["details"] = details
     return {"error": error}
+
+
+def empty_cut_plan_error() -> dict[str, Any]:
+    return structured_error("cut_plan_empty", EMPTY_CUT_PLAN_MESSAGE, action="open_review_cuts")
 
 
 def _publish_connector_policy_error(
@@ -469,6 +474,8 @@ def _dispatch_publish_attempts(
                 job_dir.relative_to(Path(settings.jobs_dir).resolve())
             except ValueError as exc:
                 raise ValueError("invalid job_id") from exc
+            if has_empty_cut_plan(job_dir):
+                return 409, empty_cut_plan_error()
             video_path = job_dir / "final.mp4"
             if not video_path.is_file():
                 video_path = job_dir / "review.mp4"
@@ -501,6 +508,8 @@ def _dispatch_publish_attempts(
         return 200, attempt
     if method != "POST":
         return 405, structured_error("method_not_allowed", "Method not allowed")
+    if action in {"start", "retry"} and has_empty_cut_plan(Path(settings.jobs_dir) / attempt["job_name"]):
+        return 409, empty_cut_plan_error()
     if action in {"start", "retry", "sync"}:
         policy_error = _publish_connector_policy_error(settings, attempt["provider"])
         if policy_error is not None:

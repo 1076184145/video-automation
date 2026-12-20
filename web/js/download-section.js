@@ -2,7 +2,7 @@ import { API } from "./api.js";
 import { t } from "./i18n.js";
 import { escapeHtml } from "./utils.js";
 
-export function renderDownloadsSection(jobName, files) {
+export function renderDownloadsSection(jobName, files, earlierFiles = new Map()) {
   const translatedVideos = Array.from(files.keys()).filter((name) => /^final_translated_[a-z]+\.mp4$/i.test(name)).sort();
   const translatedAss = Array.from(files.keys()).filter((name) => /^subtitles_translated_[a-z]+.*\.ass$/i.test(name)).sort();
   const translatedText = Array.from(files.keys()).filter((name) => /^transcript_translated_[a-z]+\.(json|txt|srt)$/i.test(name)).sort();
@@ -50,11 +50,13 @@ export function renderDownloadsSection(jobName, files) {
   const renderedGroups = groups.map(([titleKey, names]) => renderDownloadGroup(jobName, files, titleKey, names)).filter(Boolean).join("");
   const groupedNames = new Set(groups.flatMap(([, names]) => names));
   const advancedLinks = advanced.filter((name) => files.has(name) && !groupedNames.has(name)).map((name) => link(jobName, files, name)).join("");
-  if (!renderedGroups && !advancedLinks) return `<div class="empty">${t("common.empty")}</div>`;
+  const earlierLinks = [...earlierFiles.keys()].sort().map((name) => link(jobName, earlierFiles, name)).join("");
+  if (!renderedGroups && !advancedLinks && !earlierLinks) return `<div class="empty">${t("common.empty")}</div>`;
   return `
     <div class="download-group">
       ${renderedGroups}
       ${advancedLinks ? `<details class="download-advanced"><summary>${t("download.group_debug")}</summary><div class="downloads">${advancedLinks}</div></details>` : ""}
+      ${earlierLinks ? `<details class="download-advanced download-earlier"><summary>${t("download.group_earlier")}</summary><p class="muted">${t("download.earlier_note")}</p><div class="downloads">${earlierLinks}</div></details>` : ""}
     </div>
   `;
 }

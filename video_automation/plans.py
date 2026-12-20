@@ -80,6 +80,16 @@ def generate_webhook_plan(settings: Settings, job_dir: Path, *, force: bool = Fa
     return payload
 
 
+def file_record(path: Path) -> dict[str, Any]:
+    """What output made from a file notes down, to tell that file later from a newer one with the same name."""
+    stat = path.stat()
+    return {"name": path.name, "size_bytes": stat.st_size, "modified_at": int(stat.st_mtime)}
+
+
+def made_from(record: Any, video: Path) -> bool:
+    return isinstance(record, dict) and all(record.get(key) == value for key, value in file_record(video).items())
+
+
 def _preferred_video(job_dir: Path) -> Path | None:
     for name in ["final.mp4", "review.mp4"]:
         path = job_dir / name

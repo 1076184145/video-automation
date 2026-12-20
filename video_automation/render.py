@@ -15,6 +15,7 @@ from typing import Any
 
 from .config import Settings
 from .crop import generate_vertical_crop_plan
+from .cuts_version import require_kept_clips
 from .highlight_cut import generate_highlight_cut
 from .process_tree import process_group_popen_kwargs
 from .progress import ControlCallback, ProgressCallback, run_ffmpeg_with_progress
@@ -81,6 +82,7 @@ def render_review_video(
     control_callback: ControlCallback | None = None,
     refresh_web_preview: bool = True,
 ) -> Path:
+    require_kept_clips(job_dir)
     preview = generate_render_preview(settings, job_dir, source_path, force=force)
     effective_settings = _settings_for_preview(settings, preview)
     output_path = Path(preview["output_path"])
@@ -128,17 +130,19 @@ def render_final_video(
         output_path.relative_to(job_dir.resolve())
     except ValueError as exc:
         raise RuntimeError("final render output must stay inside the job directory") from exc
+    require_kept_clips(job_dir)  # before an earlier video is returned or removed
     if output_path.exists() and output_path.stat().st_size > 0 and not force:
         if _valid_media_output(settings, output_path):
             if refresh_web_preview:
                 _refresh_web_preview(settings, job_dir, source_path=output_path, force=False)
             return output_path
+    clips = _kept_clips(_read_json(job_dir / "cuts.json"))
+    if not clips:
+        raise RuntimeError("cuts.json has no clips marked keep=true")
     if output_path.exists():
         _remove_failed_output(output_path)
 
     effective_settings, fallback_reason = effective_render_settings(settings)
-    cuts = _read_json(job_dir / "cuts.json")
-    clips = _kept_clips(cuts)
     if vertical:
         generate_vertical_crop_plan(settings, job_dir, force=False)
     if burn_subtitles:

@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from .config import Settings
+from .cuts_version import has_empty_cut_plan
 from .events import publish_event
 from .health import clear_health_cache, health_payload
 from .io_utils import read_json_file, write_json_atomic
@@ -39,7 +40,8 @@ def publish_package_queue(settings: Settings) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     for job in list_jobs(settings):
         package_path = job.job_dir / "publish_package.json"
-        if not package_path.exists():
+        # While the plan keeps nothing, the package is of an earlier video: it stays in the folder, but is not offered.
+        if not package_path.exists() or has_empty_cut_plan(job.job_dir):
             continue
         package = read_json_file(package_path)
         if not isinstance(package, dict):
