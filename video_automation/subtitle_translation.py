@@ -194,7 +194,11 @@ def _merge_translations(source_segments: list[dict[str, Any]], translated_segmen
         text = str(translated.get("text") if translated else source.get("text") or "").strip()
         if not text:
             continue
-        merged.append({"start": float(source["start"]), "end": float(source["end"]), "text": text})
+        segment = {"start": float(source["start"]), "end": float(source["end"]), "text": text}
+        # How sure the recogniser was of the source words decides whether a short one is speech or noise.
+        if "avg_probability" in source:
+            segment["source_probability"] = source["avg_probability"]
+        merged.append(segment)
     return merged
 
 
@@ -205,13 +209,12 @@ def _write_translated_text_outputs(job_dir: Path, target: str, segments: list[di
 
 
 def _write_translated_ass_outputs(settings: Settings, job_dir: Path, target: str, transcript: dict[str, Any]) -> None:
-    segments = prepare_subtitle_segments(settings, segments_from_transcript(transcript))
+    segments = prepare_subtitle_segments(settings, job_dir, segments_from_transcript(transcript))
     write_text_atomic(
         job_dir / f"subtitles_translated_{target}.ass",
         ass_document(settings, segments, play_resolution(job_dir)),
     )
-    cuts = read_json_file(job_dir / "cuts.json") or {}
-    clipped_segments = prepare_clipped_subtitle_segments(settings, segments_from_transcript(transcript), cuts)
+    clipped_segments = prepare_clipped_subtitle_segments(settings, job_dir, segments_from_transcript(transcript))
     write_text_atomic(
         job_dir / f"subtitles_translated_{target}_clipped.ass",
         ass_document(settings, clipped_segments, play_resolution(job_dir)),

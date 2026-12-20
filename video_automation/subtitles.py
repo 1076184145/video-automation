@@ -18,8 +18,7 @@ def generate_ass_subtitles(settings: Settings, job_dir: Path, *, force: bool = F
         return output_path
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
-    segments = _segments_from_transcript(transcript)
-    segments = _prepare_subtitle_segments(settings, segments)
+    segments = prepare_subtitle_segments(settings, job_dir, _segments_from_transcript(transcript))
     write_text_atomic(output_path, _ass_document(settings, segments, _play_resolution(job_dir)))
     return output_path
 
@@ -36,8 +35,7 @@ def generate_clipped_ass_subtitles(
         return output_path
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
-    cuts = read_json_file(job_dir / "cuts.json") or {}
-    segments = prepare_clipped_subtitle_segments(settings, _segments_from_transcript(transcript), cuts)
+    segments = prepare_clipped_subtitle_segments(settings, job_dir, _segments_from_transcript(transcript))
     write_text_atomic(output_path, _ass_document(settings, segments, _play_resolution(job_dir)))
     return output_path
 
@@ -52,25 +50,40 @@ def kept_clips(cuts: dict[str, Any]) -> list[dict[str, Any]]:
     return _kept_clips(cuts)
 
 
-def prepare_subtitle_segments(settings: Settings, segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Apply subtitle duration, replacement, and censoring rules."""
-    return _prepare_subtitle_segments(settings, segments)
+def prepare_subtitle_segments(settings: Settings, job_dir: Path, segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the captions to show on the whole recording, see ``clipped_captions`` for short words."""
+    cuts = read_json_file(job_dir / "cuts.json") or {}
+    manifest = read_json_file(job_dir / "manifest.json") or {}
+    durations = [payload.get("duration_seconds") for payload in (manifest, cuts)]
+    video_end = next((value for value in durations if isinstance(value, (int, float)) and 0 < value < float("inf")), None)
+    last = max([video_end or 0.0, *(float(segment["end"]) for segment in segments)])
+    return _shown_captions(settings, segments, [{"start": 0.0, "end": last}], cuts, video_end)
 
 
 def prepare_clipped_subtitle_segments(
-    settings: Settings, segments: list[dict[str, Any]], cuts: dict[str, Any]
+    settings: Settings, job_dir: Path, segments: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """Return the captions to show on the edited timeline, see ``clipped_captions`` for short words at a cut."""
+    cuts = read_json_file(job_dir / "cuts.json") or {}
     clips = _kept_clips(cuts)
-    if clips:
-        segments = remap_captions(
-            segments,
-            clips,
-            pauses_of(cuts),
-            min_duration=settings.subtitle_min_duration_seconds,
-            is_shown=lambda cue: bool(_prepare_subtitle_segments(settings, [cue])),
-        )
-    return _prepare_subtitle_segments(settings, segments)
+    return _shown_captions(settings, segments, clips, cuts) if clips else prepare_subtitle_segments(settings, job_dir, segments)
+
+
+def _shown_captions(
+    settings: Settings,
+    segments: list[dict[str, Any]],
+    clips: list[dict[str, Any]],
+    cuts: dict[str, Any],
+    video_end: float | None = None,
+) -> list[dict[str, Any]]:
+    return _prepare_subtitle_segments(settings, remap_captions(
+        segments,
+        clips,
+        pauses_of(cuts),
+        min_duration=settings.subtitle_min_duration_seconds,
+        video_end=video_end,
+        is_shown=lambda cue: bool(_prepare_subtitle_segments(settings, [cue])),
+    ))
 
 
 def remap_segments_to_clips(segments: list[dict[str, Any]], clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -159,7 +172,10 @@ def _segments_from_transcript(transcript: dict[str, Any]) -> list[dict[str, Any]
         text = str(raw.get("text", "")).strip()
         if end <= start or not text:
             continue
-        segments.append({"start": start, "end": end, "text": text})
+        segment = {"start": start, "end": end, "text": text}
+        if "source_probability" in raw:  # a translation, see subtitle_translation
+            segment["source_probability"] = raw["source_probability"]
+        segments.append(segment)
     return segments
 
 
@@ -266,9 +282,9 @@ def _prepare_subtitle_segments(settings: Settings, segments: list[dict[str, Any]
     for segment in segments:
         start = float(segment["start"])
         end = float(segment["end"])
-        # A caption restored after the edit is judged by the duration it was spoken with.
+        # A caption that was given time is judged by the duration it was spoken with.
         duration = round(float(segment.get("cue_seconds", end - start)), 3)
-        if duration < min_duration:
+        if duration < min_duration and not segment.get("short_speech"):
             continue
         text = apply_replacements(str(segment["text"]), settings.subtitle_replacements)
         text = censor_text(text, settings.profanity_words, replacement=settings.subtitle_censor_replacement)
