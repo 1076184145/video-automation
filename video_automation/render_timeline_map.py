@@ -102,7 +102,13 @@ def read_timeline_map(media: Path) -> dict | None:
     return payload if _is_valid_payload(payload, identity) else None
 
 
-def write_clip_timeline_map(media: Path, clips: Iterable[dict[str, Any]]) -> Path | None:
+def final_video_is_vertical(job_dir: Path) -> bool | None:
+    """The layout the final video was last rendered in, also after saved edits removed that video; None if not recorded."""
+    vertical = (read_json_file(timeline_map_path(Path(job_dir) / 'final.mp4')) or {}).get('vertical')
+    return vertical if isinstance(vertical, bool) else None
+
+
+def write_clip_timeline_map(media: Path, clips: Iterable[dict[str, Any]], *, vertical: bool | None = None) -> Path | None:
     identity = media_identity(media)
     if identity is None:
         return None
@@ -111,6 +117,8 @@ def write_clip_timeline_map(media: Path, clips: Iterable[dict[str, Any]]) -> Pat
         if not spans:
             return None
         payload = {'version': 1, 'media': identity, 'spans': spans}
+        if vertical is not None:
+            payload['vertical'] = vertical
         return _publish(media, payload)
     except (OSError, TypeError, ValueError, AttributeError, KeyError):
         _LOG.warning('unable to build timeline map for %s', media, exc_info=True)

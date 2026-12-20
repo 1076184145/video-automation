@@ -16,6 +16,7 @@ from .jobs import Job, load_job
 from .publish import package_is_of_current_video
 from .queue_worker import process_is_alive
 from .segments import current_segments
+from .subtitle_translation import translation_problem
 
 
 TERMINAL_JOB_STATUSES = frozenset({"needs_review", "done", "failed", "canceled"})
@@ -164,6 +165,7 @@ _CUT_PLAN_OUTPUT = re.compile(
     r"|(segments|variants|publish_packages|project_exports)/.+"
 )
 _VIDEO_OF_THE_PLAN = re.compile(r"((?:final|review|web_preview|final_translated_\w+|variants/\w+))(?:\.mp4|_timeline_map\.json)")
+_TRANSLATED_FILE = re.compile(r"(final|transcript|subtitles)_translated_(zh|en|ko|ja)(?:_clipped|_timeline_map)?\.\w+")
 _SEGMENT_FILE = re.compile(r"segments_manifest\.json|segments/.+")
 _PACKAGE_FILE = re.compile(r"publish_package\.json|publish_extension_manifest\.json|publish_packages/.+")
 
@@ -211,9 +213,31 @@ def _earlier_output(job_dir: Path, outputs: tuple[tuple[str, int, int], ...]) ->
     return {name: reason for name in output if not is_current(name)}
 
 
+@lru_cache(maxsize=4096)
+def _outdated_translations(job_dir: Path, files: tuple[tuple[str, int, int], ...]) -> dict[str, str]:
+    """Which translated captions and videos do not belong to the present transcript and translation, and why (a key of
+    TRANSLATION_PROBLEMS). ``files`` holds the name, time and size of those files and of transcript.json."""
+    written = {name: modified_at_ns for name, modified_at_ns, _ in files}
+    result: dict[str, str] = {}
+    for language in ("zh", "en", "ko", "ja"):
+        translated = written.get(f"transcript_translated_{language}.json")
+        if translated is None:  # nothing is known about the text of files without their translation
+            continue
+        problem = translation_problem(job_dir, language)
+        for name, modified_at_ns in written.items():
+            match = _TRANSLATED_FILE.fullmatch(name)
+            if not match or match[2] != language:
+                continue
+            if problem:
+                result[name] = problem
+            elif match[1] == "final" and modified_at_ns < translated:  # translated again after this video was rendered
+                result[name] = "translation_outdated"
+    return result
+
+
 def job_files(job_dir: Path) -> list[dict[str, Any]]:
-    """The files of a job. Output that does not belong to the clips its plan keeps now has ``from_earlier_plan`` set, and
-    ``earlier_reason`` (see ``_earlier_output``)."""
+    """The files of a job. Output that was made from other clips than the plan keeps now, or from another text, has
+    ``from_earlier_plan`` set, and ``earlier_reason`` (see ``_earlier_output`` and ``_outdated_translations``)."""
     if not job_dir.exists():
         return []
     files: list[dict[str, Any]] = []
@@ -240,9 +264,13 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
         (file["name"], int(file["modified_at_ns"]), file["size_bytes"]) for file in files
         if file["name"] == "cuts.json" or _CUT_PLAN_OUTPUT.fullmatch(file["name"])
     )
+    translations = tuple(
+        (file["name"], int(file["modified_at_ns"]), file["size_bytes"]) for file in files
+        if file["name"] == "transcript.json" or _TRANSLATED_FILE.fullmatch(file["name"])
+    )
     try:
-        earlier = _earlier_output(job_dir, outputs)
-    except OSError:  # the plan is being replaced; the next listing tells
+        earlier = {**_outdated_translations(job_dir, translations), **_earlier_output(job_dir, outputs)}
+    except OSError:  # an input is being replaced; the next listing tells
         earlier = {}
     for file in files:
         if file["name"] in earlier:

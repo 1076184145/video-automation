@@ -18,7 +18,7 @@ const i18n = await import("../../web/js/i18n.js");
 const { renderDashboardJobsForTest } = await import("../../web/js/dashboard.js");
 const { renderDownloadsSection } = await import("../../web/js/download-section.js");
 const { renderEnhancements } = await import("../../web/js/enhancement-panel.js");
-const { selectPreviewName } = await import("../../web/js/job-detail-view.js");
+const { earlierFilesNote, selectPreviewName } = await import("../../web/js/job-detail-view.js");
 const { renderStageBody, renderStageHeader, stageMediaFile } = await import("../../web/js/stage-path.js");
 const { earlierPlanFiles, earlierPlanReason, fileMap } = await import("../../web/js/utils.js");
 
@@ -46,6 +46,35 @@ test("marked files are not current on any page", () => {
   for (const name of OLD) assert.ok(!panel.includes(name), `${name} is offered as current`);
   assert.ok(panel.includes("final_translated") === false && /id="render-translated-subtitles"[^>]*disabled/.test(panel));
 });
+
+for (const [language, title, note, warning] of [
+  ["en", "Earlier versions", "made from an earlier transcript", "No longer matches the transcript: English."],
+  ["zh", "较早的版本", "由之前的转写、翻译或视频生成", "与当前转写内容不一致：英文。"],
+]) {
+  test(`a translation of an earlier transcript cannot be rendered (${language})`, () => {
+    i18n.setLanguage(language);
+    const names = ["transcript_translated_en.json", "subtitles_translated_en_clipped.ass", "final_translated_en.mp4"];
+    const marked = (reason) => ({
+      ...job(false),
+      files: ["final.mp4", "transcript_translated_zh.json"].map((name) => entry(name, false))
+        .concat(names.map((name) => ({ ...entry(name, Boolean(reason)), ...(reason ? { earlier_reason: reason } : {}) }))),
+    });
+    const render = (item) => renderEnhancements("talk", fileMap(item), { job: item, segments: null, publishPackage: null, projectExport: null });
+    assert.match(render(marked("")), /data-renderable-targets="zh,en"/);
+    assert.ok(!render(marked("")).includes(warning));
+    const outdated = marked("translation_outdated");
+    assert.match(render(outdated), /data-renderable-targets="zh"/);
+    assert.ok(render(outdated).includes(warning));
+    const [current, earlier] = renderDownloadsSection("talk", fileMap(outdated), earlierPlanFiles(outdated), earlierFilesNote(outdated)).split("download-earlier");
+    assert.ok(earlier.includes(title) && earlier.includes(note));
+    for (const name of names) assert.ok(earlier.includes(name) && !current.includes(name), name);
+    assert.ok(current.includes("final.mp4"));
+    assert.equal(earlierPlanReason(outdated), "", "the video itself is current");
+    for (const code of ["translation_outdated", "translation_invalid"]) {
+      assert.notEqual(i18n.localizedErrorMessage({ payload: { error: { code } }, message: "raw" }), "raw");
+    }
+  });
+}
 
 test("without marks every file is current", () => {
   assert.equal(fileMap(job(false)).size, OLD.length + SOURCE_BASED.length);

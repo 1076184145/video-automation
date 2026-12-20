@@ -321,6 +321,8 @@ export const en = {
   "quality.check.audio_loudness_ok": "Audio loudness is within the configured range.",
   "error.cut_plan_empty": "The cut plan keeps no clips. Review the cuts first.",
   "error.render_outdated": "The video does not match the current clips. Render it again.",
+  "error.translation_invalid": "The saved translation cannot be read. Translate the subtitles again.",
+  "error.translation_outdated": "The transcript changed after it was translated. Translate the subtitles again.",
   "error.quality_gate_failed": "Quality checks must be resolved before approval.",
   "preferences.title": "Local preferences",
   "preferences.note": "Learns only from explicit edits on this device. Nothing is uploaded or applied to historical jobs.",
@@ -516,6 +518,7 @@ Object.assign(en, {
   "enhance.generate_subtitle_translation": "Generate translated subtitles",
   "enhance.subtitle_translation_ready": "Translated subtitles are ready.",
   "enhance.subtitle_translation_render_started": "Translated final render has started.",
+  "enhance.subtitle_translation_outdated": "No longer matches the transcript: {languages}. Translate the subtitles again before you render them.",
   "enhance.no_subtitle_translation": "No translated subtitle files yet.",
   "enhance.target_zh": "Chinese",
   "enhance.target_en": "English",
@@ -819,7 +822,9 @@ Object.assign(en, {
   "download.group_audio": "Audio",
   "download.group_debug": "Debug Data",
   "download.group_earlier": "From an earlier cut plan",
+  "download.group_earlier_text": "Earlier versions",
   "download.earlier_note": "The cut plan keeps no clips now. These files were made from an earlier plan and are kept for reference.",
+  "download.earlier_text_note": "These files were made from an earlier transcript, translation or video and are kept for reference. Create them again to get current ones.",
   "download.earlier_video_note": "These files do not belong to the current clips and video and are kept for reference. Render the video again, then create them again."
 });
 

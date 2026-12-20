@@ -11,11 +11,14 @@ from .covers import (
     select_cover,
 )
 from .highlight_cut import generate_highlight_cut
+from .library_api import has_empty_cut_plan, structured_error
 from .llm_tools import save_metadata
 from .routing import RouteMatch
 from .subtitle_translation import (
     translated_clipped_ass_name,
     translated_final_video_name,
+    translation_problem,
+    translation_problem_message,
 )
 
 
@@ -219,11 +222,17 @@ class EnhancementRoutes:
             self._json({"error": str(exc)}, status=400)
             return
         subtitle_file = job.job_dir / subtitle_name
-        if not subtitle_file.exists() or subtitle_file.stat().st_size < 1:
+        problem = translation_problem(job.job_dir, target_language)
+        if problem == "translation_missing" and (not subtitle_file.exists() or subtitle_file.stat().st_size < 1):
             self._json(
                 {"error": f"translated subtitles are not ready for {target_language}"},
                 status=400,
             )
+            return
+        # A plan without clips is the first thing to solve; the queue refuses it below.
+        if problem and problem != "translation_missing" and not has_empty_cut_plan(job.job_dir):
+            message = translation_problem_message(problem, target_language)
+            self._json(structured_error(problem, message, action="translate_subtitles"), status=409)
             return
         queue_item = self._enqueue_job_command(
             job,

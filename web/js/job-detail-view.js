@@ -25,7 +25,6 @@ import {
   STAGES,
   basename,
   earlierPlanFiles,
-  earlierPlanReason,
   escapeHtml,
   formatDate,
   formatTime,
@@ -33,6 +32,13 @@ import {
   statusLabelKey,
   webPreviewIsStale,
 } from "./utils.js";
+
+// Why Downloads lists files apart: the clips say most, then the video, then the text they were made from.
+export function earlierFilesNote(job) {
+  const reasons = new Set([...earlierPlanFiles(job).values()].map((file) => file.earlier_reason || "cut_plan_empty"));
+  if (reasons.has("cut_plan_empty")) return "download.earlier_note";
+  return reasons.has("render_outdated") ? "download.earlier_video_note" : "download.earlier_text_note";
+}
 
 // The job page. Every job keeps the same mount points; a 3-stage job (`staged`) shows the Stage Path card
 // (#section-stage, stage-path.js) on top and keeps this review workspace below it in a collapsible.
@@ -339,7 +345,7 @@ export function updateJobDetailView(
   safeRenderHtml("section-enhancements", () => renderEnhancements(basename(job.job_dir), files, payload));
   safeRenderHtml("section-downloads", () => renderDownloadsSection(
     basename(job.job_dir), files, earlierPlanFiles(job),
-    earlierPlanReason(job) === "cut_plan_empty" ? "download.earlier_note" : "download.earlier_video_note",
+    earlierFilesNote(job),
   ));
 
   safeHtml("section-meta", `

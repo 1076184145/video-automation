@@ -56,7 +56,7 @@ export function renderDownloadsSection(jobName, files, earlierFiles = new Map(),
     <div class="download-group">
       ${renderedGroups}
       ${advancedLinks ? `<details class="download-advanced"><summary>${t("download.group_debug")}</summary><div class="downloads">${advancedLinks}</div></details>` : ""}
-      ${earlierLinks ? `<details class="download-advanced download-earlier"><summary>${t("download.group_earlier")}</summary><p class="muted">${t(noteKey)}</p><div class="downloads">${earlierLinks}</div></details>` : ""}
+      ${earlierLinks ? `<details class="download-advanced download-earlier"><summary>${t(noteKey === "download.earlier_text_note" ? "download.group_earlier_text" : "download.group_earlier")}</summary><p class="muted">${t(noteKey)}</p><div class="downloads">${earlierLinks}</div></details>` : ""}
     </div>
   `;
 }

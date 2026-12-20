@@ -22,6 +22,7 @@ from .process_tree import process_group_popen_kwargs
 from .progress import ControlCallback, ProgressCallback, run_ffmpeg_with_progress
 from .resources import GPU_EXECUTION_GATE, rendering_uses_gpu
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
+from .subtitle_translation import current_translation, translated_track_language, write_translated_clipped_ass
 from .subtitles import generate_clipped_ass_subtitles
 from .render_timeline_map import copy_proxy_timeline_map, read_timeline_map, write_clip_timeline_map
 
@@ -132,6 +133,11 @@ def render_final_video(
     control_callback: ControlCallback | None = None,
     refresh_web_preview: bool = True,
 ) -> Path:
+    """Render the kept clips into ``output_filename``.
+
+    ``subtitle_filename`` chooses the captions to burn in. The file of a translation is made from that translation, every
+    other one from the transcript; both for the clips, the layout and the style of this render.
+    """
     output_path = (job_dir / output_filename).resolve()
     try:
         output_path.relative_to(job_dir.resolve())
@@ -147,13 +153,17 @@ def render_final_video(
     clips = _kept_clips(_read_json(job_dir / "cuts.json"))
     if not clips:
         raise RuntimeError("cuts.json has no clips marked keep=true")
+    language = translated_track_language(subtitle_filename) if burn_subtitles else None
+    translation = current_translation(job_dir, language) if language else None  # or an error, before the old video is removed
     if output_path.exists():
         _remove_failed_output(output_path)
 
     effective_settings, fallback_reason = effective_render_settings(settings)
     if vertical:
         generate_vertical_crop_plan(settings, job_dir, force=False)
-    if burn_subtitles:
+    if translation:
+        write_translated_clipped_ass(settings, job_dir, translation)
+    elif burn_subtitles:
         generate_clipped_ass_subtitles(
             settings,
             job_dir,
@@ -231,7 +241,7 @@ def render_final_video(
     if not _valid_media_output(settings, output_path):
         _remove_failed_output(output_path)
         raise RuntimeError("ffmpeg final render produced an invalid or incomplete media file")
-    write_clip_timeline_map(output_path, clips)
+    write_clip_timeline_map(output_path, clips, vertical=vertical)
     if refresh_web_preview:
         _refresh_web_preview(settings, job_dir, source_path=output_path, force=True)
     return output_path
@@ -464,7 +474,7 @@ def _render_final_segmented(
     }
     write_json_atomic(job_dir / "final_render_preview.json", preview)
     shutil.rmtree(segments_dir, ignore_errors=True)
-    write_clip_timeline_map(output_path, clips)
+    write_clip_timeline_map(output_path, clips, vertical=vertical)
     if refresh_web_preview:
         _refresh_web_preview(settings, job_dir, source_path=output_path, force=True)
     return output_path

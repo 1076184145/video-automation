@@ -297,6 +297,8 @@ export const zh = {
   "quality.check.audio_loudness_ok": "音量响度符合设定范围。",
   "error.cut_plan_empty": "剪辑单没有保留任何片段，请先检查剪辑。",
   "error.render_outdated": "视频与当前剪辑片段不一致，请重新生成视频。",
+  "error.translation_invalid": "无法读取已保存的翻译，请重新翻译字幕。",
+  "error.translation_outdated": "翻译之后转写内容有改动，请重新翻译字幕。",
   "error.quality_gate_failed": "请先处理所有质量检查阻塞项，再通过审核。",
   "preferences.title": "本地偏好",
   "preferences.note": "只根据你的明确修改在本机统计，不上传，也不改写历史任务。",
@@ -519,6 +521,7 @@ Object.assign(zh, {
   "enhance.generate_subtitle_translation": "生成翻译字幕",
   "enhance.subtitle_translation_ready": "翻译字幕已生成。",
   "enhance.subtitle_translation_render_started": "翻译成片已开始渲染。",
+  "enhance.subtitle_translation_outdated": "与当前转写内容不一致：{languages}。请重新翻译字幕，再渲染翻译成片。",
   "enhance.no_subtitle_translation": "还没有翻译字幕文件。",
   "enhance.target_zh": "中文",
   "enhance.target_en": "英文",
@@ -822,7 +825,9 @@ Object.assign(zh, {
   "download.group_audio": "音频",
   "download.group_debug": "调试数据",
   "download.group_earlier": "来自之前的剪辑单",
+  "download.group_earlier_text": "较早的版本",
   "download.earlier_note": "当前剪辑单没有保留任何片段。以下文件由之前的剪辑单生成，仅保留作参考。",
+  "download.earlier_text_note": "以下文件由之前的转写、翻译或视频生成，仅保留作参考。重新创建即可得到最新文件。",
   "download.earlier_video_note": "以下文件不属于当前的剪辑片段和视频，仅保留作参考。请先重新生成视频，再重新创建这些文件。"
 });
 
