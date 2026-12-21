@@ -886,6 +886,10 @@ class JobRoutes:
             "_command_payload": command_payload,
             "_runtime_settings_snapshot": snapshot_runtime_settings(settings),
         }
+        # A job pinned to an encoder ("retry on the CPU") renders with it in its commands too, such as a translated video.
+        encoder = queue_repository.process_options(job.job_dir.name).get("render_video_encoder")
+        if encoder:
+            payload["render_video_encoder"] = encoder
         return queue_repository.enqueue(job.job_dir.name, payload)
 
     def _queue_job_enhancement(self, job_name: str, command: str) -> None:
