@@ -9,6 +9,7 @@ nothing of a command's own payload.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,8 @@ RECIPE_SNAPSHOT = "_recipe_snapshot"
 # The flags a request named, when the job was submitted or rerun. A profile switches its flags on, so "off" has to be told
 # apart from "not said".
 EXPLICIT_FLAGS = "_explicit_flags"
+# The other switches a job keeps. No profile switches them on, so they are not recorded as named.
+SWITCH_NAMES = ("skip_transcribe", "source_integrity_scan")
 
 
 def is_command(payload: Any) -> bool:
@@ -41,6 +44,7 @@ def submitted(payload: dict[str, Any]) -> dict[str, Any]:
     """The payload of a new job as the server keeps it. A client does not set the server's own entries (names that start
     with "_"); the flags the request names are its choice, which no profile or recipe changes."""
     public = {name: value for name, value in payload.items() if not str(name).startswith("_")}
+    check_switches(public)
     named = named_flags(public)
     if named:
         public[EXPLICIT_FLAGS] = sorted(named)
@@ -50,10 +54,16 @@ def submitted(payload: dict[str, Any]) -> dict[str, Any]:
 def named_flags(asked: dict[str, Any]) -> set[str]:
     """The flags a request names: true or false. ``null`` names none, so the profile, the recipe or the default decides.
     Anything else is refused: the text "false" is no false."""
-    for name in PIPELINE_FLAG_NAMES:
+    check_switches(asked, PIPELINE_FLAG_NAMES)
+    return {name for name in PIPELINE_FLAG_NAMES if asked.get(name) is not None}
+
+
+def check_switches(asked: dict[str, Any], names: Iterable[str] = SWITCH_NAMES) -> None:
+    """Refuse a switch of a request that is not true, false or null (as if not given). Read as a switch, the text "false",
+    a number or a list would turn it on or off against what was meant."""
+    for name in names:
         if asked.get(name) is not None and type(asked[name]) is not bool:
             raise ValueError(f"{name} must be true, false or null")
-    return {name for name in PIPELINE_FLAG_NAMES if asked.get(name) is not None}
 
 
 def options_of_payload(payload: Any) -> dict[str, Any]:
@@ -67,6 +77,7 @@ def with_changes(options: dict[str, Any], asked: dict[str, Any]) -> dict[str, An
     """The options of a rerun: the kept ones with those the request names. ``null`` takes one back, so the profile, the
     recipe or the default decides again."""
     changes = {name: asked[name] for name in OPTION_NAMES if name in asked}
+    check_switches(changes)
     if changes.get("unattended_highlights") is not None and type(changes["unattended_highlights"]) is not bool:
         raise ValueError("unattended_highlights must be a JSON boolean")
     result = {name: value for name, value in {**options, **changes}.items() if value is not None or name not in changes}
