@@ -67,6 +67,7 @@ from .covers import generate_cover_candidates
 from .events import configure_event_store
 from .hooks import generate_uvr_plan
 from .io_utils import read_json_file, write_json_atomic
+from .job_options import explicit_flags
 from .jobs import Job, load_job, safe_job_dir
 from .library_api import (
     automation_repository_for,
@@ -79,6 +80,7 @@ from .publish import generate_publish_package
 from .profiles import PIPELINE_FLAG_NAMES, apply_profile_flags, apply_profile_settings, job_encoder_override
 from .project_exports import generate_project_exports
 from .render import render_final_video, render_highlight_video
+from .render_timeline_map import final_video_is_vertical
 from .segments import generate_platform_segments
 from .subtitle_translation import translate_subtitles, translated_clipped_ass_name, translated_final_video_name
 from .queue_worker import QueueWorkerProcess
@@ -345,13 +347,15 @@ def _execute_managed_job_command(
             "started_at": datetime.now().isoformat(timespec="seconds"),
         }
         preview = read_json_file(job.job_dir / "final_render_preview.json") or {}
+        # Saved edits remove the preview, and a video for another platform replaces it.
+        vertical = final_video_is_vertical(job.job_dir)
         with _managed_render_status(job, status_path, status_base, "translated subtitles") as (on_wait, on_acquired):
             render_final_video(
                 settings,
                 job.job_dir,
                 job.source_path,
                 force=True,
-                vertical=bool(preview.get("vertical", False)),
+                vertical=bool(preview.get("vertical", False)) if vertical is None else vertical,
                 burn_subtitles=True,
                 subtitle_filename=translated_clipped_ass_name(target_language),
                 output_filename=output_filename,
@@ -447,6 +451,8 @@ def _queued_process_config(settings: Settings, payload: dict[str, Any]) -> tuple
         "whisper_language": str(effective.get("whisper_language") or "").strip() or None,
         "selected_stages": effective.get("recipe_stages") if isinstance(effective.get("recipe_stages"), list) else None,
     }, profile)
+    # A rerun that names a flag means it, also where the job's profile switches it on.
+    options.update({PIPELINE_FLAG_NAMES[flag]: bool(effective.get(flag, False)) for flag in explicit_flags(payload)})
     return job_settings, options
 
 

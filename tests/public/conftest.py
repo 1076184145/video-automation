@@ -5,7 +5,8 @@ These tests need no API keys, credentials, network access, FFmpeg, models or med
 * settings load from an empty temporary project root with a cleared environment;
 * every media, transcription, planning and render step that process_job calls is replaced by a
   recording fake (``fake_media``), and starting any subprocess fails the test;
-* jobs, queue items and stage-run records live in ``tmp_path``.
+* jobs, queue items and stage-run records live in ``tmp_path``;
+* a video file is checked as the app checks it: a test that writes one writes a whole MP4 (``mp4_files``).
 
 Set ``VA_TESTS_FORBID_SKIPS=1`` (CI does) to turn every skip into a failure, so a missing
 dependency can never leave the run silently green.

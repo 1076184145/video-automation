@@ -103,8 +103,7 @@ def test_clip_generation_and_stabilization_matches(seed):
     rng = random.Random(1000 + seed)
     duration = ms(rng, 0.5, 900.0)
     invalid = python_invalid_segments(duration, random_ranges(rng, duration, rng.randint(0, 60)), [])
-    # An even number of milliseconds keeps the min_gap / 2 padding on the millisecond grid (odd values are pinned below).
-    min_gap = rng.randint(0, 500) * 2 / 1000
+    min_gap = ms(rng, 0.0, 1.0)  # half of an odd number of milliseconds is rounded like Python's round() on both sides
     min_clip = ms(rng, 0.0, 4.0)
     merge_gap = ms(rng, 0.0, 3.0)
 
@@ -222,15 +221,6 @@ def known_divergence(reason: str) -> pytest.MarkDecorator:
                 "contract: clip boundaries rounded like Python round(x, 3) (half to even on the binary value); "
                 "actual: Rust round_3 rounds half away from zero, so a clip ending at 10.0625 s ends at 10.063 "
                 "(Python 10.062)"
-            ),
-        ),
-        pytest.param(
-            # SILENCE_MIN_GAP_SECONDS with an odd number of milliseconds puts every padded boundary on a half millisecond.
-            60.0, [{"start": 10.0, "end": 12.0, "duration": 2.0, "drop": True, "reason": "silence"}], 0.333,
-            id="odd-ms-min-gap",
-            marks=known_divergence(
-                "contract: padded boundaries rounded like Python round(x, 3); actual: with min_gap 0.333 the clip "
-                "after a 10-12 s silence starts at 12.167 in Rust (Python 12.166)"
             ),
         ),
     ],

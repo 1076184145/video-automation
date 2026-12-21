@@ -1,8 +1,9 @@
 import { API } from "./api.js";
 import { parseClipTime } from "./clip-time.js";
+import { confirmAction } from "./confirm-dialog.js";
 import { projectKeptTranscript } from "./kept-transcript.js";
-import { t } from "./i18n.js";
-import { clearReviewDraft, createDraftSaver } from "./review-drafts.js";
+import { t, tCount } from "./i18n.js";
+import { clearReviewDraft, createDraftSaver, loadReviewDraft } from "./review-drafts.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { escapeHtml, formatTime } from "./utils.js";
 export const TRANSCRIPT_PAGE_SIZE = 200;
@@ -35,10 +36,19 @@ export function renderTranscript(transcript) {
           </div>` : ""}
         <div id="transcript-editor-message"></div>
       </div>
+      ${untimedLinesNote(segments)}
       <div class="scroll-list" data-transcript-list>${renderTranscriptRows(segments, 0)}</div>
       <script type="application/json" data-transcript-data>${safeJsonForHtml(segments)}</script>
     </div></details>
   `;
+}
+
+// Word times decide which words of a line a cut removes. Where some lines have none (the recogniser gave none, or the
+// line was written anew), say what its captions do.
+function untimedLinesNote(segments) {
+  const untimed = segments.filter((segment) => String(segment.text || "").trim() && !segment.words?.length).length;
+  return untimed && segments.some((segment) => segment.words?.length)
+    ? `<p class="muted" data-untimed-lines>${tCount("job.transcript_untimed_lines", untimed)}</p>` : "";
 }
 
 function renderTranscriptRows(segments, page) {
@@ -72,11 +82,24 @@ function transcriptBackendLabel(transcript) {
   return `<span class="badge optional">${escapeHtml(backend)}</span>${details.length ? ` <span class="muted">${details.join(" · ")}</span>` : ""}`;
 }
 
-export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPreview = () => {}, onTranscriptSaved = () => {}) {
+// `versions` is shared with the page: `saved` names the saved transcript the rows were loaded from, and `held` the one
+// that this window's own save (held by the server while a render runs) will leave. The server refuses an edit made in
+// any other transcript, so a window that was left open cannot undo what another one saved.
+export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPreview = () => {}, onTranscriptSaved = () => {}, versions = { saved: null, held: null }) {
   initializeTranscriptState(root);
   const binding = { jobName };
   boundTranscriptJobs.set(root, binding);
-  const draftSaver = createDraftSaver(jobName, "transcript", () => collectEditedTranscript(root));
+  const draftSaver = createDraftSaver(jobName, "transcript", () => collectEditedTranscript(root), undefined, () => versions);
+  const save = async () => {
+    try {
+      return await API.updateTranscript(jobName, collectEditedTranscript(root), versions.saved);
+    } catch (error) {
+      // The held edit was applied before the page heard of it: this one was made on top of it.
+      if (!isVersionConflict(error) || !versions.held || error.payload.transcript_version !== versions.held) throw error;
+      Object.assign(versions, { saved: versions.held, held: null });
+      return API.updateTranscript(jobName, collectEditedTranscript(root), versions.saved);
+    }
+  };
   const handler = async (e) => {
     const seekButton = e.target?.closest?.("[data-seek]");
     if (seekButton) {
@@ -88,6 +111,18 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
       changeTranscriptPage(root, pageButton.dataset.transcriptPage === "next" ? 1 : -1);
       return;
     }
+    if (e.target.id === "reload-latest-transcript") {
+      const confirmed = await confirmAction(t("job.transcript_version_discard_confirm"), {
+        title: t("job.transcript_version_reload"),
+        confirmLabel: t("job.transcript_version_reload"),
+        cancelLabel: t("common.cancel"),
+      });
+      if (!confirmed || boundTranscriptJobs.get(root) !== binding) return;
+      draftSaver.cancel();
+      clearReviewDraft(jobName, "transcript");
+      await reload();
+      return;
+    }
     if (e.target.id !== "save-transcript") return;
     const button = e.target;
     setButtonLoading(button, true, t("common.loading"));
@@ -97,10 +132,12 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
     // the server's state (showTranscriptSaveState).
     const shownHere = () => boundTranscriptJobs.get(root)?.jobName === jobName;
     try {
-      const result = await API.updateTranscript(jobName, collectEditedTranscript(root));
+      const result = await save();
       if (result?.pending) {
         // HTTP 202: the server holds the edit while a render runs and applies it once the render
         // ends, so the local draft stays until the saved transcript matches it.
+        versions.held = result.held_version || null;
+        if (loadReviewDraft(jobName, "transcript")) draftSaver.flush();
         if (shownHere()) {
           setTranscriptMessage(t("job.save_transcript_pending"));
           showToast(t("job.save_transcript_pending"), "info");
@@ -110,6 +147,7 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
       // Saved (200): the response names the cuts versions just before and after this save, so an open clip
       // draft built on the earlier one can follow it (it rewrote cuts.json with the same clips).
       try { onTranscriptSaved(result); } catch { /* the transcript itself is saved */ }
+      if (result?.transcript_version) Object.assign(versions, { saved: result.transcript_version, held: null });
       draftSaver.cancel();
       clearReviewDraft(jobName, "transcript");
       if (shownHere()) {
@@ -118,7 +156,11 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
       }
       await reload();
     } catch (error) {
-      if (shownHere()) {
+      if (shownHere() && isVersionConflict(error)) {
+        const message = t("job.transcript_version_conflict");
+        setTranscriptMessage(`${escapeHtml(message)} <button type="button" id="reload-latest-transcript" class="button compact-button">${escapeHtml(t("job.transcript_version_reload"))}</button>`, true);
+        showToast(message, "error");
+      } else if (shownHere()) {
         setTranscriptMessage(`${t("job.save_transcript_failed")}${escapeHtml(error.message)}`, true);
         showToast(`${t("job.save_transcript_failed")}${error.message}`, "error");
       }
@@ -145,6 +187,10 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
     draftSaver.dispose();
     if (boundTranscriptJobs.get(root) === binding) boundTranscriptJobs.delete(root);
   };
+}
+
+function isVersionConflict(error) {
+  return error.payload?.error?.code === "transcript_version_conflict";
 }
 
 // The API rejects transcript saves (HTTP 409) while the job is queued or processing, for example
@@ -223,7 +269,7 @@ function syncVisibleTranscriptRows(root, state) {
     if (!Number.isInteger(index) || !state.segments[index]) continue;
     state.segments[index] = {
       ...state.segments[index],
-      // Edited prose no longer has a trustworthy word-to-text alignment.
+      // Edited prose no longer has a trustworthy word-to-text alignment here; the server works it out when it is saved.
       ...(input.value.trim() !== String(state.segments[index].text || "").trim() ? { words: [] } : {}),
       start: Number(input.dataset.start),
       end: Number(input.dataset.end),

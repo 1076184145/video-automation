@@ -31,6 +31,7 @@ from .cuts import update_cuts_from_editor
 from .cuts_version import (
     MISSING_CUTS_VERSION,
     CutsVersionConflict,
+    has_empty_cut_plan,
     is_cuts_version,
     read_cuts_snapshot,
     require_cuts_version,
@@ -38,10 +39,13 @@ from .cuts_version import (
 from .job_save_lock import JobSaveLock, job_save_lock
 from .events import deferred_events
 from .io_utils import read_json_file, write_json_atomic
+from .job_options import with_changes, with_records
 from .jobs import Job, flow_job_payload, list_jobs, load_job, safe_job_dir
 from .library import new_revision_id
 from .library_api import (
     delete_job_records,
+    empty_cut_plan_error,
+    outdated_video_error,
     evaluate_job_quality,
     job_library_fields,
     job_library_fields_map,
@@ -55,6 +59,7 @@ from .llm_tools import call_structured_llm
 from .pipeline_spec import PIPELINE_STAGE_SPECS
 from .profiles import job_encoder_override
 from .provider_errors import ProviderRequestError, provider_error_code
+from .transcript_edits import transcript_version
 from .render import generate_render_preview
 from .resources import CrossProcessFileLock, ResourceWaitTimeout
 from .routing import RouteMatch
@@ -64,6 +69,11 @@ from .subtitles import generate_ass_subtitles, generate_clipped_ass_subtitles
 
 
 RERUN_STATUS = frozenset(PIPELINE_STAGE_SPECS)
+# These hand out the rendered video, so it has to show the clips the plan keeps now.
+COMMANDS_USING_THE_VIDEO = frozenset({"generate_publish_package", "generate_segments"})
+# These work from the recording and the clips. The other commands work from the recording, its transcript or a plan of
+# their own (highlights).
+COMMANDS_USING_KEPT_CLIPS = frozenset({"generate_project_export", "render_translated_subtitles"})
 
 # A rough-cut draft is one bounded text request. It may only drop whole kept occurrences; the remainder keeps
 # its saved order, times and keep flags, so no edited clip content is sent or changed.
@@ -134,6 +144,10 @@ class JobRoutes:
         job_dir = self._safe_job_dir(job_name)
         if job_dir is None:
             return
+        payload = self._read_json()
+        if payload is None:
+            return
+        confirmed = payload.get("confirm_short_clips")
         job = load_job(job_dir / "job.json")
         if job is None:
             self._json({"error": "job not found"}, status=404)
@@ -151,7 +165,9 @@ class JobRoutes:
         if transcript_save_is_held(job) or lock.locked():
             self._json({"error": _save_busy_error(key)}, status=409)
             return
-        quality = evaluate_job_quality(settings, job_name)
+        quality = evaluate_job_quality(
+            settings, job_name, confirm_short_clips=confirmed if isinstance(confirmed, str) else ""
+        )
         if quality["blocking"]:
             self._json(
                 structured_error(
@@ -418,7 +434,23 @@ class JobRoutes:
         })
         self._json(result)
 
+    def _route_get_job_transcript(self, matched: RouteMatch, _query: str) -> None:
+        """The saved transcript and its version, which an edit of it names (``expected_version``)."""
+        job_dir = self._safe_job_dir(matched.params.get("job_name", ""))
+        if job_dir is None:
+            return
+        if not (job_dir / "job.json").is_file():
+            self._json({"error": "job not found"}, status=404)
+            return
+        with job_save_lock(job_dir):
+            transcript = read_json_file(job_dir / "transcript.json")
+        self._json({"transcript": transcript, "transcript_version": transcript_version(transcript)})
+
     def _route_update_job_transcript(self, matched: RouteMatch, _query: str) -> None:
+        """Save an edited transcript: the start, end and text of every segment (``transcript_edits`` keeps the rest).
+
+        With ``expected_version`` the edit is refused if the saved transcript is not the one it was made in any more.
+        Clients that do not name one save as before."""
         settings = self.api_context.settings
         # Settled below, under the job's lock, before a direct save; holding an edit changes no job file, and the
         # held edit's apply settles first too.
@@ -432,6 +464,7 @@ class JobRoutes:
         if payload is None:
             return
         segments = payload.get("segments", [])
+        expected = payload.get("expected_version")
         key = _held_transcript_key(job)
         with _transcript_apply_lock(key):
             # Decide again under the lock. Queue ownership is authoritative: a worker writes
@@ -445,15 +478,22 @@ class JobRoutes:
             try:
                 if not isinstance(segments, list):
                     raise RuntimeError("segments must be a list")
-                validate_transcript_segments(segments)
+                held_version = transcript_version(validate_transcript_segments(segments))
             except Exception as exc:
                 self._json({"error": str(exc)}, status=400)
                 return
             if mode == "hold":
                 # A managed task (e.g. the review re-render after "Save cuts") owns the job files.
                 # Hold the edit and apply it once when that task ends.
+                current = _saved_transcript_version(job.job_dir)
+                if expected is not None and expected != current:
+                    self._json(_transcript_version_conflict(current), status=409)
+                    return
+                # What an unfinished save left in the job may still be taken back, and the text from before it is
+                # not a newer transcript: an edit accepted on top of it names none.
+                unsettled = _backup_folders(job.job_dir.parent, job.job_dir.name)
                 try:
-                    hold_transcript_save(self.api_context, job, segments)
+                    hold_transcript_save(self.api_context, job, segments, None if unsettled else current)
                 except Exception:
                     logging.getLogger(__name__).exception(
                         "Could not store the held transcript save for %s", job.job_dir.name
@@ -468,7 +508,8 @@ class JobRoutes:
                         status=500,
                     )
                     return
-                self._json({"job": self._job_payload(job), "pending": True}, status=202)
+                versions = {} if expected is None else {"held_version": held_version}
+                self._json({"job": self._job_payload(job), "pending": True, **versions}, status=202)
                 return
             # What an earlier save of this job left behind is settled before this one changes the job; if it
             # cannot be yet, this save is refused and changes nothing (a held edit stays held).
@@ -478,6 +519,10 @@ class JobRoutes:
                 return
             if settled == "settled":
                 job = load_job(job.job_dir / "job.json") or job
+            current = _saved_transcript_version(job.job_dir)
+            if expected is not None and expected != current:
+                self._json(_transcript_version_conflict(current), status=409)
+                return
             # This newer full transcript supersedes a held edit only once it is saved. If it fails, its
             # files are restored, its caller gets the error, and a held edit stays queued for the applier.
             _bump_transcript_save_generation(key)
@@ -494,8 +539,9 @@ class JobRoutes:
             # process holds it (its claim then fails and it is dropped there).
             _clear_transcript_save_state(key)
             _forget_held_transcript(settings, job.job_dir.name)
+        versions = {} if expected is None else {"transcript_version": transcript_version(transcript)}
         self._json(
-            {"job": self._job_payload(job), "transcript": transcript, "revision": revision, **cuts_versions}
+            {"job": self._job_payload(job), "transcript": transcript, "revision": revision, **cuts_versions, **versions}
         )
 
     def _transcript_save_mode(self, job: Job) -> str:
@@ -564,10 +610,11 @@ class JobRoutes:
         if stage not in RERUN_STATUS:
             self._json({"error": f"unsupported stage: {stage}"}, status=400)
             return
-        # Optional per-job encoder ("retry on the CPU"). It is merged into this job's queue payload below, so it
-        # holds for this job's later reruns too; null clears it. RENDER_VIDEO_ENCODER in .env is never changed.
+        # Optional per-job encoder ("retry on the CPU"). It is kept with this job's options below, so it holds for
+        # this job's later reruns too; null clears it. RENDER_VIDEO_ENCODER in .env is never changed.
         try:
             job_encoder_override(payload.get("render_video_encoder"))
+            with_changes({}, payload)  # what cannot be kept is refused before anything is touched
             if job.flow_id:
                 # A rerun of a 3-stage flow job never becomes a highlights run, whatever the global default says.
                 payload = flow_job_payload(payload)
@@ -597,14 +644,14 @@ class JobRoutes:
                 return
             if settled == "settled":
                 job = load_job(job.job_dir / "job.json") or job
-            existing = queue_repository.get_by_job(job.job_dir.name)
-            queued_payload = dict((existing or {}).get("payload") or {})
-            queued_payload.update(payload)
-            # A completed enhancement may still own the previous queue payload.
-            queued_payload.pop("_command", None)
-            queued_payload.pop("_command_payload", None)
-            queued_payload["path"] = str(job.source_path)
-            queued_payload["_runtime_settings_snapshot"] = snapshot_runtime_settings(settings)
+            # The item may belong to a command that ran since (a package, an export), so the stage starts from the
+            # options kept for the job, changed only where the request names one.
+            options = with_records(queue_repository.process_options(job.job_dir.name), job)
+            queued_payload = {
+                **with_changes(options, payload),
+                "path": str(job.source_path),
+                "_runtime_settings_snapshot": snapshot_runtime_settings(settings),
+            }
             # job.json says "queued" before the worker can claim the item (as job creation does), and the
             # item becomes pending together with its stage, so a worker never starts on a finished-looking
             # job or on a plain item without the stage.
@@ -825,6 +872,12 @@ class JobRoutes:
                 status=409,
             )
             return None
+        refusal = outdated_video_error(job.job_dir) if command in COMMANDS_USING_THE_VIDEO else None
+        if command in COMMANDS_USING_KEPT_CLIPS and has_empty_cut_plan(job.job_dir):
+            refusal = empty_cut_plan_error()
+        if refusal is not None:
+            self._json(refusal, status=409)
+            return None
         payload = {
             "path": str(job.source_path),
             "_command": command,
@@ -862,6 +915,20 @@ def _restore_job_fields(job: Job, previous: tuple[Any, Any, Any]) -> bool:
         logging.getLogger(__name__).exception("Could not restore the status of %s", job.job_dir.name)
         return False
     return True
+
+
+def _saved_transcript_version(job_dir: Path) -> str:
+    return transcript_version(read_json_file(job_dir / "transcript.json"))
+
+
+def _transcript_version_conflict(current: str) -> dict[str, Any]:
+    return {
+        **structured_error(
+            "transcript_version_conflict",
+            "The saved transcript no longer matches the version this edit is based on. Nothing was saved.",
+        ),
+        "transcript_version": current,
+    }
 
 
 def _cuts_snapshot_unavailable() -> dict[str, Any]:
@@ -1420,6 +1487,9 @@ def _job_change_guard(settings: Any, job: Job) -> Iterator[tuple[int, dict[str, 
 HELD_TRANSCRIPT_POLL_SECONDS = 0.25
 TRANSCRIPT_SAVE_BUSY = "a transcript save is still being applied; try again in a moment"
 HELD_APPLY_INTERRUPTED = "the API stopped while this transcript edit was being applied; it was not saved, save it again"
+HELD_TRANSCRIPT_REPLACED = (
+    "the transcript was replaced while this edit waited, so it was not saved; load the saved transcript and edit it again"
+)
 CUTS_SAVE_BUSY = "a clips save is still being applied; try again in a moment"
 _held_transcripts: dict[str, dict[str, Any]] = {}
 _transcript_save_outcomes: dict[str, dict[str, Any]] = {}
@@ -1496,12 +1566,13 @@ def transcript_save_state(job: Job) -> dict[str, Any] | None:
         return dict(outcome) if outcome is not None else None
 
 
-def hold_transcript_save(api_context: Any, job: Job, segments: list[Any]) -> None:
+def hold_transcript_save(api_context: Any, job: Job, segments: list[Any], base_version: str | None = None) -> None:
     """Hold an edit until the managed task ends. Its copy in the library database (which a restarted API
     resumes) is written first, in one transaction: if that write fails, it raises and nothing changes, so an
-    edit held earlier stays held in memory and in the database, and the caller must not acknowledge this one."""
-    hold_id = repository_for(api_context.settings).hold_transcript_save(job.job_dir.name, segments)
-    _hold_transcript_in_memory(api_context, job, segments, hold_id)
+    edit held earlier stays held in memory and in the database, and the caller must not acknowledge this one.
+    ``base_version`` names the transcript the edit was made in: it is not applied to another one."""
+    hold_id = repository_for(api_context.settings).hold_transcript_save(job.job_dir.name, segments, base_version)
+    _hold_transcript_in_memory(api_context, job, segments, hold_id, base_version)
 
 
 def _forget_held_transcript(settings: Any, job_name: str, hold_id: str | None = None) -> None:
@@ -1538,19 +1609,23 @@ def resume_held_transcript_saves(api_context: Any) -> None:
             _forget_held_transcript(settings, item["job_name"], item["hold_id"])
             continue
         if item.get("state", "pending") == "pending":
-            _hold_transcript_in_memory(api_context, job, item["segments"], item["hold_id"])
+            _hold_transcript_in_memory(api_context, job, item["segments"], item["hold_id"], item.get("base_version"))
         else:
             _record_transcript_save_outcome(
                 _held_transcript_key(job), {"state": "failed", "error": item.get("error") or HELD_APPLY_INTERRUPTED}
             )
 
 
-def _hold_transcript_in_memory(api_context: Any, job: Job, segments: list[Any], hold_id: str) -> None:
+def _hold_transcript_in_memory(
+    api_context: Any, job: Job, segments: list[Any], hold_id: str, base_version: str | None = None
+) -> None:
     key = _held_transcript_key(job)
     with _held_transcripts_lock:
         start_applier = key not in _held_transcripts
         # The client sends the full transcript, so the latest edit wins.
-        _held_transcripts[key] = {"segments": segments, "state": "pending", "hold_id": hold_id}
+        _held_transcripts[key] = {
+            "segments": segments, "state": "pending", "hold_id": hold_id, "base_version": base_version,
+        }
         _transcript_save_outcomes.pop(key, None)
         _transcript_save_generations[key] = _transcript_save_generations.get(key, 0) + 1
     if start_applier:
@@ -1632,6 +1707,10 @@ def _apply_held_transcript_when_idle(api_context: Any, job_dir: Any, key: str) -
                 held["state"] = "applying"
                 _transcript_save_generations[key] = _transcript_save_generations.get(key, 0) + 1
             try:
+                # The task itself can have written another transcript (speech recognition run again). That one is
+                # newer than the edit, which is reported failed; the client still has it.
+                if held["base_version"] not in (None, _saved_transcript_version(job_dir)):
+                    raise RuntimeError(HELD_TRANSCRIPT_REPLACED)
                 _transcript, _revision, cuts_versions = _apply_transcript_save_with_cuts_versions(
                     api_context.settings, job, held["segments"]
                 )

@@ -16,6 +16,7 @@ from .events import publish_event
 from .health import clear_health_cache, health_payload
 from .io_utils import read_json_file, write_json_atomic
 from .jobs import list_jobs
+from .library_api import outdated_video_error
 from .media import MEDIA_EXTENSIONS
 from .process_tree import (
     attach_process_tree,
@@ -23,6 +24,7 @@ from .process_tree import (
     release_process_tree,
     terminate_process_tree,
 )
+from .publish import package_is_of_current_video
 
 
 TOOLS_INSTALL_LOCK = threading.Lock()
@@ -39,7 +41,8 @@ def publish_package_queue(settings: Settings) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
     for job in list_jobs(settings):
         package_path = job.job_dir / "publish_package.json"
-        if not package_path.exists():
+        # A package of an earlier video stays in the folder, but is not offered.
+        if not package_path.exists() or outdated_video_error(job.job_dir) is not None or not package_is_of_current_video(job.job_dir):
             continue
         package = read_json_file(package_path)
         if not isinstance(package, dict):

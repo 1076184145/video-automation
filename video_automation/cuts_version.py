@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Iterator
 
 from .job_save_lock import job_save_lock
+from .timeline_mapping import kept_clips
 
+EMPTY_CUT_PLAN_MESSAGE = "The cut plan keeps no clips. Review the cuts first."
 _MISSING_DESCRIPTOR = b"cuts.json is absent"
 MISSING_CUTS_VERSION = hashlib.sha256(_MISSING_DESCRIPTOR).hexdigest()
 _VERSION_RE = re.compile(r"[0-9a-f]{64}")
@@ -60,6 +62,30 @@ def read_cuts_snapshot(job_dir: Path) -> CutsSnapshot:
     if not isinstance(parsed, dict):
         raise ValueError(f"cuts.json at {path} must contain a JSON object")
     return CutsSnapshot(cuts=parsed, version=hashlib.sha256(raw).hexdigest())
+
+
+def has_empty_cut_plan(job_dir: Path) -> bool:
+    """Only an explicit empty clip list needs review. Let consumers report invalid or missing plans."""
+    try:
+        cuts = read_cuts_snapshot(job_dir).cuts
+    except ValueError:
+        return False
+    return cuts is not None and cuts.get("clips") == []
+
+
+def require_kept_clips(job_dir: Path) -> None:
+    """For output made from the rendered video: refuse it when the plan now keeps nothing, so a video of an earlier
+    plan is not passed off as its result. Without a readable plan nothing says the video is outdated, so older and
+    imported jobs can still use theirs."""
+    try:
+        cuts = read_cuts_snapshot(job_dir).cuts
+    except ValueError:
+        return
+    clips = cuts.get("clips") if cuts is not None else None
+    if clips == []:
+        raise RuntimeError(EMPTY_CUT_PLAN_MESSAGE)
+    if isinstance(clips, list) and not kept_clips(cuts):
+        raise RuntimeError("cuts.json has no clips marked keep=true")
 
 
 def read_cuts_file_version(job_dir: Path) -> str:

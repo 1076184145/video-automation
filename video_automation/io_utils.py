@@ -24,6 +24,11 @@ def write_text_atomic(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp_path.write_text(content, encoding="utf-8")
+    replace_file(tmp_path, path)
+
+
+def replace_file(tmp_path: Path, path: Path) -> None:
+    """Put a complete file in place. On Windows another program can hold the old one for a moment."""
     last_error: OSError | None = None
     for attempt in range(12):
         try:

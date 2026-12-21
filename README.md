@@ -85,9 +85,9 @@ Browse [text-generation models](https://huggingface.co/models?pipeline_tag=text-
 2. **Your edit:** import those files into Jianying / CapCut by hand, edit, export an MP4, and bring it back on step ②.
 3. **Vertical finish:** the app transcribes your edit, frames it 9:16, burns in subtitles, and renders the vertical video. Subtitle look and pause tuning are global defaults that change only through **Save as default for future videos**; **Rerun this stage** reruns one stage, then returns the video to review.
 
-**Full Auto** runs the whole pipeline in one pass with a profile below, and the profile decides whether it stops for review: **Fast**, **Douyin**, **Bilibili** and **YouTube Shorts** render the final video directly; **Analysis**, or a run with **Render Final Video** off, stops for review without one. The activity bar at the bottom shows the queue and any video's log. In both paths, **New Job** takes a dragged-in local video or one from `input/recordings`, and every video's page keeps the review tools: preview clips, edit cuts or transcript text, and download the final video, subtitles, cover, or manual publish package.
+**Full Auto** runs the whole pipeline in one pass with a profile below, and the profile decides whether it stops for review: **Fast**, **Douyin**, **Bilibili** and **YouTube Shorts** render the final video directly; **Analysis**, or a run with **Render Final Video** off, stops for review without one. A very short clip stops the job for review only when no speech was confirmed in it; **Approve** then asks about that clip and keeps the video as it is. If a new plan keeps no clips, packages, segments, project exports and translated renders are refused until you change the cuts; files from the earlier plan stay under Downloads → **From an earlier cut plan**. The activity bar at the bottom shows the queue and any video's log. In both paths, **New Job** takes a dragged-in local video or one from `input/recordings`, and every video's page keeps the review tools: preview clips, edit cuts or transcript text, and download the final video, subtitles, cover, or manual publish package.
 
-Profiles are starting points:
+Profiles are starting points; a switch you turn on or off under **New Job** keeps your choice:
 
 | Profile | Use it for |
 |---|---|
@@ -106,18 +106,18 @@ Included in the local workflow:
 - Stage-aware progress, durable retries, and cooperative cancel/delete controls
 - Speech transcription with Whisper-compatible local backends
 - Silence, freeze, scene, and damaged-frame checks
-- Suggested cuts, transcript editing, line-bounded subtitles, and a horizontally scrollable clip editor
+- Suggested cuts, transcript editing (correcting a word keeps the timing of all the others), line-bounded subtitles, and a horizontally scrollable clip editor
 - Bounded local clip-boundary refinement that avoids partial words without increasing invalid-media coverage
 - Browser preview plus full-quality `final.mp4`
 - Vertical `1080x1920` output and subtitle burn-in
 - Projects, reusable recipes, creator settings, and review revisions
 - Purposeful enter/exit motion for routes, dialogs, lists, and disclosures, with reduced-motion support
-- Premiere Pro XML and a Jianying/CapCut asset pack (media for manual import, not an editable draft)
+- Premiere Pro XML and a Jianying/CapCut asset pack (media for manual import, not an editable draft); after the clips, transcript or video change, the old files are no longer offered as current and the next export updates them
 - Manual upload packages for supported platforms
 
 Optional features:
 
-- AI covers, translation, titles, descriptions, and semantic highlights. If both the cover API key and local cover model are absent, **Generate frame covers** uses the existing fallback on your machine when it is enabled and Pillow is installed. OpenRouter covers (selected by provider or by `COVER_BASE_URL`) use only `COVER_API_KEY` or the **Cover API key** in Settings and never send `OPENAI_API_KEY`; [`.env.example`](.env.example) explains how to move an OpenRouter key out of `OPENAI_API_KEY`. With `COVER_PROVIDER=openrouter`, set `COVER_BASE_URL` to `https://openrouter.ai/api/v1` or your compatible endpoint; the default OpenAI address is refused before any request. Metadata can also fall back to local rules.
+- AI covers, translation, titles, descriptions, and semantic highlights. If both the cover API key and local cover model are absent, **Generate frame covers** uses the existing fallback on your machine when it is enabled and Pillow is installed. OpenRouter covers (selected by provider or by `COVER_BASE_URL`) use only `COVER_API_KEY` or the **Cover API key** in Settings and never send `OPENAI_API_KEY`; [`.env.example`](.env.example) explains how to move an OpenRouter key out of `OPENAI_API_KEY`. With `COVER_PROVIDER=openrouter`, set `COVER_BASE_URL` to `https://openrouter.ai/api/v1` or your compatible endpoint; the default OpenAI address is refused before any request. Metadata can also fall back to local rules. A translated video shows the saved translation; after you correct the transcript, translate the subtitles again before you render it.
 - NVIDIA CUDA/NVENC acceleration, serialized across processes by a kernel file lock
 - Opt-in per-platform aspect variants and segment-parallel final rendering (`PLATFORM_VARIANTS_ENABLED`, `RENDER_SEGMENT_PARALLEL_ENABLED`)
 - Faster-Whisper local transcription (`medium` primary, `small` fallback by default); legacy FunASR configurations remain supported
@@ -183,7 +183,7 @@ Speech models may download and initialize on first use. Later jobs reuse local m
 
 **A running job does not stop immediately after I click Cancel**
 
-Cancellation is cooperative: the job first changes to **Canceling** while the active transcription or render subprocess is terminated and its resources are released. If the app was interrupted, restart it and use the recovery or delete action shown for the stale job.
+Cancellation is cooperative: the job first changes to **Canceling** while the active transcription or render subprocess is terminated and its resources are released. The last finished video stays in place until a new render is complete. If the app was interrupted, restart it and use the recovery or delete action shown for the stale job.
 
 **CUDA or GPU processing fails**
 
@@ -229,7 +229,7 @@ proxy, and HTTPS. For a reverse proxy to a loopback server, add its public origi
 - Videos, jobs, and provider keys stay on your computer by default.
 - External AI features send only the required request and credential directly to the provider you choose.
 - The project does not operate an intermediary server or a remote self-update service.
-- Manual publish packages do not log in or upload automatically.
+- Manual publish packages do not log in or upload automatically. After the cuts change, render the video again before you make a package, segments or a publish draft; files made from the earlier video stay in the job folder and are listed separately under Downloads.
 - You are responsible for the rights to process and publish your media.
 
 Report security issues privately as described in [SECURITY.md](SECURITY.md).

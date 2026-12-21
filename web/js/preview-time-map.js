@@ -13,7 +13,16 @@ export function formatPreviewSeconds(seconds) {
   return n.toFixed(3) + 's';
 }
 
+/**
+ * The clips a video plays, from the record beside it. While one video replaces another the record holds that of the last
+ * one too (`previous`); the one that names this file is used.
+ */
 export function readPreviewTimeline(payload, mediaFile) {
+  const spans = readRecord(payload, mediaFile);
+  return spans.length ? spans : readRecord(payload?.previous, mediaFile);
+}
+
+function readRecord(payload, mediaFile) {
   if (!payload || typeof payload !== 'object' || payload.version !== 1) return [];
   const m = payload.media;
   const raw = payload.spans;

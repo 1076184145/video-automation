@@ -9,7 +9,17 @@ from typing import Any, Callable
 
 from .automation import AutomationRepository
 from .credentials import SystemCredentialStore
+from .current_video import (
+    RENDER_INVALID_MESSAGE,
+    RENDER_OUTDATED_MESSAGE,
+    readable_plan,
+    source_spans,
+    video_is_damaged,
+    video_is_outdated,
+)
+from .cuts_version import EMPTY_CUT_PLAN_MESSAGE, has_empty_cut_plan
 from .library import LibraryRepository
+from .job_options import is_command, with_records
 from .jobs import load_job
 from .providers.bilibili import BilibiliHttpTransport, BilibiliProvider
 from .preferences import PreferenceRepository
@@ -179,6 +189,25 @@ def structured_error(
     if details is not None:
         error["details"] = details
     return {"error": error}
+
+
+def empty_cut_plan_error() -> dict[str, Any]:
+    return structured_error("cut_plan_empty", EMPTY_CUT_PLAN_MESSAGE, action="open_review_cuts")
+
+
+def outdated_video_error(job_dir: Path) -> dict[str, Any] | None:
+    """Why the job's video cannot be delivered as the result of its cut plan; None if nothing is known against it."""
+    if has_empty_cut_plan(job_dir):
+        return empty_cut_plan_error()
+    damaged = video_is_damaged(job_dir)
+    if not damaged and not video_is_outdated(job_dir):
+        return None
+    plan = readable_plan(job_dir)
+    if plan is not None and not source_spans(plan):  # every clip is dropped: rendering again would fail
+        return empty_cut_plan_error()
+    if damaged:
+        return structured_error("render_invalid", RENDER_INVALID_MESSAGE, action="rerun_render")
+    return structured_error("render_outdated", RENDER_OUTDATED_MESSAGE, action="rerun_render")
 
 
 def _publish_connector_policy_error(
@@ -357,7 +386,7 @@ def dispatch_library_request(
     return 404, structured_error("not_found", "API resource not found")
 
 
-def evaluate_job_quality(settings: Any, job_name: str) -> dict[str, Any]:
+def evaluate_job_quality(settings: Any, job_name: str, *, confirm_short_clips: str = "") -> dict[str, Any]:
     repository = repository_for(settings)
     indexed = repository.get_indexed_job(job_name) or {}
     snapshot_id = indexed.get("creator_kit_snapshot_id")
@@ -373,7 +402,7 @@ def evaluate_job_quality(settings: Any, job_name: str) -> dict[str, Any]:
     policy.setdefault("subtitle_max_chars_per_line", subtitle_style.get("max_chars_per_line", 18))
     policy.setdefault("subtitle_max_lines", subtitle_style.get("max_lines", 2))
     policy.setdefault("cover_required", bool(cover_style.get("required", False)))
-    return evaluate_quality_gate(Path(settings.jobs_dir) / job_name, policy)
+    return evaluate_quality_gate(Path(settings.jobs_dir) / job_name, policy, confirm_short_clips=confirm_short_clips)
 
 
 def _dispatch_preferences(
@@ -469,6 +498,9 @@ def _dispatch_publish_attempts(
                 job_dir.relative_to(Path(settings.jobs_dir).resolve())
             except ValueError as exc:
                 raise ValueError("invalid job_id") from exc
+            refusal = outdated_video_error(job_dir)
+            if refusal is not None:
+                return 409, refusal
             video_path = job_dir / "final.mp4"
             if not video_path.is_file():
                 video_path = job_dir / "review.mp4"
@@ -501,6 +533,10 @@ def _dispatch_publish_attempts(
         return 200, attempt
     if method != "POST":
         return 405, structured_error("method_not_allowed", "Method not allowed")
+    if action in {"start", "retry"}:
+        refusal = outdated_video_error(Path(settings.jobs_dir) / attempt["job_name"])
+        if refusal is not None:
+            return 409, refusal
     if action in {"start", "retry", "sync"}:
         policy_error = _publish_connector_policy_error(settings, attempt["provider"])
         if policy_error is not None:
@@ -563,11 +599,24 @@ def _dispatch_queue(
     if action == "retry-stage":
         if item.get("status") not in {"failed", "completed", "canceled"}:
             raise ValueError("stage retry requires a terminal queue item")
-        retried = repository.retry_stage(queue_id, str(payload.get("stage") or ""))
+        retried = repository.retry_stage(queue_id, str(payload.get("stage") or ""), payload=_stage_payload(settings, repository, item))
         if retried:
             _project_queue_control(settings, retried)
         return 200, retried or item
     return 404, structured_error("not_found", "Queue action not found")
+
+
+def _stage_payload(settings: Any, repository: QueueRepository, item: dict[str, Any]) -> dict[str, Any] | None:
+    """What to queue for a stage of an item whose last work was a command; None keeps the payload of a run."""
+    payload = item.get("payload")
+    if not is_command(payload):
+        return None
+    job_name = str(item.get("job_name") or "")
+    options = repository.process_options(job_name)
+    job = load_job(Path(settings.jobs_dir) / job_name / "job.json") if job_name else None
+    if job is not None:
+        options = with_records(options, job)
+    return {**options, **{name: payload[name] for name in ("path", "_runtime_settings_snapshot") if name in payload}}
 
 
 def _project_queue_control(settings: Any, item: dict[str, Any]) -> None:

@@ -24,6 +24,7 @@ import { renderRevisionHistory } from "./revision-history.js";
 import {
   STAGES,
   basename,
+  earlierPlanFiles,
   escapeHtml,
   formatDate,
   formatTime,
@@ -31,6 +32,14 @@ import {
   statusLabelKey,
   webPreviewIsStale,
 } from "./utils.js";
+
+// Why Downloads lists files apart: the clips say most, then the video, then the text they were made from.
+export function earlierFilesNote(job) {
+  const reasons = new Set([...earlierPlanFiles(job).values()].map((file) => file.earlier_reason || "cut_plan_empty"));
+  if (reasons.has("cut_plan_empty")) return "download.earlier_note";
+  if (reasons.has("render_invalid")) return "download.earlier_invalid_note";
+  return reasons.has("render_outdated") ? "download.earlier_video_note" : "download.earlier_text_note";
+}
 
 // The job page. Every job keeps the same mount points; a 3-stage job (`staged`) shows the Stage Path card
 // (#section-stage, stage-path.js) on top and keeps this review workspace below it in a collapsible.
@@ -334,8 +343,11 @@ export function updateJobDetailView(
   syncKeptTranscript(document);
 
   safeRenderHtml("section-covers", () => renderCovers(basename(job.job_dir), files, payload.cover, manifest, cuts, transcript, payload.health));
-  safeRenderHtml("section-enhancements", () => renderEnhancements(basename(job.job_dir), files, payload));
-  safeRenderHtml("section-downloads", () => renderDownloadsSection(basename(job.job_dir), files));
+  safeRenderHtml("section-enhancements", () => renderEnhancements(basename(job.job_dir), files, { ...payload, job }));
+  safeRenderHtml("section-downloads", () => renderDownloadsSection(
+    basename(job.job_dir), files, earlierPlanFiles(job),
+    earlierFilesNote(job),
+  ));
 
   safeHtml("section-meta", `
     <div class="meta">${t("common.created")}: ${escapeHtml(formatDate(job.created_at))} · ${t("common.duration")}: ${formatTime(manifest.duration_seconds || cuts.duration_seconds || 0)}</div>

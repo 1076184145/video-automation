@@ -469,7 +469,8 @@ class CoreHTTPRoutes:
         attachment: bool,
         cache_control: str | None = None,
     ) -> None:
-        size = path.stat().st_size
+        stat = path.stat()
+        size = stat.st_size
         range_header = self.headers.get("Range")
         byte_range = parse_range(range_header, size) if range_header else None
         if range_header and byte_range is None:
@@ -494,18 +495,25 @@ class CoreHTTPRoutes:
         if attachment:
             self.send_header("Content-Disposition", f'attachment; filename="{path.name}"')
         self.end_headers()
-        with path.open("rb") as handle:
-            handle.seek(start)
-            remaining = content_length
-            try:
-                while remaining > 0:
-                    chunk = handle.read(min(CHUNK_SIZE, remaining))
-                    if not chunk:
+        # A player reads a video in small steps and keeps the connection open while it is paused. The file is open only
+        # while a piece of it is read: on Windows a new render could not replace it otherwise. Bytes of another file are
+        # never added to those of the first one; the answer ends early instead, and players ask again. (A log that grows
+        # meanwhile is still the same file.)
+        position = start
+        try:
+            while position <= end:
+                with path.open("rb") as handle:
+                    now = os.fstat(handle.fileno())
+                    if now.st_ino != stat.st_ino and (now.st_size, now.st_mtime_ns) != (size, stat.st_mtime_ns):
                         break
-                    self.wfile.write(chunk)
-                    remaining -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                return
+                    handle.seek(position)
+                    chunk = handle.read(min(CHUNK_SIZE, end - position + 1))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                position += len(chunk)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
 
     def log_message(self, format: str, *args: Any) -> None:
         return

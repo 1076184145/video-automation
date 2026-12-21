@@ -82,6 +82,7 @@ CORE_ROUTER = Router((
     Route("GET", "/jobs/{job_name}/cuts", "get_job_cuts"),
     Route("POST", "/jobs/{job_name}/cuts", "update_job_cuts"),
     Route("POST", "/jobs/{job_name}/ai-cut-draft", "suggest_ai_cut_draft"),
+    Route("GET", "/jobs/{job_name}/transcript", "get_job_transcript"),
     Route("POST", "/jobs/{job_name}/transcript", "update_job_transcript"),
     Route("POST", "/jobs/{job_name}/clip-feedback", "save_clip_feedback"),
     Route("POST", "/jobs/{job_name}/rerun", "rerun_job_stage"),

@@ -2,6 +2,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::cmp::Ordering;
 
+/// A sound no longer than this between two pauses is a click, not speech. Keep in step with cuts.py.
+const CLICK_SECONDS: f64 = 0.12;
+
 fn round_3(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0
 }
@@ -121,7 +124,7 @@ fn merge_invalid_ranges<'py>(
         Vec::new()
     };
 
-    let merged = merge_ranges_internal(&to_merge, 0.12, 0.35);
+    let merged = merge_ranges_internal(&to_merge, CLICK_SECONDS, 0.35);
 
     let result = PyList::empty_bound(py);
     for r in merged {
@@ -199,7 +202,7 @@ fn merge_clips_across_short_gaps(clips: &[Clip], merge_gap_seconds: f64) -> Vec<
     }
     let mut merged = vec![clips[0].clone()];
     for current in clips.iter().skip(1) {
-        let gap = (current.start - merged.last().unwrap().end).max(0.0);
+        let gap = round_3((current.start - merged.last().unwrap().end).max(0.0));
         if gap <= merge_gap_seconds {
             let last = merged.last_mut().unwrap();
             last.end = current.end;
@@ -230,12 +233,12 @@ fn absorb_short_clips(mut clips: Vec<Clip>, min_clip_seconds: f64, max_gap: f64)
             continue;
         }
         let left_gap = if let Some(left) = result.last() {
-            current.start - left.end
+            round_3(current.start - left.end)
         } else {
             f64::INFINITY
         };
         let right_gap = if index + 1 < clips.len() {
-            clips[index + 1].start - current.end
+            round_3(clips[index + 1].start - current.end)
         } else {
             f64::INFINITY
         };
@@ -270,17 +273,20 @@ fn stabilize_keep_clips(
     clips: Vec<Clip>,
     min_clip_seconds: f64,
     merge_gap_seconds: f64,
+    min_gap: f64,
 ) -> Vec<Clip> {
     if clips.len() <= 1 {
         return clips;
     }
-    let merged = merge_clips_across_short_gaps(&clips, merge_gap_seconds);
-    let absorbed = absorb_short_clips(
-        merged,
-        min_clip_seconds,
-        merge_gap_seconds.max(min_clip_seconds * 1.5),
-    );
-    merge_clips_across_short_gaps(&absorbed, merge_gap_seconds)
+    // Both limits are compared with a pause plus min_gap, so "join closer than 1.5 s" with a min_gap of 0.35 s joins
+    // pauses up to 1.15 s. A pause that is no longer than min_gap is never cut.
+    let merge_gap = python_round(merge_gap_seconds - min_gap, 3).max(min_gap);
+    // A short clip may keep a longer pause to reach min_clip_seconds, but at most half of that length may be pause.
+    // With every preset that is no more than merge_gap, so the pauses beside a short word are shortened like any other.
+    let absorb_gap = python_round(merge_gap_seconds.max(min_clip_seconds / 2.0) - min_gap, 3);
+    let merged = merge_clips_across_short_gaps(&clips, merge_gap);
+    let absorbed = absorb_short_clips(merged, min_clip_seconds, absorb_gap);
+    merge_clips_across_short_gaps(&absorbed, merge_gap)
 }
 
 #[pyfunction]
@@ -295,6 +301,9 @@ fn generate_and_stabilize_clips<'py>(
     if duration <= 0.0 {
         return Ok(PyList::empty_bound(py));
     }
+    // Plan on the sounds exactly as detected, then widen every kept clip by half of min_gap into the pauses next to
+    // it. A cut therefore always lies inside its pause and leaves min_gap of it; it never reaches into the sound.
+    let room = python_round(min_gap.max(0.0) / 2.0, 3);
     let mut clips = Vec::new();
     if invalid_segments.is_empty() {
         clips.push(Clip {
@@ -308,14 +317,13 @@ fn generate_and_stabilize_clips<'py>(
         });
     } else {
         let mut cursor = 0.0;
-        let padding = (min_gap / 2.0).max(0.0);
         for item in invalid_segments.iter() {
             if let Ok(dict) = item.downcast::<PyDict>() {
                 let start_val: f64 = match dict.get_item("start") {
                     Ok(Some(v)) => v.extract().unwrap_or(0.0),
                     _ => 0.0,
                 };
-                let start = (start_val - padding).max(0.0);
+                let start = start_val.max(0.0);
                 if start > cursor {
                     let mut rsn = "invalid segment".to_string();
                     if let Ok(Some(reason_v)) = dict.get_item("reason") {
@@ -337,7 +345,7 @@ fn generate_and_stabilize_clips<'py>(
                     Ok(Some(v)) => v.extract().unwrap_or(start_val),
                     _ => start_val,
                 };
-                cursor = (end_val + padding).min(duration);
+                cursor = end_val.min(duration);
             }
         }
         if cursor < duration {
@@ -351,14 +359,17 @@ fn generate_and_stabilize_clips<'py>(
                 transcript_text: None,
             });
         }
+        // merge_ranges already bridged clicks between two pauses; this drops one at the very start or end of the media.
+        clips.retain(|c| c.duration() > CLICK_SECONDS);
+        clips = stabilize_keep_clips(clips, min_clip_seconds, merge_gap_seconds, 2.0 * room);
+        for c in clips.iter_mut() {
+            c.start = round_3((c.start - room).max(0.0));
+            c.end = round_3((c.end + room).min(duration));
+        }
     }
 
-    clips.retain(|c| c.duration() >= 0.35);
-
-    let stabilized = stabilize_keep_clips(clips, min_clip_seconds, merge_gap_seconds);
-
     let result = PyList::empty_bound(py);
-    for c in stabilized {
+    for c in clips {
         result.append(c.into_dict(py)?)?;
     }
     Ok(result)
@@ -382,9 +393,9 @@ fn truncate_text(text: &str, limit: usize) -> String {
     prefix.trim_end_matches(is_python_whitespace).to_string() + "..."
 }
 
-/// Python's `round(value, places)` for the scores: the exact value rounded to `places` decimals,
-/// ties to even. Fixed-precision formatting rounds that way, and parsing returns the nearest float.
-/// Clip geometry keeps `round_3`.
+/// Python's `round(value, places)` for the scores and the limits derived from settings: the exact value
+/// rounded to `places` decimals, ties to even. Fixed-precision formatting rounds that way, and parsing
+/// returns the nearest float. Clip geometry keeps `round_3`.
 fn python_round(value: f64, places: usize) -> f64 {
     if !value.is_finite() {
         return value;

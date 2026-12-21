@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
+from .current_video import damage_of, preferred_video
 from .io_utils import read_json_file, write_json_atomic
 
 
@@ -14,13 +15,18 @@ PLATFORM_PRESETS: dict[str, dict[str, Any]] = {
 }
 
 
+def _rendered_video(job_dir: Path) -> Path | None:
+    video = preferred_video(job_dir)
+    return None if video is None or damage_of(video) else video
+
+
 def generate_platform_export_plan(settings: Settings, job_dir: Path, *, force: bool = False) -> dict[str, Any]:
     output_path = job_dir / "platform_export_plan.json"
     if output_path.exists() and not force:
         cached = read_json_file(output_path)
         if cached is not None:
             return cached
-    media = _preferred_video(job_dir)
+    media = _rendered_video(job_dir)
     payload = {
         "status": "ready" if media else "waiting_for_render",
         "source_video": str(media) if media else "",
@@ -43,7 +49,7 @@ def generate_bgm_mix_plan(settings: Settings, job_dir: Path, *, force: bool = Fa
         cached = read_json_file(output_path)
         if cached is not None:
             return cached
-    media = _preferred_video(job_dir)
+    media = _rendered_video(job_dir)
     payload = {
         "status": "ready" if settings.bgm_path and media else "not_configured",
         "source_video": str(media) if media else "",
@@ -80,9 +86,11 @@ def generate_webhook_plan(settings: Settings, job_dir: Path, *, force: bool = Fa
     return payload
 
 
-def _preferred_video(job_dir: Path) -> Path | None:
-    for name in ["final.mp4", "review.mp4"]:
-        path = job_dir / name
-        if path.exists() and path.stat().st_size > 0:
-            return path
-    return None
+def file_record(path: Path) -> dict[str, Any]:
+    """What output made from a file notes down, to tell that file later from a newer one with the same name."""
+    stat = path.stat()
+    return {"name": path.name, "size_bytes": stat.st_size, "modified_at": int(stat.st_mtime)}
+
+
+def made_from(record: Any, video: Path) -> bool:
+    return isinstance(record, dict) and all(record.get(key) == value for key, value in file_record(video).items())

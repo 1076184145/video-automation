@@ -104,10 +104,28 @@ export function stageForStatus(status) {
   return STATUS_TO_STAGE[status] || "";
 }
 
+/** The job's current files. Output of an earlier cut plan or video, which the server marks, is not current. */
 export function fileMap(job) {
-  const map = new Map();
-  for (const file of job.files || []) map.set(file.name, file);
-  return map;
+  return new Map((job.files || []).filter((file) => !file.from_earlier_plan).map((file) => [file.name, file]));
+}
+
+/** Output in the job folder that does not belong to the clips its plan keeps now. */
+export function earlierPlanFiles(job) {
+  return new Map((job.files || []).filter((file) => file.from_earlier_plan).map((file) => [file.name, file]));
+}
+
+/**
+ * Why the job has no current video although there are old files: "cut_plan_empty" when its plan keeps no clips,
+ * "render_invalid" when the video it would deliver is damaged, "render_outdated" when it shows other clips than the plan
+ * keeps, else "".
+ */
+export function earlierPlanReason(job) {
+  const earlier = earlierPlanFiles(job || {});
+  if ([...earlier.values()].some((file) => (file.earlier_reason || "cut_plan_empty") === "cut_plan_empty")) return "cut_plan_empty";
+  const files = new Set((job?.files || []).map((file) => file.name));
+  const video = earlier.get(files.has("final.mp4") ? "final.mp4" : "review.mp4");
+  if (!video) return "";
+  return video.earlier_reason === "render_invalid" ? "render_invalid" : "render_outdated";
 }
 
 /** A job file's modification time in nanoseconds, or null when the server does not send one. */

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import logging
+import wave
 from pathlib import Path
 from typing import Any
 
 from . import native_cuts
+from .caption_text import as_written
 from .config import Settings
 from .cuts_version import (
     CutsVersionConflict,
@@ -17,6 +19,11 @@ from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 
 logger = logging.getLogger(__name__)
 
+# A sound no longer than this between two pauses is a click, not speech. Keep in step with cuts.rs.
+CLICK_SECONDS = 0.12
+# The sound track of a recording often stops a little before the picture. A longer rest may be shown without sound on purpose.
+SOUNDLESS_REST_SECONDS = 0.6
+
 
 def snap_to_silence_valley(audio_path: str, raw_time: float, is_start: bool, window_sec: float = .3) -> float:
     """Find a quiet 10ms RMS local minimum in directional, bounded PCM audio.
@@ -27,7 +34,6 @@ def snap_to_silence_valley(audio_path: str, raw_time: float, is_start: bool, win
     """
     import math
     import struct
-    import wave
 
     if not math.isfinite(raw_time) or raw_time < 0 or not math.isfinite(window_sec) or not 0 <= window_sec <= 1:
         raise ValueError("Invalid acoustic boundary/search window.")
@@ -132,6 +138,7 @@ def generate_cuts(
         return cached
 
     silence_payload = _read_json(job_dir / "silence.json")
+    _extend_last_silence_over_soundless_rest(silence_payload, job_dir / "audio.wav", duration)
     freeze_payload = _read_json(job_dir / "freeze.json")
     scene_payload = _read_json(job_dir / "scene.json")
     transcript_payload = _read_json(job_dir / "transcript.json")
@@ -251,6 +258,7 @@ def update_cuts_from_editor(job_dir: Path, clips: list[dict[str, Any]]) -> dict[
         edited_clips = _score_content_value(edited_clips)
     else:
         edited_clips = scored_clips
+    edited_clips = _with_written_text(edited_clips, transcript_segments)
 
     semantic_highlights = _semantic_highlights(job_dir, current)
     edited_clips = _attach_semantic_highlights(edited_clips, semantic_highlights)
@@ -316,6 +324,20 @@ def _read_json(path: Path) -> dict[str, Any]:
     return read_json_file(path) or {}
 
 
+def _extend_last_silence_over_soundless_rest(silence_payload: dict[str, Any], audio_path: Path, duration: float) -> None:
+    """Let a pause that lasts to the end of the sound track also cover the short rest of the picture. Silence detection
+    only sees the sound track, so that rest would be a sound after the pause: a short word to keep."""
+    try:
+        last = silence_payload["silences"][-1]
+        pause_end = float(last["end"])
+        with wave.open(str(audio_path), "rb") as track:
+            sound_end = track.getnframes() / track.getframerate()
+    except (OSError, EOFError, wave.Error, LookupError, TypeError, ValueError):
+        return
+    if round(sound_end - pause_end, 3) <= CLICK_SECONDS and 0 < round(duration - sound_end, 3) <= SOUNDLESS_REST_SECONDS:
+        last["end"] = duration
+
+
 def build_invalid_segments(duration: float, silence_payload: dict[str, Any], freeze_payload: dict[str, Any], native_enabled: bool = False) -> list[dict[str, Any]]:
     if native_enabled:
         try:
@@ -368,7 +390,7 @@ def _intersect_ranges(left: list[dict[str, float]], right: list[dict[str, float]
     return intersections
 
 
-def _merge_ranges(ranges: list[dict[str, float]], reason: str, *, gap_seconds: float = 0.12, min_duration: float = 0.35) -> list[dict[str, Any]]:
+def _merge_ranges(ranges: list[dict[str, float]], reason: str, *, gap_seconds: float = CLICK_SECONDS, min_duration: float = 0.35) -> list[dict[str, Any]]:
     if not ranges:
         return []
     merged = []
@@ -408,26 +430,44 @@ def _clips_from_invalid_segments(
         return []
     if not invalid_segments:
         return [{"start": 0.0, "end": round(duration, 3), "duration": round(duration, 3), "keep": True, "reason": "full media"}]
+    # Plan on the sounds exactly as detected, then widen every kept clip by half of min_gap into the pauses next to
+    # it. A cut therefore always lies inside its pause and leaves min_gap of it; it never reaches into the sound.
+    room = round(max(0.0, min_gap) / 2, 3)
     clips: list[dict[str, Any]] = []
     cursor = 0.0
-    padding = max(0.0, min_gap / 2)
     for segment in invalid_segments:
-        start = max(0.0, float(segment.get("start", 0.0)) - padding)
+        start = max(0.0, float(segment.get("start", 0.0)))
         if start > cursor:
             clips.append(_clip(cursor, start, f"before {segment.get('reason', 'invalid segment')}"))
-        cursor = min(duration, float(segment.get("end", start)) + padding)
+        cursor = min(duration, float(segment.get("end", start)))
     if cursor < duration:
         clips.append(_clip(cursor, duration, "tail"))
-    clips = [clip for clip in clips if clip["duration"] >= 0.35]
-    return _stabilize_keep_clips(clips, min_clip_seconds=min_clip_seconds, merge_gap_seconds=merge_gap_seconds)
+    # _merge_ranges already bridged clicks between two pauses; this drops one at the very start or end of the media.
+    clips = [clip for clip in clips if clip["duration"] > CLICK_SECONDS]
+    clips = _stabilize_keep_clips(
+        clips, min_clip_seconds=min_clip_seconds, merge_gap_seconds=merge_gap_seconds, min_gap=2 * room
+    )
+    for clip in clips:
+        clip["start"] = round(max(0.0, clip["start"] - room), 3)
+        clip["end"] = round(min(duration, clip["end"] + room), 3)
+        clip["duration"] = round(clip["end"] - clip["start"], 3)
+    return clips
 
 
-def _stabilize_keep_clips(clips: list[dict[str, Any]], *, min_clip_seconds: float, merge_gap_seconds: float) -> list[dict[str, Any]]:
+def _stabilize_keep_clips(
+    clips: list[dict[str, Any]], *, min_clip_seconds: float, merge_gap_seconds: float, min_gap: float
+) -> list[dict[str, Any]]:
     if len(clips) <= 1:
         return clips
-    merged = _merge_clips_across_short_gaps(clips, merge_gap_seconds)
-    merged = _absorb_short_clips(merged, min_clip_seconds, max_gap=max(merge_gap_seconds, min_clip_seconds * 1.5))
-    return _merge_clips_across_short_gaps(merged, merge_gap_seconds)
+    # Both limits are compared with a pause plus min_gap, so "join closer than 1.5 s" with a min_gap of 0.35 s joins
+    # pauses up to 1.15 s. A pause that is no longer than min_gap is never cut.
+    merge_gap = max(round(merge_gap_seconds - min_gap, 3), min_gap)
+    # A short clip may keep a longer pause to reach min_clip_seconds, but at most half of that length may be pause.
+    # With every preset that is no more than merge_gap, so the pauses beside a short word are shortened like any other.
+    absorb_gap = round(max(merge_gap_seconds, min_clip_seconds / 2) - min_gap, 3)
+    merged = _merge_clips_across_short_gaps(clips, merge_gap)
+    merged = _absorb_short_clips(merged, min_clip_seconds, max_gap=absorb_gap)
+    return _merge_clips_across_short_gaps(merged, merge_gap)
 
 
 def _merge_clips_across_short_gaps(clips: list[dict[str, Any]], merge_gap_seconds: float) -> list[dict[str, Any]]:
@@ -437,7 +477,7 @@ def _merge_clips_across_short_gaps(clips: list[dict[str, Any]], merge_gap_second
     for clip in clips[1:]:
         current = dict(clip)
         previous = merged[-1]
-        gap = max(0.0, float(current["start"]) - float(previous["end"]))
+        gap = round(max(0.0, float(current["start"]) - float(previous["end"])), 3)
         if gap <= merge_gap_seconds:
             previous["end"] = current["end"]
             previous["duration"] = round(float(previous["end"]) - float(previous["start"]), 3)
@@ -460,8 +500,8 @@ def _absorb_short_clips(clips: list[dict[str, Any]], min_clip_seconds: float, ma
             continue
         left = result[-1] if result else None
         right = dict(clips[index + 1]) if index + 1 < len(clips) else None
-        left_gap = float(current["start"]) - float(left["end"]) if left else float("inf")
-        right_gap = float(right["start"]) - float(current["end"]) if right else float("inf")
+        left_gap = round(float(current["start"]) - float(left["end"]), 3) if left else float("inf")
+        right_gap = round(float(right["start"]) - float(current["end"]), 3) if right else float("inf")
         if left and (left_gap <= right_gap or not right) and left_gap <= max_gap:
             left["end"] = current["end"]
             left["duration"] = round(float(left["end"]) - float(left["start"]), 3)
@@ -520,12 +560,12 @@ def _summarize_segments(transcript_payload: dict[str, Any]) -> list[dict[str, An
             "start": segment.get("start"),
             "end": segment.get("end"),
             "text": _truncate_text(str(segment.get("text", "")).strip(), 4096),
-            "words": _summarize_words(words),
+            "words": summarize_words(words),
         })
     return summarized
 
 
-def _summarize_words(words: list[Any]) -> list[dict[str, Any]]:
+def summarize_words(words: list[Any]) -> list[dict[str, Any]]:
     summarized: list[dict[str, Any]] = []
     for word in words[:200]:
         if not isinstance(word, dict):
@@ -552,6 +592,33 @@ def _attach_transcript_to_clips(clips: list[dict[str, Any]], transcript_segments
         value["transcript_segments"] = overlapping[:20]
         enriched.append(value)
     return enriched
+
+
+def _with_written_text(clips: list[dict[str, Any]], transcript_segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Give clips the words they play as the transcript writes them, with its spaces, and none of those cut out."""
+    written = []
+    for segment in transcript_segments:
+        raw = segment.get("words") if isinstance(segment, dict) else None
+        words = [word for word in raw if isinstance(word, dict)] if isinstance(raw, list) else []
+        texts = as_written(str(segment.get("text") or ""), [str(word.get("word") or "").strip() for word in words]) if words else None
+        written.append([{**word, "word": text} for word, text in zip(words, texts, strict=True)] if texts else None)
+    if not any(written):
+        return clips
+
+    result = []
+    for clip in clips:
+        if not clip.get("subtitle_override"):
+            parts = []
+            for segment, words in zip(transcript_segments, written, strict=True):
+                if not _segments_for_clip(clip, [segment]):
+                    continue
+                if words:
+                    parts.append("".join(word["word"] for word in words if _segments_for_clip(clip, [word])).strip())
+                else:
+                    parts.append(_clip_text_from_segments(clip, [segment]))
+            clip = {**clip, "transcript_text": _truncate_text(" ".join(part for part in parts if part), 160)}
+        result.append(clip)
+    return result
 
 
 def _clip_text_from_segments(clip: dict[str, Any], segments: list[dict[str, Any]]) -> str:

@@ -1,25 +1,38 @@
+"""Captions as ASS files, laid out for the picture they are shown on.
+
+Font size, margins and line breaks of an ASS file are measured on its canvas (PlayRes), which is stretched over the picture.
+A render therefore passes the size of the picture it makes (``play_res``), and a file made for a picture of another shape is
+not used for it. Without a render in progress the layout of the job's last final video counts; before there is one, the
+vertical crop plan if the job has one, else the recording.
+"""
+
 from __future__ import annotations
 
+import re
 import unicodedata
 from pathlib import Path
 from typing import Any
 
+from .caption_text import as_written as _as_written
+from .clipped_captions import pauses_of, remap_captions
 from .config import Settings
 from .io_utils import read_json_file, write_text_atomic
 from .profanity import apply_replacements, censor_text
+from .render_timeline_map import final_video_is_vertical
 from .timeline_mapping import kept_clips as _kept_clips
 from .timeline_mapping import remap_segments
 
 
-def generate_ass_subtitles(settings: Settings, job_dir: Path, *, force: bool = False) -> Path:
+def generate_ass_subtitles(
+    settings: Settings, job_dir: Path, *, force: bool = False, play_res: tuple[int, int] | None = None
+) -> Path:
     output_path = job_dir / "subtitles.ass"
-    if output_path.exists() and output_path.stat().st_size > 0 and not force:
+    if not force and _fits(output_path, play_res):
         return output_path
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
-    segments = _segments_from_transcript(transcript)
-    segments = _prepare_subtitle_segments(settings, segments)
-    write_text_atomic(output_path, _ass_document(settings, segments, _play_resolution(job_dir)))
+    segments = prepare_subtitle_segments(settings, _segments_from_transcript(transcript), job_dir)
+    write_text_atomic(output_path, _ass_document(settings, segments, play_res or play_resolution(job_dir)))
     return output_path
 
 
@@ -29,23 +42,38 @@ def generate_clipped_ass_subtitles(
     *,
     force: bool = False,
     output_filename: str = "subtitles_clipped.ass",
+    play_res: tuple[int, int] | None = None,
 ) -> Path:
     output_path = job_dir / output_filename
-    if output_path.exists() and output_path.stat().st_size > 0 and not force:
+    if not force and _fits(output_path, play_res):
         return output_path
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
-    cuts = read_json_file(job_dir / "cuts.json") or {}
-    segments = _segments_from_transcript(transcript)
-    clips = _kept_clips(cuts)
-    segments = _prepare_subtitle_segments(settings, _remap_segments_to_clips(segments, clips))
-    write_text_atomic(output_path, _ass_document(settings, segments, _play_resolution(job_dir)))
+    segments = prepare_clipped_subtitle_segments(settings, _segments_from_transcript(transcript), job_dir)
+    write_text_atomic(output_path, _ass_document(settings, segments, play_res or play_resolution(job_dir)))
     return output_path
 
 
-def segments_from_transcript(transcript: dict[str, Any]) -> list[dict[str, Any]]:
-    """Return normalized subtitle segments from a transcript payload."""
-    return _segments_from_transcript(transcript)
+def _fits(ass: Path, play_res: tuple[int, int] | None) -> bool:
+    """Whether a captions file is there and laid out for a picture of this shape. One that does not say for which picture it
+    was made, or that nobody asks a picture for, is taken as it is."""
+    try:
+        text = ass.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return False
+    canvas = {axis: int(value) for axis, value in re.findall(r"(?m)^PlayRes([XY]):\s*(\d+)", text)}
+    if play_res is None or not canvas.get("X") or not canvas.get("Y"):
+        return bool(text)
+    return abs(canvas["X"] * play_res[1] - canvas["Y"] * play_res[0]) <= 0.01 * canvas["Y"] * play_res[0]
+
+
+def segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = False) -> list[dict[str, Any]]:
+    """Return normalized subtitle segments from a transcript payload.
+
+    ``as_written`` takes their text from the text of the transcript, with its spacing and corrections, and not from the
+    separate words.
+    """
+    return _segments_from_transcript(transcript, as_written=as_written)
 
 
 def kept_clips(cuts: dict[str, Any]) -> list[dict[str, Any]]:
@@ -53,9 +81,43 @@ def kept_clips(cuts: dict[str, Any]) -> list[dict[str, Any]]:
     return _kept_clips(cuts)
 
 
-def prepare_subtitle_segments(settings: Settings, segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Apply subtitle duration, replacement, and censoring rules."""
-    return _prepare_subtitle_segments(settings, segments)
+def prepare_subtitle_segments(
+    settings: Settings, segments: list[dict[str, Any]], job_dir: Path | None = None
+) -> list[dict[str, Any]]:
+    """Return the captions to show on the whole recording, see ``clipped_captions`` for short words. The job tells where
+    the pauses and the end of the video are."""
+    cuts = (read_json_file(job_dir / "cuts.json") if job_dir else None) or {}
+    manifest = (read_json_file(job_dir / "manifest.json") if job_dir else None) or {}
+    durations = [payload.get("duration_seconds") for payload in (manifest, cuts)]
+    video_end = next((value for value in durations if isinstance(value, (int, float)) and 0 < value < float("inf")), None)
+    last = max([video_end or 0.0, *(float(segment["end"]) for segment in segments)])
+    return _shown_captions(settings, segments, [{"start": 0.0, "end": last}], cuts, video_end)
+
+
+def prepare_clipped_subtitle_segments(
+    settings: Settings, segments: list[dict[str, Any]], job_dir: Path
+) -> list[dict[str, Any]]:
+    """Return the captions to show on the edited timeline, see ``clipped_captions`` for short words at a cut."""
+    cuts = read_json_file(job_dir / "cuts.json") or {}
+    clips = _kept_clips(cuts)
+    return _shown_captions(settings, segments, clips, cuts) if clips else prepare_subtitle_segments(settings, segments, job_dir)
+
+
+def _shown_captions(
+    settings: Settings,
+    segments: list[dict[str, Any]],
+    clips: list[dict[str, Any]],
+    cuts: dict[str, Any],
+    video_end: float | None = None,
+) -> list[dict[str, Any]]:
+    return _prepare_subtitle_segments(settings, remap_captions(
+        segments,
+        clips,
+        pauses_of(cuts),
+        min_duration=settings.subtitle_min_duration_seconds,
+        video_end=video_end,
+        is_shown=lambda cue: bool(_prepare_subtitle_segments(settings, [cue])),
+    ))
 
 
 def remap_segments_to_clips(segments: list[dict[str, Any]], clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -123,16 +185,48 @@ def write_highlight_ass(
 
 
 def play_resolution(job_dir: Path) -> tuple[int, int]:
-    """Infer subtitle play resolution from crop plan or source manifest."""
-    return _play_resolution(job_dir)
+    """The picture to lay captions out for when no render says it, see the top of this file."""
+    crop_plan = read_json_file(job_dir / "crop_plan.json") or {}
+    target = crop_plan.get("target") if isinstance(crop_plan.get("target"), dict) else {}
+    width, height = _positive_int(target.get("width")), _positive_int(target.get("height"))
+    if width and height and final_video_is_vertical(job_dir) is not False:
+        return width, height
+    return source_resolution(job_dir)
 
 
-def _segments_from_transcript(transcript: dict[str, Any]) -> list[dict[str, Any]]:
+def source_resolution(job_dir: Path) -> tuple[int, int]:
+    """The size of the recording as it is shown. A phone held upright stores the picture on its side and notes the rotation,
+    which FFmpeg applies before any filter."""
+    manifest = read_json_file(job_dir / "manifest.json") or {}
+    for stream in manifest.get("streams", []):
+        if not isinstance(stream, dict) or stream.get("codec_type") != "video":
+            continue
+        width = _positive_int(stream.get("width"))
+        height = _positive_int(stream.get("height"))
+        if width and height:
+            return (height, width) if _on_its_side(stream) else (width, height)
+    return 1920, 1080
+
+
+def _on_its_side(stream: dict[str, Any]) -> bool:
+    entries = stream.get("side_data_list")
+    notes = [entry for entry in (entries if isinstance(entries, list) else []) if isinstance(entry, dict)]
+    turned = next((entry["rotation"] for entry in notes if "rotation" in entry), None)
+    if turned is None:  # older files and versions of FFprobe
+        turned = (stream.get("tags") or {}).get("rotate") if isinstance(stream.get("tags"), dict) else None
+    try:
+        return round(float(turned or 0)) % 180 == 90
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = False) -> list[dict[str, Any]]:
+    as_written = as_written or bool(transcript.get("edited_in_web"))  # then the text is the user's, letter by letter
     segments: list[dict[str, Any]] = []
     for raw in transcript.get("segments", []):
         if not isinstance(raw, dict):
             continue
-        word_segments = _segments_from_words(raw)
+        word_segments = _segments_from_words(raw, as_written=as_written)
         if word_segments:
             segments.extend(word_segments)
             continue
@@ -144,11 +238,14 @@ def _segments_from_transcript(transcript: dict[str, Any]) -> list[dict[str, Any]
         text = str(raw.get("text", "")).strip()
         if end <= start or not text:
             continue
-        segments.append({"start": start, "end": end, "text": text})
+        segment = {"start": start, "end": end, "text": text}
+        if "source_probability" in raw:  # a translation, see subtitle_translation
+            segment["source_probability"] = raw["source_probability"]
+        segments.append(segment)
     return segments
 
 
-def _segments_from_words(raw_segment: dict[str, Any]) -> list[dict[str, Any]]:
+def _segments_from_words(raw_segment: dict[str, Any], *, as_written: bool = False) -> list[dict[str, Any]]:
     raw_words = raw_segment.get("words")
     if not isinstance(raw_words, list):
         return []
@@ -168,15 +265,21 @@ def _segments_from_words(raw_segment: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         if end <= start:
             continue
-        if end - start > max_word_duration:
+        if end - start > max_word_duration and not raw_word.get("approximate"):  # see transcript_edits
             end = start + max_word_duration
         word_payload: dict[str, Any] = {"start": start, "end": end, "text": text}
         probability = raw_word.get("probability")
         if isinstance(probability, (int, float)):
             word_payload["probability"] = float(probability)
         words.append(word_payload)
+    if as_written:
+        written = _as_written(str(raw_segment.get("text") or ""), [str(word["text"]) for word in words])
+        words = [{**word, "text": text} for word, text in zip(words, written or [], strict=False) if text]
     if not words:
         return []
+
+    def join(texts: list[str]) -> str:
+        return "".join(texts).strip() if as_written else _join_word_texts(texts)
 
     segments: list[dict[str, Any]] = []
     current: list[dict[str, Any]] = []
@@ -189,13 +292,17 @@ def _segments_from_words(raw_segment: dict[str, Any]) -> list[dict[str, Any]]:
     def flush() -> None:
         if not current:
             return
-        text = _join_word_texts([str(item["text"]) for item in current]).strip()
+        texts = [str(item["text"]) for item in current]
+        text = join(texts).strip()
         if text:
+            if not as_written:  # each word with the space before it, as in ``text``
+                texts = [(" " if index and _needs_word_space(texts[index - 1][-1], word[0]) else "") + word for index, word in enumerate(texts)]
             segment: dict[str, Any] = {
                 "start": round(current_start, 3),
                 "end": round(current_end, 3),
                 "text": text,
                 "word_count": len(current),
+                "words": [{**item, "text": word} for item, word in zip(current, texts, strict=True)],
             }
             probabilities = [float(item["probability"]) for item in current if isinstance(item.get("probability"), (int, float))]
             if probabilities:
@@ -208,7 +315,7 @@ def _segments_from_words(raw_segment: dict[str, Any]) -> list[dict[str, Any]]:
         text = str(word["text"])
         if current:
             gap = start - current_end
-            next_text = _join_word_texts([str(item["text"]) for item in current] + [text])
+            next_text = join([str(item["text"]) for item in current] + [text])
             should_split = (
                 gap >= max_gap
                 or end - current_start > max_duration
@@ -251,11 +358,13 @@ def _prepare_subtitle_segments(settings: Settings, segments: list[dict[str, Any]
     for segment in segments:
         start = float(segment["start"])
         end = float(segment["end"])
-        if end - start < min_duration:
+        # A caption that was given time is judged by the duration it was spoken with.
+        duration = round(float(segment.get("cue_seconds", end - start)), 3)
+        if duration < min_duration and not segment.get("short_speech"):
             continue
         text = apply_replacements(str(segment["text"]), settings.subtitle_replacements)
         text = censor_text(text, settings.profanity_words, replacement=settings.subtitle_censor_replacement)
-        if text.strip() and not _looks_like_background_vocal(settings, start, end, text, segment):
+        if text.strip() and not _looks_like_background_vocal(settings, start, start + duration, text, segment):
             prepared_segment: dict[str, Any] = {"start": start, "end": end, "text": text}
             for key in ("avg_probability", "word_count"):
                 if key in segment:
@@ -414,25 +523,6 @@ def _style_values(settings: Settings, play_res: tuple[int, int]) -> dict[str, An
         style["font_size"] = settings.ass_vertical_font_size
         style["margin_v"] = max(int(style["margin_v"]), 150)
     return style
-
-
-def _play_resolution(job_dir: Path) -> tuple[int, int]:
-    crop_plan = read_json_file(job_dir / "crop_plan.json") or {}
-    target = crop_plan.get("target") if isinstance(crop_plan.get("target"), dict) else {}
-    width = _positive_int(target.get("width"))
-    height = _positive_int(target.get("height"))
-    if width and height:
-        return width, height
-
-    manifest = read_json_file(job_dir / "manifest.json") or {}
-    for stream in manifest.get("streams", []):
-        if not isinstance(stream, dict) or stream.get("codec_type") != "video":
-            continue
-        width = _positive_int(stream.get("width"))
-        height = _positive_int(stream.get("height"))
-        if width and height:
-            return width, height
-    return 1920, 1080
 
 
 def _positive_int(value: Any) -> int:

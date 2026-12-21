@@ -109,10 +109,11 @@ export function saveReviewDraft(jobName, kind, data, storage = undefined, baseVe
     data,
     updated_at: new Date().toISOString(),
   };
-  // base_version belongs to cuts only; transcript drafts stay exactly as before.
+  // base_version belongs to cuts only. A transcript draft names the transcript it was made in, see transcript-editor.js.
   // No server lookup exists here: a null baseVersion leaves an old draft unversioned
   // (the server will reject it) instead of adopting whatever version is current now.
   if (isCuts(kind) && baseVersion != null) draft.base_version = baseVersion;
+  if (kind === "transcript" && baseVersion?.saved) draft.transcript_versions = { saved: baseVersion.saved, held: baseVersion.held || null };
   safeSet(store, key, JSON.stringify(draft));
   return draft;
 }

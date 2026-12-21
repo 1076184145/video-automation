@@ -22,11 +22,12 @@ export function renderRevisionHistory(revisions = []) {
     </div>`;
 }
 
-export function bindRevisionHistory(root, jobName, reload, getCutsVersion = () => null, onTranscriptSaved = () => {}) {
+export function bindRevisionHistory(root, jobName, reload, getCutsVersion = () => null, onTranscriptSaved = () => {}, getTranscriptVersion = () => null) {
   const handler = async (event) => {
     const button = event.target?.closest?.("[data-restore-revision]");
     if (!button) return;
     const expectedCutsVersion = getCutsVersion();
+    const expectedTranscriptVersion = getTranscriptVersion();
     const confirmed = await confirmAction(t("revisions.restore_confirm"), {
       title: t("revisions.restore"),
       confirmLabel: t("revisions.restore"),
@@ -38,7 +39,7 @@ export function bindRevisionHistory(root, jobName, reload, getCutsVersion = () =
     try {
       const revision = await API.getRevision(jobName, button.dataset.restoreRevision);
       if (revision.kind === "transcript") {
-        const result = await API.updateTranscript(jobName, revision.payload?.segments || []);
+        const result = await API.updateTranscript(jobName, revision.payload?.segments || [], expectedTranscriptVersion);
         // A restored transcript is a transcript save: a clip draft follows it only once it is saved (not 202).
         if (!result?.pending) {
           try { onTranscriptSaved(result); } catch { /* the transcript itself is restored */ }
@@ -53,7 +54,7 @@ export function bindRevisionHistory(root, jobName, reload, getCutsVersion = () =
       const code = error.payload?.error?.code;
       const message = code === "cuts_version_conflict" || code === "cuts_version_required"
         ? t("job.cuts_version_reload_before_restore")
-        : `${t("revisions.restore_failed")} ${error.message}`;
+        : code === "transcript_version_conflict" ? t("job.transcript_version_reload_before_restore") : `${t("revisions.restore_failed")} ${error.message}`;
       showToast(message, "error");
     } finally {
       setButtonLoading(button, false);

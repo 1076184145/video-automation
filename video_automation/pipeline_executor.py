@@ -11,6 +11,7 @@ from .clip_refinement import refine_clip_boundaries
 from .config import Settings
 from .crop import generate_vertical_crop_plan
 from .cuts import generate_cuts
+from .cuts_version import has_empty_cut_plan
 from .hooks import generate_uvr_plan
 from .io_utils import write_text_atomic
 from .jobs import Job, close_job_logger, configure_job_logger
@@ -32,6 +33,7 @@ from .render import (
     platform_variant_targets,
     render_final_video,
     render_platform_variants,
+    render_resolution,
     render_review_video,
     render_web_preview,
 )
@@ -302,7 +304,16 @@ def process_job(
                 merge_gap_seconds=settings.cut_merge_gap_seconds,
             )
 
+        def has_clip_windows(stage_context: PipelineContext) -> bool:
+            """False (and review required) when cuts.json keeps no clip: nothing downstream can refine or render."""
+            if not has_empty_cut_plan(job.job_dir):
+                return True
+            stage_context.require_review("cuts.json has no clip windows")
+            return False
+
         def refine_cuts_stage(stage_context: PipelineContext) -> None:
+            if not has_clip_windows(stage_context):
+                return
             result = refine_clip_boundaries(
                 settings,
                 job.job_dir,
@@ -315,8 +326,10 @@ def process_job(
                 )
 
         def subtitles_stage(stage_context: PipelineContext) -> None:
-            generate_ass_subtitles(settings, job.job_dir, force=force)
-            generate_clipped_ass_subtitles(settings, job.job_dir, force=force)
+            # For the video this job renders. Its layout may differ from that of its last video or crop plan.
+            play_res = render_resolution(job.job_dir, vertical=vertical_enabled) if render_final_enabled else None
+            generate_ass_subtitles(settings, job.job_dir, force=force, play_res=play_res)
+            generate_clipped_ass_subtitles(settings, job.job_dir, force=force, play_res=play_res)
 
         def crop_stage(stage_context: PipelineContext) -> None:
             generate_vertical_crop_plan(settings, job.job_dir, force=force)
@@ -325,6 +338,8 @@ def process_job(
             generate_uvr_plan(settings, job.job_dir, force=force)
 
         def render_preview_stage(stage_context: PipelineContext) -> None:
+            if not has_clip_windows(stage_context):
+                return
             generate_render_preview(settings, job.job_dir, job.source_path, force=force)
             generate_platform_export_plan(settings, job.job_dir, force=force)
             generate_bgm_mix_plan(settings, job.job_dir, force=force)
@@ -356,6 +371,8 @@ def process_job(
                 render(callback, monitor.on_resource_wait, monitor.on_resource_acquired)
 
         def render_review_stage(stage_context: PipelineContext) -> None:
+            if not has_clip_windows(stage_context):
+                return
             run_render_stage(
                 "render_review",
                 stage_context,
@@ -376,6 +393,8 @@ def process_job(
             )
 
         def render_final_stage(stage_context: PipelineContext) -> None:
+            if not has_clip_windows(stage_context):
+                return
             run_render_stage(
                 "render_final",
                 stage_context,
@@ -395,6 +414,8 @@ def process_job(
             )
 
         def render_platform_variants_stage(stage_context: PipelineContext) -> None:
+            if not has_clip_windows(stage_context):
+                return
             run_render_stage(
                 "render_platform_variants",
                 stage_context,
@@ -413,6 +434,8 @@ def process_job(
             )
 
         def render_web_preview_stage(stage_context: PipelineContext) -> None:
+            if not has_clip_windows(stage_context):
+                return
             final_source = job.job_dir / "final.mp4"
             source = final_source if render_final_enabled or final_source.is_file() else job.job_dir / "review.mp4"
             run_render_stage(

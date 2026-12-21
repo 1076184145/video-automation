@@ -12,6 +12,7 @@ from typing import Any, Callable
 import pytest
 
 from video_automation.jobs import Job
+from video_automation.render_timeline_map import clip_record, media_identity, timeline_map_path
 
 # Every option process_job requires, all off: individual tests switch on what they exercise.
 PROCESS_OPTIONS: dict[str, Any] = {
@@ -125,6 +126,12 @@ def assert_job_log_released(job: Job) -> None:
         except PermissionError as exc:
             pytest.fail(f"job.log is still open, so Windows cannot delete the job folder: {exc}")
         os.replace(moved, job.log_path)
+
+
+def write_clip_timeline_map(video: Path, clips: list[dict[str, Any]], *, vertical: bool | None = None) -> None:
+    """The record a render leaves beside a video of these clips."""
+    record = {"version": 1, "media": media_identity(video), **clip_record(clips, vertical=vertical)}
+    timeline_map_path(video).write_text(json.dumps(record), encoding="utf-8")
 
 
 def read_json(path: Path) -> Any:

@@ -1,5 +1,5 @@
 import { API, isAbortError } from "./api.js";
-import { t } from "./i18n.js";
+import { localizedErrorMessage, t } from "./i18n.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { errorState, loadingState } from "./ui-states.js";
 import { basename, escapeHtml, formatDate } from "./utils.js";
@@ -54,7 +54,7 @@ export async function renderPublishCenterPage(_match, { signal } = {}) {
         credentialForm.reset();
         showToast(t("publish.credentials_saved"), "success");
       } catch (error) {
-        if (isActive()) showToast(`${t("publish.action_failed")} ${error.message}`, "error");
+        if (isActive()) showToast(`${t("publish.action_failed")} ${localizedErrorMessage(error)}`, "error");
       } finally {
         setButtonLoading(button, false);
       }
@@ -76,7 +76,7 @@ export async function renderPublishCenterPage(_match, { signal } = {}) {
         if (!isActive()) return;
         await load();
       } catch (error) {
-        if (isActive()) showToast(`${t("publish.action_failed")} ${error.message}`, "error");
+        if (isActive()) showToast(`${t("publish.action_failed")} ${localizedErrorMessage(error)}`, "error");
       } finally {
         setButtonLoading(button, false);
       }
@@ -96,7 +96,7 @@ export async function renderPublishCenterPage(_match, { signal } = {}) {
       await load();
     } catch (error) {
       if (isActive()) {
-        showToast(`${t("publish.action_failed")} ${error.message}`, "error");
+        showToast(`${t("publish.action_failed")} ${localizedErrorMessage(error)}`, "error");
         setButtonLoading(action, false);
       }
     }

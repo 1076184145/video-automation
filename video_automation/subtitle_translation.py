@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import math
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -10,10 +13,9 @@ from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .llm_tools import call_structured_llm
 from .subtitles import (
     ass_document,
-    kept_clips,
     play_resolution,
+    prepare_clipped_subtitle_segments,
     prepare_subtitle_segments,
-    remap_segments_to_clips,
     segments_from_transcript,
 )
 
@@ -24,6 +26,13 @@ TARGET_LANGUAGE_LABELS = {
     "ko": "Korean",
     "ja": "Japanese",
 }
+# Why a saved translation is not used for a video, see ``translation_problem``.
+TRANSLATION_PROBLEMS = {
+    "translation_missing": "There is no saved {language} translation. Translate the subtitles first.",
+    "translation_invalid": "The saved {language} translation cannot be read. Translate the subtitles again.",
+    "translation_outdated": "The transcript changed after it was translated into {language}. Translate the subtitles again.",
+}
+_TRANSLATED_TRACK = re.compile(r"subtitles_translated_(\w+)_clipped\.ass")
 MAX_TRANSLATION_SEGMENTS = 1200
 MAX_TRANSLATION_CHARS = 240_000
 
@@ -36,11 +45,9 @@ def translate_subtitles(
     force: bool = False,
 ) -> dict[str, Any]:
     target = _target_code(target_language)
-    output_path = job_dir / f"transcript_translated_{target}.json"
-    if output_path.exists() and not force:
-        cached = read_json_file(output_path)
-        if cached is not None:
-            return cached
+    output_path = _translation_path(job_dir, target)
+    if not force and translation_problem(job_dir, target) is None:
+        return read_json_file(output_path)
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
     source_segments = segments_from_transcript(transcript)
@@ -61,6 +68,7 @@ def translate_subtitles(
         "backend": settings.llm_provider,
         "model": settings.llm_model,
         "source_language": transcript.get("language"),
+        "source_fingerprint": _fingerprint(source_segments),
         "target_language": target,
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "text": "\n".join(segment["text"] for segment in translated_segments),
@@ -78,6 +86,86 @@ def translated_clipped_ass_name(target_language: str) -> str:
 
 def translated_final_video_name(target_language: str) -> str:
     return f"final_translated_{_target_code(target_language)}.mp4"
+
+
+def translated_track_language(filename: str | None) -> str | None:
+    """The language of a clipped caption file that holds a translation; None for captions in the language spoken."""
+    match = _TRANSLATED_TRACK.fullmatch(filename or "")
+    return match[1] if match else None
+
+
+def translation_problem(job_dir: Path, target_language: str) -> str | None:
+    """Why the saved translation is not the one of the present transcript (a key of TRANSLATION_PROBLEMS); None if it is.
+
+    Translations saved by earlier versions do not name the text they were made from. They are outdated when the transcript
+    was saved after them or has no caption at one of their times.
+    """
+    target = _target_code(target_language)
+    path = _translation_path(job_dir, target)
+    if not path.is_file():
+        return "translation_missing"
+    payload = read_json_file(path)
+    if not payload or payload.get("target_language") != target or not _readable_segments(payload.get("segments")):
+        return "translation_invalid"
+    transcript_path = job_dir / "transcript.json"
+    transcript = read_json_file(transcript_path) or {}
+    source = segments_from_transcript(transcript) if isinstance(transcript.get("segments"), list) else []
+    if "source_fingerprint" in payload:
+        return None if payload["source_fingerprint"] == _fingerprint(source) else "translation_outdated"
+    times = {_times(segment) for segment in source}
+    known = all(_times(segment) in times for segment in payload["segments"])
+    return None if source and known and transcript_path.stat().st_mtime_ns <= path.stat().st_mtime_ns else "translation_outdated"
+
+
+def translation_problem_message(problem: str, target_language: str) -> str:
+    return TRANSLATION_PROBLEMS[problem].format(language=TARGET_LANGUAGE_LABELS[_target_code(target_language)])
+
+
+def current_translation(job_dir: Path, target_language: str) -> dict[str, Any]:
+    """The saved translation of the present transcript. Anything else is refused: captions in another language or of
+    another text must not end up in the video without a word."""
+    problem = translation_problem(job_dir, target_language)
+    if problem:
+        raise RuntimeError(translation_problem_message(problem, target_language))
+    return read_json_file(_translation_path(job_dir, _target_code(target_language)))
+
+
+def write_translated_clipped_ass(
+    settings: Settings, job_dir: Path, transcript: dict[str, Any], *, play_res: tuple[int, int] | None = None
+) -> Path:
+    """Write the captions of a translation for the clips and style of the job as they are now, and for a picture of this
+    size (see ``subtitles``)."""
+    segments = prepare_clipped_subtitle_segments(settings, segments_from_transcript(transcript), job_dir)
+    path = job_dir / translated_clipped_ass_name(transcript["target_language"])
+    write_text_atomic(path, ass_document(settings, segments, play_res or play_resolution(job_dir)))
+    return path
+
+
+def _translation_path(job_dir: Path, target: str) -> Path:
+    return job_dir / f"transcript_translated_{target}.json"
+
+
+def _fingerprint(source_segments: list[dict[str, Any]]) -> str:
+    """Names the text and times a translation is made from."""
+    content = [[*_times(segment), segment["text"]] for segment in source_segments]
+    return hashlib.sha256(json.dumps(content, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _times(segment: dict[str, Any]) -> tuple[float, float]:
+    return round(float(segment["start"]), 3), round(float(segment["end"]), 3)
+
+
+def _readable_segments(segments: Any) -> bool:
+    def readable(segment: Any) -> bool:
+        return (
+            isinstance(segment, dict)
+            and isinstance(segment.get("text"), str)
+            and all(
+                isinstance(segment.get(key), (int, float)) and math.isfinite(segment[key]) for key in ("start", "end")
+            )
+        )
+
+    return isinstance(segments, list) and all(readable(segment) for segment in segments)
 
 
 def _translate_batch(settings: Settings, segments: list[dict[str, Any]], target: str) -> list[dict[str, Any]]:
@@ -195,7 +283,11 @@ def _merge_translations(source_segments: list[dict[str, Any]], translated_segmen
         text = str(translated.get("text") if translated else source.get("text") or "").strip()
         if not text:
             continue
-        merged.append({"start": float(source["start"]), "end": float(source["end"]), "text": text})
+        segment = {"start": float(source["start"]), "end": float(source["end"]), "text": text}
+        # How sure the recogniser was of the source words decides whether a short one is speech or noise.
+        if "avg_probability" in source:
+            segment["source_probability"] = source["avg_probability"]
+        merged.append(segment)
     return merged
 
 
@@ -206,20 +298,12 @@ def _write_translated_text_outputs(job_dir: Path, target: str, segments: list[di
 
 
 def _write_translated_ass_outputs(settings: Settings, job_dir: Path, target: str, transcript: dict[str, Any]) -> None:
-    segments = prepare_subtitle_segments(settings, segments_from_transcript(transcript))
+    segments = prepare_subtitle_segments(settings, segments_from_transcript(transcript), job_dir)
     write_text_atomic(
         job_dir / f"subtitles_translated_{target}.ass",
         ass_document(settings, segments, play_resolution(job_dir)),
     )
-    cuts = read_json_file(job_dir / "cuts.json") or {}
-    clipped_segments = prepare_subtitle_segments(
-        settings,
-        remap_segments_to_clips(segments_from_transcript(transcript), kept_clips(cuts)),
-    )
-    write_text_atomic(
-        job_dir / f"subtitles_translated_{target}_clipped.ass",
-        ass_document(settings, clipped_segments, play_resolution(job_dir)),
-    )
+    write_translated_clipped_ass(settings, job_dir, {**transcript, "target_language": target})
 
 
 def _srt_document(segments: list[dict[str, Any]]) -> str:

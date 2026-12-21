@@ -6,6 +6,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .clip_evaluator import clip_windows_fingerprint
+from .clip_operations import clip_windows_from_payload
+from .clip_state import ClipQualityReport
+from .current_video import RENDER_INVALID_MESSAGE, RENDER_OUTDATED_MESSAGE, damage_of, preferred_video, shows_plan
+from .cuts_version import has_empty_cut_plan
+
 
 def _read_json(path: Path) -> dict[str, Any]:
     try:
@@ -56,9 +62,28 @@ class _GateContext:
     policy: dict[str, Any]
     manifest: dict[str, Any]
     transcript: dict[str, Any]
+    cuts: dict[str, Any]
+    confirm_short_clips: str
     blocking: list[dict[str, Any]]
     advisory: list[dict[str, Any]]
     passed: list[dict[str, Any]]
+    short_clips_confirmed: bool = False
+
+
+def _short_clips(context: _GateContext, final_report: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+    """The short clips a boundary check reported, and whether that is all it reported. Empty when the check is not
+    about the current plan."""
+    try:
+        windows = {window.index: window for window in clip_windows_from_payload(context.cuts)}
+        report = ClipQualityReport.from_dict(final_report)
+        if report.fingerprint != clip_windows_fingerprint(windows.values()):
+            return [], False
+        issues = [issue for issue in report.issues if issue.code == "clip_too_short"]
+        short = [windows[issue.clip_index] for issue in issues]
+    except (KeyError, RuntimeError, TypeError, ValueError):
+        return [], False
+    clips = [{"clip_index": window.index, "start": window.start, "end": window.end} for window in short]
+    return clips, len(issues) == len(report.issues)
 
 
 def _check_refinement(context: _GateContext) -> None:
@@ -81,22 +106,52 @@ def _check_refinement(context: _GateContext) -> None:
         "stop_reason": str(refinement.get("stop_reason") or ""),
         "score": refinement_score,
     }
+    short_clips, nothing_else = _short_clips(context, final_report)
     if refinement_status == "accepted":
         context.passed.append(_item(
             "clip_refinement_passed", "Clip-boundary checks passed.", **details,
         ))
+        if short_clips:
+            context.advisory.append(_item(
+                "short_speech_clips", "Some clips are very short because each holds a short spoken word between two pauses.",
+                clips=short_clips,
+            ))
+    elif short_clips and nothing_else and details["stop_reason"] == "manual_review_required":
+        # Only a person can tell whether these clips belong in the video. Their answer holds for this plan and, see
+        # _check_render, for a video that is known to be made from it.
+        token = str(final_report.get("fingerprint") or "")
+        if context.confirm_short_clips == token:
+            context.short_clips_confirmed = True
+            context.advisory.append(_item("short_clips_confirmed", "The short clips were confirmed.", clips=short_clips))
+        else:
+            context.blocking.append(_item(
+                "short_clips_unconfirmed",
+                "Some clips are very short and no speech was confirmed in them. Check that they belong in the video, then confirm them.",
+                clips=short_clips, confirm_token=token,
+            ))
     else:
         context.blocking.append(_item(
             "clip_refinement_required", "Clip-boundary checks require manual review.", **details,
         ))
 
 
+def _check_cut_plan(context: _GateContext) -> None:
+    # Nothing is rendered from an empty plan, so a video in the folder is from an earlier one.
+    if has_empty_cut_plan(context.root):
+        context.blocking.append(_item("cut_plan_empty", "The cut plan keeps no clips, so there is no current video to approve."))
+
+
 def _check_render(context: _GateContext) -> None:
-    output = context.root / "final.mp4"
-    if not output.is_file():
-        output = context.root / "review.mp4"
-    if not output.is_file() or output.stat().st_size < 1:
+    output = preferred_video(context.root)
+    if output is None:
         context.blocking.append(_item("render_missing", "A final or review video is required."))
+        return
+    if damage_of(output):
+        context.blocking.append(_item("render_invalid", RENDER_INVALID_MESSAGE))
+        return
+    current = shows_plan(output, context.cuts)
+    if current is False or (current is None and context.short_clips_confirmed):
+        context.blocking.append(_item("render_outdated", RENDER_OUTDATED_MESSAGE))
     else:
         context.passed.append(_item("render_ready", "Rendered video is available.", path=str(output)))
 
@@ -205,19 +260,24 @@ def _check_loudness(context: _GateContext) -> None:
         ))
 
 
-def evaluate_quality_gate(job_dir: Path | str, policy: dict[str, Any] | None = None) -> dict[str, Any]:
+def evaluate_quality_gate(
+    job_dir: Path | str, policy: dict[str, Any] | None = None, *, confirm_short_clips: str = ""
+) -> dict[str, Any]:
+    """``confirm_short_clips`` is the ``confirm_token`` of a ``short_clips_unconfirmed`` item the reviewer accepted."""
     root = Path(job_dir)
     context = _GateContext(
         root=root,
         policy=policy if isinstance(policy, dict) else {},
         manifest=_read_json(root / "manifest.json"),
         transcript=_read_json(root / "transcript.json"),
+        cuts=_read_json(root / "cuts.json"),
+        confirm_short_clips=confirm_short_clips,
         blocking=[],
         advisory=[],
         passed=[],
     )
     for check in (
-        _check_refinement, _check_render, _check_duration, _check_aspect,
+        _check_cut_plan, _check_refinement, _check_render, _check_duration, _check_aspect,
         _check_subtitles, _check_cover, _check_loudness,
     ):
         check(context)

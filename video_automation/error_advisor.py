@@ -17,7 +17,7 @@ def advise_error(error: str | BaseException | None, stage: str | None = None) ->
     for matcher, factory in _RULES:
         if matcher(lowered):
             advice = factory()
-            _retarget_encoder_retry(advice, stage)
+            _retarget_rerun(advice, stage)
             advice["raw_error"] = text
             return advice
     advice = _generic_advice()
@@ -25,13 +25,13 @@ def advise_error(error: str | BaseException | None, stage: str | None = None) ->
     return advice
 
 
-def _retarget_encoder_retry(advice: Advice, stage: str | None) -> None:
-    """Point the per-job CPU retry at the render stage that failed; render_final stays the default."""
-    if stage not in ENCODER_STAGES:
-        return
+def _retarget_rerun(advice: Advice, stage: str | None) -> None:
+    """Point a render that is worth repeating, also the per-job CPU retry, at the render stage that failed; render_final
+    stays the default."""
     for action in advice.get("actions", []):
         overrides = action.get("job_overrides")
-        if isinstance(overrides, dict) and "render_video_encoder" in overrides:
+        retry = isinstance(overrides, dict) and "render_video_encoder" in overrides
+        if (action.pop("repeat_failed_stage", False) or retry) and stage in ENCODER_STAGES:
             action["stage"] = stage
 
 
@@ -156,6 +156,38 @@ def _disk_space_advice() -> Advice:
     }
 
 
+# The page has the texts of the next two in both languages (error_advice.<code>.*).
+def _render_again(*, repeat_failed_stage: bool) -> Advice:
+    return {"type": "rerun_stage", "label": "重新生成视频", "stage": "render_final", "repeat_failed_stage": repeat_failed_stage}
+
+
+def _invalid_video_advice(*, repeat_failed_stage: bool = False) -> Advice:
+    return {
+        "code": "render_invalid",
+        "title": "视频文件已损坏或不完整",
+        "summary": "视频文件无法打开、没有画面，或比剪辑片段短，因此不能使用。之前完好的视频不会被它替换。",
+        "next_steps": [
+            "重新生成视频。",
+            "确认磁盘有足够的可用空间。",
+            "如果再次失败，请检查录像的结尾是否完好，或去掉剪辑单中最后的片段后重试。",
+        ],
+        "actions": [_render_again(repeat_failed_stage=repeat_failed_stage)],
+    }
+
+
+def _video_in_use_advice() -> Advice:
+    return {
+        "code": "video_in_use",
+        "title": "视频正被其他程序使用",
+        "summary": "新视频已经生成，但之前的视频正在其他程序中打开，无法替换。之前的视频保持不变。",
+        "next_steps": [
+            "关闭正在播放或编辑该视频的程序。",
+            "重新生成视频。",
+        ],
+        "actions": [_render_again(repeat_failed_stage=True)],
+    }
+
+
 def _generic_advice() -> Advice:
     return {
         "code": "generic",
@@ -191,4 +223,7 @@ _RULES: list[tuple[Any, Any]] = [
     (_matches(r"(ffmpeg|ffprobe).*(not found|winerror 2|no such file|cannot find)|winerror 2.*(ffmpeg|ffprobe)"), _missing_ffmpeg_advice),
     (_matches(r"(empty transcript|empty segments|no speech|未检测到语音|转写.*空|transcription returned empty)"), _empty_transcript_advice),
     (_contains_any("no space left", "not enough space", "disk full", "磁盘空间不足"), _disk_space_advice),
+    (_contains_any("is open in another program"), _video_in_use_advice),
+    (_contains_any("invalid or incomplete media file"), lambda: _invalid_video_advice(repeat_failed_stage=True)),
+    (_contains_any("video file is damaged or incomplete"), _invalid_video_advice),
 ]

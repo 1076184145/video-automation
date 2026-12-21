@@ -42,6 +42,7 @@ from .jobs import (
     job_creation_lock,
     normalize_source_path,
 )
+from .job_options import submitted
 from .profiles import job_encoder_override
 from .library_api import apply_job_context, automation_repository_for, validate_job_context
 from .media import run_command
@@ -393,6 +394,7 @@ class SystemRoutes:
 
     def _prepare_process_payload(self, payload: dict[str, Any]) -> _PreparedProcess:
         settings = self.api_context.settings
+        payload = submitted(payload)  # before anything fills in a default: what the request names, and nothing internal
         source = payload.get("path") or payload.get("source_path")
         if not isinstance(source, str) or not source.strip().strip("\"'").strip():
             raise ValueError("missing path")

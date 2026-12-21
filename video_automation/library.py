@@ -136,7 +136,8 @@ class LibraryRepository:
                         created_at TEXT NOT NULL,
                         state TEXT NOT NULL DEFAULT 'pending',
                         error TEXT,
-                        hold_id TEXT
+                        hold_id TEXT,
+                        base_version TEXT
                     );
 
                     CREATE INDEX IF NOT EXISTS idx_job_index_project ON job_index(project_id, updated_at DESC);
@@ -152,6 +153,8 @@ class LibraryRepository:
                     connection.execute("ALTER TABLE held_transcript_saves ADD COLUMN error TEXT")
                 if "hold_id" not in held_columns:  # and later hold_id; a row stored before then gets one now
                     connection.execute("ALTER TABLE held_transcript_saves ADD COLUMN hold_id TEXT")
+                if "base_version" not in held_columns:
+                    connection.execute("ALTER TABLE held_transcript_saves ADD COLUMN base_version TEXT")
                 connection.execute(
                     "UPDATE held_transcript_saves SET hold_id = 'hold-' || lower(hex(randomblob(8))) "
                     "WHERE hold_id IS NULL"
@@ -497,7 +500,9 @@ class LibraryRepository:
     # state: "pending" (accepted, not tried yet), "applying" (an apply started), "failed" (an apply failed).
     # hold_id names one stored edit: an API process applies the edit it holds only while the stored one is still
     # that edit (claim_held_transcript_save), so another process's newer edit or completed apply is never undone.
-    def hold_transcript_save(self, job_name: str, segments: list[Any]) -> str:
+    # base_version names the transcript the edit was made in: a task can replace it without a revision (speech
+    # recognition run again). It is unknown for an edit held by an earlier version.
+    def hold_transcript_save(self, job_name: str, segments: list[Any], base_version: str | None = None) -> str:
         """Store the job's held edit (replacing an earlier one) as pending; returns its hold_id."""
         hold_id = _identifier("hold")
         with self._connect() as connection:
@@ -509,13 +514,13 @@ class LibraryRepository:
             connection.execute(
                 """
                 INSERT INTO held_transcript_saves(
-                    job_name, segments_json, base_revision_id, created_at, state, error, hold_id
-                ) VALUES(?, ?, ?, ?, 'pending', NULL, ?)
+                    job_name, segments_json, base_revision_id, created_at, state, error, hold_id, base_version
+                ) VALUES(?, ?, ?, ?, 'pending', NULL, ?, ?)
                 ON CONFLICT(job_name) DO UPDATE SET segments_json = excluded.segments_json,
                     base_revision_id = excluded.base_revision_id, created_at = excluded.created_at,
-                    state = 'pending', error = NULL, hold_id = excluded.hold_id
+                    state = 'pending', error = NULL, hold_id = excluded.hold_id, base_version = excluded.base_version
                 """,
-                (job_name, _json(segments, []), base["id"] if base else None, _now(), hold_id),
+                (job_name, _json(segments, []), base["id"] if base else None, _now(), hold_id, base_version),
             )
         return hold_id
 
@@ -550,6 +555,7 @@ class LibraryRepository:
             rows = connection.execute(
                 """
                 SELECT held.job_name, held.segments_json, held.base_revision_id, held.state, held.error, held.hold_id,
+                       held.base_version,
                        (SELECT id FROM revisions WHERE revisions.job_name = held.job_name AND kind = 'transcript'
                         ORDER BY revision DESC LIMIT 1) AS latest_revision_id
                 FROM held_transcript_saves AS held ORDER BY held.created_at
@@ -563,6 +569,7 @@ class LibraryRepository:
                 "state": row["state"],
                 "error": row["error"],
                 "hold_id": row["hold_id"],
+                "base_version": row["base_version"],
             }
             for row in rows
         ]

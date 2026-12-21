@@ -1,14 +1,26 @@
 from __future__ import annotations
 
 import os
+import re
+from collections.abc import Callable
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .current_video import damage_of, preferred_video, shows_plan, source_spans
+from .cuts import summarize_words
+from .cuts_version import read_cuts_snapshot
 from .events import publish_event
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .jobs import Job, load_job
+from .project_exports import MANIFEST_NAME, TARGETS, export_is_current
+from .publish import package_is_of_current_video
 from .queue_worker import process_is_alive
+from .segments import current_segments
+from .subtitle_translation import translation_problem
+from .transcript_edits import with_word_times
+from .video_check import is_unfinished
 
 
 TERMINAL_JOB_STATUSES = frozenset({"needs_review", "done", "failed", "canceled"})
@@ -110,12 +122,15 @@ def record_transcript_preferences(
     before: dict[str, Any],
     after: dict[str, Any],
 ) -> int:
-    """Record explicit text edits only; timing changes are not preference signals."""
+    """Record explicit text edits only; timing changes are not preference signals. Segments with the same times belong
+    together: one that was divided or removed moves the others in the list."""
     before_segments = before.get("segments") if isinstance(before.get("segments"), list) else []
     after_segments = after.get("segments") if isinstance(after.get("segments"), list) else []
+    earlier = {_segment_times(segment): segment for segment in before_segments if isinstance(segment, dict)}
     recorded = 0
-    for previous, current in zip(before_segments, after_segments, strict=False):
-        if not isinstance(previous, dict) or not isinstance(current, dict):
+    for current in after_segments:
+        previous = earlier.get(_segment_times(current)) if isinstance(current, dict) else None
+        if previous is None:
             continue
         previous_text = str(previous.get("text") or "").strip()
         current_text = str(current.get("text") or "").strip()
@@ -128,6 +143,10 @@ def record_transcript_preferences(
         )
         recorded += 1
     return recorded
+
+
+def _segment_times(segment: dict[str, Any]) -> tuple[float | None, float | None]:
+    return safe_float(segment.get("start")), safe_float(segment.get("end"))
 
 
 def bounded_text(value: Any, limit: int) -> str:
@@ -148,7 +167,109 @@ def safe_int(value: Any) -> int | None:
         return None
 
 
+# Everything made from the cut plan. The rest comes from the recording or its transcript, or has a plan of its own
+# (highlight.mp4).
+_CUT_PLAN_OUTPUT = re.compile(
+    r"(final|review|web_preview|final_translated_\w+)(\.mp4|_timeline_map\.json)|web_preview\.json"
+    r"|(final_)?render_preview\.json|render_review\.ps1|subtitles_clipped(_\w+)?\.ass|subtitles_translated_\w+_clipped\.ass"
+    r"|segments_manifest\.json|publish_package\.json|publish_extension_manifest\.json|project_export_manifest\.json"
+    r"|(segments|variants|publish_packages|project_exports)/.+"
+)
+# What that output is made from, and the one rendered video that is not.
+_OUTPUT_SOURCES = ("cuts.json", "transcript.json", "highlight.mp4")
+_VIDEO_OF_THE_PLAN = re.compile(r"((?:final|review|web_preview|final_translated_\w+|variants/\w+))(?:\.mp4|_timeline_map\.json)")
+_TRANSLATED_FILE = re.compile(r"(final|transcript|subtitles)_translated_(zh|en|ko|ja)(?:_clipped|_timeline_map)?\.\w+")
+_EXPORT_FILE = re.compile(r"project_exports/(premiere|jianying)(?:_package)?/.+")
+_SEGMENT_FILE = re.compile(r"segments_manifest\.json|segments/.+")
+_PACKAGE_FILE = re.compile(r"publish_package\.json|publish_extension_manifest\.json|publish_packages/.+")
+
+
+@lru_cache(maxsize=4096)
+def _earlier_output(job_dir: Path, outputs: tuple[tuple[str, int, int], ...]) -> dict[str, str]:
+    """Which output does not belong to the clips the cut plan keeps now, and why: ``cut_plan_empty``, ``render_outdated``,
+    or ``export_outdated`` for a project folder of another plan, transcript or video while the job's video is current.
+    A video file that is damaged is ``render_invalid``, also when there is no plan.
+
+    ``outputs`` holds the name, time and size of the files in _OUTPUT_SOURCES and of every file made from the plan.
+    Listings ask for every job each time; the files are read again only after one of them changed.
+    """
+    written = {name: modified_at_ns for name, modified_at_ns, _ in outputs}
+    damaged = {name: "render_invalid" for name in written if name.endswith(".mp4") and damage_of(job_dir / name)}
+    try:
+        cuts = read_cuts_snapshot(job_dir).cuts
+    except ValueError:
+        return damaged
+    if cuts is None or "cuts.json" not in written:
+        return damaged
+    output = [name for name in written if name not in _OUTPUT_SOURCES]
+    if cuts.get("clips") == []:
+        return {**damaged, **dict.fromkeys(output, "cut_plan_empty")}
+    video = preferred_video(job_dir)
+    outdated = video is not None and (video.name in damaged or shows_plan(video, cuts) is False)
+
+    def after_the_plan(name: str) -> bool:
+        return written[name] >= written["cuts.json"]
+
+    def made_from_video(manifest: str, check: Callable[[Path], bool]) -> bool | None:
+        if manifest not in written:
+            return None
+        return after_the_plan(manifest) if video is None else not outdated and check(video)
+
+    segments = made_from_video("segments_manifest.json", lambda video: bool(current_segments(job_dir, video)))
+    package = made_from_video("publish_package.json", lambda _video: package_is_of_current_video(job_dir))
+
+    exports = {target: export_is_current(job_dir, target) for target in TARGETS} if MANIFEST_NAME in written else {}
+
+    def is_current(name: str) -> bool:
+        known = segments if _SEGMENT_FILE.fullmatch(name) else package if _PACKAGE_FILE.fullmatch(name) else None
+        if match := _EXPORT_FILE.fullmatch(name):
+            known = exports.get(match[1])
+        elif name == MANIFEST_NAME:  # it lists both folders
+            known = True if True in exports.values() else False if None not in exports.values() else None
+        if match := _VIDEO_OF_THE_PLAN.fullmatch(name):
+            known = shows_plan(job_dir / f"{match[1]}.mp4", cuts)
+            # Saving the clips or the transcript removes final.mp4 and review.mp4, but not the copies and versions of them,
+            # which show the words from before the save. (A translated video is compared with its translation.)
+            if video is None and not match[1].startswith("final_translated_"):
+                known = known is not False and after_the_plan(name)
+        # Without a record of its own, only what was written after the clips changed can belong to them.
+        return known if known is not None else (video is not None and not outdated) or after_the_plan(name)
+
+    if not source_spans(cuts):
+        return {**damaged, **{name: "cut_plan_empty" for name in output if not is_current(name)}}
+
+    def reason(name: str) -> str:
+        return "render_outdated" if outdated or not name.startswith("project_export") else "export_outdated"
+
+    return {**{name: reason(name) for name in output if not is_current(name)}, **damaged}
+
+
+@lru_cache(maxsize=4096)
+def _outdated_translations(job_dir: Path, files: tuple[tuple[str, int, int], ...]) -> dict[str, str]:
+    """Which translated captions and videos do not belong to the present transcript and translation, and why (a key of
+    TRANSLATION_PROBLEMS). ``files`` holds the name, time and size of those files and of transcript.json."""
+    written = {name: modified_at_ns for name, modified_at_ns, _ in files}
+    result: dict[str, str] = {}
+    for language in ("zh", "en", "ko", "ja"):
+        translated = written.get(f"transcript_translated_{language}.json")
+        if translated is None:  # nothing is known about the text of files without their translation
+            continue
+        problem = translation_problem(job_dir, language)
+        for name, modified_at_ns in written.items():
+            match = _TRANSLATED_FILE.fullmatch(name)
+            if not match or match[2] != language:
+                continue
+            if problem:
+                result[name] = problem
+            elif match[1] == "final" and modified_at_ns < translated:  # translated again after this video was rendered
+                result[name] = "translation_outdated"
+    return result
+
+
 def job_files(job_dir: Path) -> list[dict[str, Any]]:
+    """The files of a job, without videos that are still being written. Output that was made from other clips than the plan
+    keeps now, or from another text, and damaged videos have ``from_earlier_plan`` set, and ``earlier_reason`` (see
+    ``_earlier_output`` and ``_outdated_translations``)."""
     if not job_dir.exists():
         return []
     files: list[dict[str, Any]] = []
@@ -157,13 +278,15 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
     # entry that vanished after it was listed is skipped, instead of failing the whole listing.
     listed = [Path(folder) / name for folder, _subfolders, names in os.walk(job_dir) for name in names]
     for path in sorted(listed):
+        relative_name = str(path.relative_to(job_dir)).replace("\\", "/")
+        if is_unfinished(relative_name):
+            continue
         try:
             if not path.is_file():
                 continue
             stat = path.stat()
         except FileNotFoundError:
             continue
-        relative_name = str(path.relative_to(job_dir)).replace("\\", "/")
         files.append({
             "name": relative_name,
             "path": str(path),
@@ -171,6 +294,21 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
             "modified_at": int(stat.st_mtime),
             "modified_at_ns": str(stat.st_mtime_ns),
         })
+    outputs = tuple(
+        (file["name"], int(file["modified_at_ns"]), file["size_bytes"]) for file in files
+        if file["name"] in _OUTPUT_SOURCES or _CUT_PLAN_OUTPUT.fullmatch(file["name"])
+    )
+    translations = tuple(
+        (file["name"], int(file["modified_at_ns"]), file["size_bytes"]) for file in files
+        if file["name"] == "transcript.json" or _TRANSLATED_FILE.fullmatch(file["name"])
+    )
+    try:
+        earlier = {**_outdated_translations(job_dir, translations), **_earlier_output(job_dir, outputs)}
+    except OSError:  # an input is being replaced; the next listing tells
+        earlier = {}
+    for file in files:
+        if file["name"] in earlier:
+            file.update(from_earlier_plan=True, earlier_reason=earlier[file["name"]])
     return files
 
 
@@ -191,13 +329,18 @@ def publish_job_dir_event(job_dir: Path) -> None:
 
 
 def update_transcript_from_editor(job_dir: Path, segments: list[dict[str, Any]]) -> dict[str, Any]:
+    """Write the edited segments. The editor sends their times and text; word times and the rest stay, see
+    ``transcript_edits``. A save that changes nothing leaves the transcript as it was."""
     if not isinstance(segments, list):
         raise RuntimeError("segments must be a list")
     current = read_json_file(job_dir / "transcript.json") or {}
-    normalized = validate_transcript_segments(segments)
     payload = dict(current) if isinstance(current, dict) else {}
-    payload["segments"] = normalized
-    payload["edited_in_web"] = True
+    normalized = with_word_times(validate_transcript_segments(segments), payload.get("segments"))
+    if normalized != payload.get("segments"):
+        payload["segments"] = normalized
+        payload["edited_in_web"] = True
+        if isinstance(payload.get("text"), str):
+            payload["text"] = "\n".join(segment["text"] for segment in normalized if segment["text"])
     write_json_atomic(job_dir / "transcript.json", payload)
     write_text_atomic(
         job_dir / "transcript.txt",
@@ -233,10 +376,12 @@ def transcript_summary(transcript: dict[str, Any]) -> list[dict[str, Any]]:
     for segment in segments[:200]:
         if not isinstance(segment, dict):
             continue
+        words = segment.get("words")
         summary.append({
             "start": segment.get("start"),
             "end": segment.get("end"),
             "text": str(segment.get("text", "")).strip(),
+            **({"words": summarize_words(words)} if isinstance(words, list) and words else {}),
         })
     return summary
 

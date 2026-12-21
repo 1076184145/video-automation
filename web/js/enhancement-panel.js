@@ -1,10 +1,10 @@
 import { API } from "./api.js";
 import { renderAiDisclosure } from "./ai-disclosure.js";
 import { fileIcon } from "./download-section.js";
-import { t } from "./i18n.js";
+import { localizedErrorMessage, t } from "./i18n.js";
 import { providerErrorMessageKey } from "./provider-errors.js";
 import { setButtonLoading, showToast } from "./toast.js";
-import { escapeHtml, formatTime } from "./utils.js";
+import { earlierPlanFiles, escapeHtml, formatTime } from "./utils.js";
 export function renderEnhancements(jobName, files, payload) {
   const llmStatus = llmConfigurationStatus(payload.health?.settings || {});
   const llmConfigured = llmStatus.configured;
@@ -14,7 +14,7 @@ export function renderEnhancements(jobName, files, payload) {
       ${renderMetadataPanel(payload.metadata, llmStatus)}
       ${renderHighlightsPanel(payload.highlights, llmStatus)}
       ${renderHighlightCutPanel(jobName, payload.highlightCut, payload.highlightRender, files)}
-      ${renderSubtitleTranslationPanel(jobName, files, llmStatus)}
+      ${renderSubtitleTranslationPanel(jobName, files, llmStatus, payload.job)}
       ${renderPublishPanel(jobName, files, payload.publishPackage)}
       ${renderProjectExportPanel(jobName, files, payload.projectExport)}
     </div>
@@ -163,10 +163,13 @@ function renderHighlightCutPanel(jobName, highlightCut, highlightRender, files) 
   `;
 }
 
-function renderSubtitleTranslationPanel(jobName, files, llmStatus) {
+function renderSubtitleTranslationPanel(jobName, files, llmStatus, job) {
   const llmConfigured = llmStatus.configured;
   const languages = ["zh", "en", "ko", "ja"];
-  const renderableTargets = languages.filter((language) => files.has(`subtitles_translated_${language}_clipped.ass`));
+  // The captions are made for the present clips when the video is rendered; only the translation has to be there.
+  const renderableTargets = languages.filter((language) => files.has(`transcript_translated_${language}.json`));
+  const earlierFiles = earlierPlanFiles(job || {});
+  const outdatedTargets = languages.filter((language) => earlierFiles.has(`transcript_translated_${language}.json`));
   const translatedFiles = Array.from(files.keys())
     .filter((name) => /^(transcript|subtitles)_translated_[a-z]+.*\.(json|txt|srt|ass)$/i.test(name))
     .sort();
@@ -186,6 +189,9 @@ function renderSubtitleTranslationPanel(jobName, files, llmStatus) {
         <button class="button" id="translate-subtitles" type="button" ${llmConfigured ? "" : "disabled"}>${t("enhance.generate_subtitle_translation")}</button>
         <button class="button" id="render-translated-subtitles" type="button" data-renderable-targets="${escapeHtml(renderableTargets.join(","))}" ${canRenderDefault ? "" : "disabled"}>${t("enhance.subtitle_translation_render")}</button>
       </div>
+      ${outdatedTargets.length
+        ? `<div class="notice warning">${t("enhance.subtitle_translation_outdated").replace("{languages}", outdatedTargets.map((language) => t(`enhance.target_${language}`)).join(", "))}</div>`
+        : ""}
       ${translatedFiles.length
         ? renderCompactMiniList(translatedFiles, (name) => `<a class="mini-row" download href="${API.jobFileUrl(jobName, name, true)}">${escapeHtml(name)}</a>`)
         : `<div class="empty">${t("enhance.no_subtitle_translation")}</div>`}
@@ -412,7 +418,7 @@ async function runEnhancement(button, action, reload, successKey) {
     await reload();
   } catch (error) {
     const messageKey = providerErrorMessageKey(error.message);
-    const message = messageKey ? t(messageKey) : error.message;
+    const message = messageKey ? t(messageKey) : localizedErrorMessage(error);
     setEnhancementMessage(escapeHtml(message), true);
     showToast(message, "error");
   } finally {
