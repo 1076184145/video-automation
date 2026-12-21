@@ -184,6 +184,7 @@ def generate_cuts(
         clips = _score_content_value(clips)
     else:
         clips = scored_clips
+    clips = _with_written_text(clips, transcript_segments)  # after scoring, as for edited clips
 
     semantic_highlights = _semantic_highlights(job_dir)
     clips = _attach_semantic_highlights(clips, semantic_highlights)
