@@ -68,6 +68,7 @@ function renderWorkspace(progress) {
     <div id="section-review"></div>
     <div class="review-action-sticky" id="section-review-bar"></div>
     <div id="section-source-warning"></div>
+    <div id="section-failure"></div>
     ${progress}
     ${renderJobDetailTabs()}
     <div class="job-workspace">
@@ -350,9 +351,13 @@ export function updateJobDetailView(
     earlierFilesNote(job),
   ));
 
+  // Why the job or its last task failed. A one-step job shows it above the tabs, whichever tab is open; a 3-stage
+  // job shows it in its Stage Path card (stage-path.js), so here it stays with the details in Advanced.
+  const failure = job.error ? renderJobError(job) : renderFailedTask(job);
+  safeHtml("section-failure", staged ? "" : failure);
   safeHtml("section-meta", `
     <div class="meta">${t("common.created")}: ${escapeHtml(formatDate(job.created_at))} · ${t("common.duration")}: ${formatTime(manifest.duration_seconds || cuts.duration_seconds || 0)}</div>
-    ${job.error ? renderJobError(job) : renderFailedTask(job)}
+    ${staged ? failure : ""}
   `);
 
   updateLiveStatus(job);
