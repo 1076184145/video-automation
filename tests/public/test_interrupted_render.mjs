@@ -75,8 +75,22 @@ for (const [language, message, line, action, group, note] of [
       }
       assert.ok((html.match(/<li>/g) || []).length >= 2);
     }
-    const other = renderJobError({ ...damaged("failed"), error_advice: { code: "disk_space", title: "server title", summary: "server summary", next_steps: ["server step"] } });
+    const other = renderJobError({ ...damaged("failed"), error_advice: { code: "not_known_here", title: "server title", summary: "server summary", next_steps: ["server step"] } });
     assert.ok(/server title/.test(other) && /server summary/.test(other) && /<li>server step/.test(other), "advice without texts here is shown as it comes");
+  });
+
+  test(`every kind of advice is in the language of the page, each button with its own label (${language})`, () => {
+    i18n.setLanguage(language);
+    for (const [code, types] of [["generic", ["open_health"]], ["empty_transcript", ["rerun_stage", "skip_transcribe"]],
+      ["gpu_memory", ["settings_patch_and_rerun", "open_settings"]], ["missing_ffmpeg", ["open_health"]], ["disk_space", ["open_cleanup"]]]) {
+      const html = renderJobError({ ...damaged("failed"), error: "raw", error_advice: { code, title: "server title", summary: "server summary",
+        next_steps: ["server step"], raw_error: "raw", actions: types.map((type) => ({ type, label: "server label", stage: "transcribe", target: "#/health" })) } });
+      assert.ok(!/server (title|summary|step|label)/.test(html), `${code}: ${html}`);
+      const labels = types.map((type) => i18n.t(`error_advice.${code}.action.${type}`));
+      assert.equal(new Set(labels).size, labels.length, code);
+      for (const label of labels) assert.ok(html.includes(`>${label}</button>`), `${code}: ${label}`);
+      assert.equal(/[\u4e00-\u9fff]/.test(html), language === "zh", code);
+    }
   });
 }
 

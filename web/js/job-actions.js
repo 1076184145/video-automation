@@ -159,7 +159,7 @@ export function renderJobError(job) {
         </div>` : ""}
       ${actions.length ? `
         <div class="error-advice-actions">
-          ${actions.map((action) => renderErrorAdviceAction(action, job, own("action"))).join("")}
+          ${actions.map((action) => renderErrorAdviceAction(action, job, own(`action.${action.type}`) || own("action"))).join("")}
         </div>` : ""}
       ${raw ? `<details class="error-advice-raw"><summary>${t("error_advice.raw")}</summary><pre>${escapeHtml(raw)}</pre></details>` : ""}
     </div>`;
