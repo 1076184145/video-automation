@@ -204,11 +204,12 @@ def source_resolution(job_dir: Path) -> tuple[int, int]:
         width = _positive_int(stream.get("width"))
         height = _positive_int(stream.get("height"))
         if width and height:
-            return (height, width) if _on_its_side(stream) else (width, height)
+            return (height, width) if on_its_side(stream) else (width, height)
     return 1920, 1080
 
 
-def _on_its_side(stream: dict[str, Any]) -> bool:
+def on_its_side(stream: dict[str, Any]) -> bool:
+    """Whether a video stream (as FFprobe lists it) is stored on its side and shown turned by a quarter."""
     entries = stream.get("side_data_list")
     notes = [entry for entry in (entries if isinstance(entries, list) else []) if isinstance(entry, dict)]
     turned = next((entry["rotation"] for entry in notes if "rotation" in entry), None)

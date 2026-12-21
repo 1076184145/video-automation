@@ -7,6 +7,7 @@ from typing import Any
 
 from .config import Settings
 from .io_utils import read_json_file, write_json_atomic
+from .subtitles import on_its_side
 
 
 def generate_vertical_crop_plan(
@@ -27,6 +28,8 @@ def generate_vertical_crop_plan(
     stream = _first_video_stream(manifest)
     source_width = _int_value(stream.get("width"))
     source_height = _int_value(stream.get("height"))
+    if on_its_side(stream):  # FFmpeg turns the picture upright before any filter, so the plan is made for that picture
+        source_width, source_height = source_height, source_width
     if source_width <= 0 or source_height <= 0:
         payload = {
             "status": "unavailable",
