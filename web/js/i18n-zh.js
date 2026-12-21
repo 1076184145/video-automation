@@ -1217,6 +1217,7 @@ Object.assign(zh, {
   "job.cuts_version_conflict": "已保存的剪辑与本草稿所依据的版本不一致，本窗口的草稿仍保留。",
   "job.cuts_version_required": "这份草稿缺少剪辑版本。请先载入最新剪辑再编辑。",
   "job.cuts_version_reload": "载入最新剪辑",
+  "job.task_failed": "这个视频的上一个任务失败了。",
   "job.cuts_version_discard_confirm": "放弃本窗口的草稿并载入已保存的最新剪辑？",
   "job.cuts_version_reload_before_restore": "请先载入最新剪辑，再恢复历史版本。",
   "job.cuts_version_changed_during_save": "已保存提交时的剪辑。保存期间的修改尚未保存，请再次保存。",

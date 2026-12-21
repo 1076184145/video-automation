@@ -12,6 +12,7 @@ import { t } from "./i18n.js";
 import { icon } from "./icons.js";
 import { animateContentRefresh } from "./motion.js";
 import {
+  renderFailedTask,
   renderJobActions,
   renderJobError,
   renderReviewActions,
@@ -351,7 +352,7 @@ export function updateJobDetailView(
 
   safeHtml("section-meta", `
     <div class="meta">${t("common.created")}: ${escapeHtml(formatDate(job.created_at))} · ${t("common.duration")}: ${formatTime(manifest.duration_seconds || cuts.duration_seconds || 0)}</div>
-    ${job.error ? renderJobError(job) : ""}
+    ${job.error ? renderJobError(job) : renderFailedTask(job)}
   `);
 
   updateLiveStatus(job);

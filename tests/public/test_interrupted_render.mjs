@@ -16,7 +16,7 @@ globalThis.document = { documentElement: {} };
 
 const i18n = await import("../../web/js/i18n.js");
 const { renderDownloadsSection } = await import("../../web/js/download-section.js");
-const { renderJobError } = await import("../../web/js/job-actions.js");
+const { renderFailedTask, renderJobError } = await import("../../web/js/job-actions.js");
 const { earlierFilesNote } = await import("../../web/js/job-detail-view.js");
 const { readPreviewTimeline } = await import("../../web/js/preview-time-map.js");
 const { renderStageBody, renderStageHeader } = await import("../../web/js/stage-path.js");
@@ -77,6 +77,29 @@ for (const [language, message, line, action, group, note] of [
     }
     const other = renderJobError({ ...damaged("failed"), error_advice: { code: "disk_space", title: "server title", summary: "server summary", next_steps: ["server step"] } });
     assert.ok(/server title/.test(other) && /server summary/.test(other) && /<li>server step/.test(other), "advice without texts here is shown as it comes");
+  });
+}
+
+for (const [language, heading] of [["en", "The last task for this video failed."], ["zh", "这个视频的上一个任务失败了。"]]) {
+  test(`a delivery that was refused says why on the page of its video (${language})`, () => {
+    i18n.setLanguage(language);
+    const reason = "douyin_part_01.mp4 could not be cut from final.mp4. Generate the segments again.";
+    const queue = (status, command = "generate_segments", error = status === "failed" ? reason : "") => ({ id: "q", status, command, error });
+    const job = (status, item, extra = {}) => ({ ...damaged(status), files: [entry("final.mp4"), entry("cuts.json")], runtime: { queue: item }, ...extra });
+
+    const shown = renderFailedTask(job("needs_review", queue("failed")));
+    assert.ok(shown.includes(heading) && shown.includes(reason), shown);
+    for (const [step, status] of [[1, "done"], [3, "needs_review"]]) {
+      const item = job(status, queue("failed", "generate_project_export"));
+      const ctx = { job: item, step, rough: step === 1 ? item : null, finish: step === 3 ? item : null, files: fileMap(item), ui: {}, health: {},
+        manifest: { duration_seconds: 20 }, cuts: { clips: [{ start: 10, end: 14, keep: true }] } };
+      assert.ok(renderStageBody(ctx).includes(heading), `flow step ${step}`);
+    }
+    // Nothing to say while it runs or after it finished, and a run that failed says it with the job's own error.
+    for (const quiet of [job("needs_review", queue("running")), job("done", queue("completed")), job("needs_review", null),
+      job("failed", queue("failed", ""), { error: reason })]) {
+      assert.equal(renderFailedTask(quiet), "");
+    }
   });
 }
 

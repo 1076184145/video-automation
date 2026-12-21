@@ -52,12 +52,17 @@ def job_runtime_state(
     stale = not terminal and not active
     queue_summary = None
     if queue_item is not None:
+        payload = queue_item.get("payload") if isinstance(queue_item.get("payload"), dict) else {}
         queue_summary = {
             "id": queue_item.get("id"),
             "status": queue_status,
             "worker_pid": queue_item.get("worker_pid"),
             "heartbeat_at": queue_item.get("heartbeat_at"),
             "cancel_requested": bool(queue_item.get("cancel_requested")),
+            # A command (a package, segments, a translated video) that failed leaves the job as it was: its reason is
+            # shown with the job, and not only in the queue.
+            "command": str(payload.get("_command") or ""),
+            "error": str(queue_item.get("error") or "") if queue_status == "failed" else "",
         }
     return {
         "active": active,

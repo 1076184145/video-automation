@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from video_automation import api
+from video_automation.api_job_utils import job_runtime_state
 from video_automation.library_api import queue_repository_for
 from video_automation.task_queue import QueueControlRequested, QueueRepository, QueueService
 
@@ -84,6 +85,37 @@ def test_a_failed_managed_command_logs_its_traceback(settings, make_job, monkeyp
     [record] = error_records(caplog)
     assert job.job_dir.name in record.getMessage()
     assert "explode_while_generating_covers" in caplog.text
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_the_job_says_why_its_last_command_failed(settings, make_job, monkeypatch, fails):
+    """A failed command leaves the job as it was (here: waiting for review), so its page showed nothing; the reason was
+    only in the queue. The job's runtime state now carries it."""
+    settings = replace(settings, min_free_disk_bytes=0)
+    job = make_job(status="needs_review")
+    repository = queue_repository_for(settings)
+    repository.enqueue(job.job_dir.name, {"_command": "generate_covers", "_command_payload": {"title": "T"}})
+
+    def generate(*args, **kwargs):
+        if fails:
+            raise RuntimeError("The video file is damaged or incomplete. Render it again.")
+
+    monkeypatch.setattr(api, "generate_cover_candidates", generate)
+    QueueService(repository, partial(api._execute_queue_item, settings)).run_once()
+
+    queue = job_runtime_state(job.status, repository.get_by_job(job.job_dir.name), [])["queue"]
+    expected = ("failed", "The video file is damaged or incomplete. Render it again.") if fails else ("completed", "")
+    assert (queue["status"], queue["command"], queue["error"]) == (expected[0], "generate_covers", expected[1])
+    assert "path" not in queue and "payload" not in queue
+
+
+def test_a_failed_run_is_not_called_a_command(tmp_path):
+    repository = QueueRepository(tmp_path / "queue.sqlite3")
+    repository.enqueue("job-a", {"path": "D:/videos/talk.mp4", "profile": "douyin"})
+    QueueService(repository, explode_in_the_executor).run_once()
+
+    queue = job_runtime_state("failed", repository.get_by_job("job-a"), [])["queue"]
+    assert (queue["status"], queue["command"], queue["error"]) == ("failed", "", "synthetic executor failure")
 
 
 def test_the_traceback_lands_in_the_worker_log_file(tmp_path):

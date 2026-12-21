@@ -20,7 +20,7 @@ import {
 } from "./flow.js";
 import { localizedErrorMessage, t } from "./i18n.js";
 import { icon } from "./icons.js";
-import { renderJobError } from "./job-actions.js";
+import { renderFailedTask, renderJobError } from "./job-actions.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import {
   basename,
@@ -231,7 +231,7 @@ export function renderStageBody(ctx) {
   const state = stateOf(job);
   if (state === "failed") return renderFailureCard(ctx);
   if (state === "queued" || state === "running") return renderRunningCard(ctx);
-  return step === FLOW_FINISH ? renderFinishStep(ctx) : renderRoughStep(ctx);
+  return renderFailedTask(job) + (step === FLOW_FINISH ? renderFinishStep(ctx) : renderRoughStep(ctx));
 }
 
 function pipelineList(job, stages, files) {
