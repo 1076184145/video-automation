@@ -41,8 +41,8 @@ def shows_plan(video: Path, cuts: dict[str, Any] | None) -> bool | None:
 
 
 def damage_of(video: Path) -> str | None:
-    """Why the video file is not whole (a key of ``video_check.PROBLEMS``), or None if nothing is known against it. A video
-    with a record of its clips also has to last as long as they do."""
+    """Why the video file is not whole (a key of ``video_check.PROBLEMS``), or None if nothing is known against it. The
+    picture of a video with a record of its clips also has to last as long as they do; its sound does not count."""
     spans = (read_timeline_map(video) or {}).get("spans") or []
     return video_problem(video, seconds=spans[-1]["output_end"] if spans else None, clips=len(spans))
 

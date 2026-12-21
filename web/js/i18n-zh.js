@@ -787,7 +787,7 @@ Object.assign(zh, {
   "error_advice.unsupported_action": "这个自救操作暂不支持。",
   "error_advice.action_failed": "自救操作失败：",
   "error_advice.render_invalid.title": "视频文件已损坏或不完整",
-  "error_advice.render_invalid.summary": "视频文件无法打开、没有画面，或比剪辑片段短，因此不能使用。之前完好的视频不会被它替换。",
+  "error_advice.render_invalid.summary": "视频文件无法打开、没有画面，或画面在剪辑片段结束前就中断了，因此不能使用。之前完好的视频不会被它替换。",
   "error_advice.render_invalid.steps": "重新生成视频。\n确认磁盘有足够的可用空间。\n如果再次失败，请检查录像的结尾是否完好，或去掉剪辑单中最后的片段后重试。",
   "error_advice.render_invalid.action": "重新生成视频",
   "error_advice.video_in_use.title": "视频正被其他程序使用",

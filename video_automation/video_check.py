@@ -6,6 +6,13 @@ their samples and their duration. That takes a few small reads also in a file of
 every file; they read it again only after it changed. Whether the picture itself can be decoded is checked once, when a
 render ends.
 
+How long a video lasts is how long its picture lasts. An encoder that stops early can still write a whole file whose sound
+goes on, and a cover picture or a still "thumbnail" track can last as long as the sound: neither says the picture is there.
+The picture is the video track with the most samples (a moving picture has many, a still one a few). Its length cannot be
+told from the index of a fragmented MP4, which lists its samples in the fragments, nor when the index gives none: then it
+is unknown (None). The check at the end of a render asks FFprobe in that case, and refuses a video whose picture length no
+one can tell; a saved video is not judged by an unknown length.
+
 Only MP4 is read here. Nothing is said against a file in another known container.
 """
 
@@ -27,7 +34,7 @@ PROBLEMS = {
     "unreadable": "it cannot be opened",
     "cut_off": "the end of the file is missing",
     "no_picture": "it has no picture",
-    "too_short": "it is shorter than its clips",
+    "too_short": "its picture is shorter than its clips",
 }
 
 _PARTS = frozenset({b"ftyp", b"styp", b"moov", b"mdat", b"free", b"skip", b"wide", b"pnot", b"moof", b"mfra", b"sidx", b"uuid", b"meta", b"udta"})
@@ -41,7 +48,8 @@ _UNFINISHED = ".rendering-"
 def video_problem(path: Path, *, seconds: float | None = None, clips: int = 1) -> str | None:
     """Why the file is not a whole video (a key of PROBLEMS), or None if nothing is known against it.
 
-    ``seconds`` is how long it should last, when that is known, and ``clips`` from how many pieces it was put together."""
+    ``seconds`` is how long its picture should last, when that is known, and ``clips`` from how many pieces it was put
+    together. When the length of the picture cannot be told, nothing is said against it for that."""
     try:
         stat = path.stat()
         problem, lasts = _inspected(str(path), stat.st_size, stat.st_mtime_ns, stat.st_ino)
@@ -52,8 +60,8 @@ def video_problem(path: Path, *, seconds: float | None = None, clips: int = 1) -
     return problem
 
 
-def video_seconds(path: Path) -> float | None:
-    """How long the longest track of the video lasts, or None if that cannot be told."""
+def picture_seconds(path: Path) -> float | None:
+    """How long the picture of the video lasts, or None if that cannot be told (see the top of this module)."""
     try:
         stat = path.stat()
         return _inspected(str(path), stat.st_size, stat.st_mtime_ns, stat.st_ino)[1]
@@ -70,8 +78,8 @@ def is_too_short(lasts: float, seconds: float, clips: int = 1) -> bool:
 
 @lru_cache(maxsize=4096)
 def _inspected(path: str, size: int, modified_at_ns: int, inode: int) -> tuple[str | None, float | None]:
-    """The problem of the file, and how long its longest track lasts. The other values say which file it is: one that takes
-    its place can have the same size, and on Linux also the same time if both were written within a few milliseconds."""
+    """The problem of the file, and how long its picture lasts. The other values say which file it is: one that takes its
+    place can have the same size, and on Linux also the same time if both were written within a few milliseconds."""
     if size == 0:
         return "empty", None
     with open(path, "rb") as handle:
@@ -95,18 +103,19 @@ def _inspected(path: str, size: int, modified_at_ns: int, inode: int) -> tuple[s
             return "unreadable", None
         if not media:
             return "cut_off", None
-        pictures, durations = 0, []
+        pictures = []  # (samples, seconds) of each video track, in the order of the index
         for kind, begin, end in _boxes(handle, *index):
             if kind != b"trak":
                 continue
             handler, samples, lasts = _track(handle, begin, end)
             if handler == b"vide" and (samples or fragmented):
-                pictures += 1
-            if handler in (b"vide", b"soun") and lasts:
-                durations.append(lasts)
+                pictures.append((samples, lasts))
         if not pictures:
             return "no_picture", None
-        return None, None if fragmented else max(durations, default=None)
+        if fragmented:
+            return None, None
+        lasts = max(pictures, key=lambda track: track[0])[1]  # the first of those with the most samples
+        return None, lasts or None
 
 
 def _boxes(handle: BinaryIO, position: int, limit: int) -> Iterator[tuple[bytes, int, int]]:

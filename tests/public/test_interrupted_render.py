@@ -1,6 +1,6 @@
 """A render that does not end well leaves the last good video alone, and a damaged video is not delivered.
 
-FFmpeg writes to a file of its own beside the video. Only a file that can be opened, has a picture and lasts as long as its
+FFmpeg writes to a file of its own beside the video. Only a file that can be opened and whose picture lasts as long as its
 clips takes the place of the last video, together with the record of its clips. Stopping the render, an encoder or disk
 error, or a program that has the last video open changes nothing in the job. A video that is damaged all the same (by an
 older version, or a broken copy) is refused wherever a video is delivered, also when nothing is known about its clips, and
@@ -62,6 +62,25 @@ BROKEN = {
     "sound-only": START + box(b"moov", track(b"soun", 8.0, 400)) + box(b"mdat", bytes(4000)),
     "no-frames": START + index(samples=0) + box(b"mdat", bytes(4000)),
 }
+# Whole by their parts, but the picture ends before the 8 s of the clips. An encoder that stops early still writes such a
+# file, and its sound can go on; a still picture of a second track can last as long as the sound.
+SHORT = {
+    "too-short": mp4(5.0),
+    "picture-ends-early": mp4(8.0, picture=1.0),
+    "picture-ends-early-no-sound": mp4(1.0, sound=0),
+    "still-track-lasts": START + box(b"moov", track(b"vide", 8.0, 2), track(b"vide", 1.0, 24), track(b"soun", 8.0, 400)) + box(b"mdat", bytes(4000)),
+}
+# The picture lasts as long as the clips, give or take a frame; the sound does not count.
+WHOLE_PICTURE = {
+    "same-length": mp4(8.0),
+    "a-frame-short": mp4(7.96),
+    "sound-a-little-shorter": mp4(8.0, sound=7.8),
+    "sound-ends-early": mp4(8.0, sound=1.0),
+    "no-sound": mp4(8.0, sound=0),
+    "held-last-picture": mp4(8.04, samples=3),
+    "still-track-shorter": START + box(b"moov", track(b"vide", 8.0, 240), track(b"vide", 1.0, 1), track(b"soun", 8.0, 400)) + box(b"mdat", bytes(4000)),
+}
+SHORT_PICTURE = r"its picture lasts \d\.\d s, its clips 8\.0 s"
 
 
 # ----- a job with two kept clips, 8 seconds -----
@@ -119,7 +138,8 @@ class FakeFFmpeg:
         if output.name.startswith("segment_") or output.name == "merged.mp4":
             output.write_bytes(self.parts)
             return CompletedProcess(command, 0, "", "")
-        output.write_bytes(self.last)
+        if self.last is not None:  # None: FFmpeg ends without having written the file
+            output.write_bytes(self.last)
         self.ends()
         return CompletedProcess(command, self.code, "", "No space left on device" if self.code else "")
 
@@ -236,16 +256,67 @@ def test_a_failed_encoder_changes_nothing(job, renders, ffmpeg):
     assert contents(job) == before
 
 
-@pytest.mark.parametrize("kind", [*BROKEN, "too-short"])
+@pytest.mark.parametrize("kind", [*BROKEN, *SHORT, "missing"])
 def test_a_video_that_is_not_whole_does_not_replace_the_last_one(job, renders, ffmpeg, kind):
     """FFmpeg can end without an error all the same, and FFprobe still finds the codec in most of these files."""
     _video, run = renders
     run()
     before = contents(job)
-    ffmpeg.last = mp4(5.0) if kind == "too-short" else BROKEN[kind]
-    with pytest.raises(RuntimeError, match="it lasts 5.0 s, its clips 8.0 s" if kind == "too-short" else "invalid or incomplete media file"):
+    ffmpeg.last = SHORT[kind] if kind in SHORT else BROKEN.get(kind)
+    with pytest.raises(RuntimeError, match=SHORT_PICTURE if kind in SHORT else "invalid or incomplete media file"):
         run()
     assert contents(job) == before
+    assert not list(job.job_dir.rglob(".rendering-*")), "nothing of the attempt stays"
+
+
+@pytest.mark.parametrize("kind", list(WHOLE_PICTURE))
+def test_a_whole_picture_replaces_the_last_video_whatever_the_sound_does(job, renders, ffmpeg, kind):
+    video, run = renders
+    run()
+    ffmpeg.last = WHOLE_PICTURE[kind]
+    run()
+    assert video.read_bytes() == WHOLE_PICTURE[kind] and shown(video) == spans_of(PLAN)
+
+
+@pytest.mark.parametrize("captions", [False, True], ids=["joined", "joined-and-captioned"])
+def test_a_part_whose_picture_ends_early_is_refused_before_the_parts_are_joined(settings, job, ffmpeg, captions):
+    """Joined, the next part would start after its sound, and its last picture would stand still until then."""
+    chosen = replace(settings, render_segment_parallel_enabled=True)
+    render.render_final_video(chosen, job.job_dir, job.source_path)
+    before = contents(job)
+    ffmpeg.parts = mp4(4.0, picture=1.0)
+    with pytest.raises(RuntimeError, match=r"segment 00\d produced an invalid or incomplete media file: its picture lasts 1\.0 s, its clips 4\.0 s"):
+        render.render_final_video(chosen, job.job_dir, job.source_path, force=True, burn_subtitles=captions)
+    assert contents(job) == before
+    assert not list(job.job_dir.glob(".render*"))
+
+
+@pytest.mark.parametrize(("probed", "replaced"), [(8.0, True), (1.0, False), (None, False)], ids=["whole", "short", "unknown"])
+def test_when_the_index_does_not_tell_the_length_of_the_picture_ffprobe_does(job, renders, ffmpeg, monkeypatch, probed, replaced):
+    """A fragmented MP4 lists its samples in its fragments. A picture whose length no one can tell is not taken for whole."""
+    video, run = renders
+    run()
+    before = contents(job)
+    asked: list[str] = []
+    monkeypatch.setattr(render, "_probed_picture_seconds", lambda settings, path: asked.append(path.name) or probed)
+    ffmpeg.last = WHOLE["in-fragments"]
+    if replaced:
+        run()
+        assert video.read_bytes() == WHOLE["in-fragments"]
+    else:
+        with pytest.raises(RuntimeError, match=SHORT_PICTURE if probed else "how long its picture lasts cannot be read"):
+            run()
+        assert contents(job) == before
+    assert asked and all(name.startswith(".rendering-") for name in asked)
+
+
+@pytest.mark.parametrize(("stdout", "code", "seconds"), [("1.000000\n", 0, 1.0), ("8.040000\n", 0, 8.04), ("N/A\n", 0, None), ("", 1, None), ("0.000000\n", 0, None)])
+def test_ffprobe_is_asked_for_the_moving_picture_only(settings, tmp_path, monkeypatch, stdout, code, seconds):
+    asked: list[list[str]] = []
+    monkeypatch.setattr(render.subprocess, "run", lambda command, **_: asked.append(command) or CompletedProcess(command, code, stdout, ""))
+    assert render._probed_picture_seconds(settings, tmp_path / "video.mp4") == seconds
+    [command] = asked
+    assert command[command.index("-select_streams") + 1] == "V:0", "V leaves out cover pictures"
 
 
 @pytest.mark.parametrize(("error", "stage", "again"), [
@@ -453,7 +524,7 @@ def test_a_video_that_takes_the_place_of_a_damaged_one_is_looked_at_again(tmp_pa
     assert video_problem(video) is None
 
 
-@pytest.fixture(params=[*BROKEN, "too-short"])
+@pytest.fixture(params=[*BROKEN, *SHORT])
 def damaged(request, settings, job, ffmpeg) -> str:
     """A final video that was good and delivered, then damaged; the review video is still good."""
     render.render_review_video(settings, job.job_dir, job.source_path)
@@ -462,7 +533,7 @@ def damaged(request, settings, job, ffmpeg) -> str:
         execute(settings, job, command, platforms=["douyin"])
     execute(settings, job, "generate_project_export", targets=["jianying"])
     assert marked(job) == {}
-    damage(job.job_dir / "final.mp4", mp4(5.0) if request.param == "too-short" else BROKEN[request.param])
+    damage(job.job_dir / "final.mp4", SHORT[request.param] if request.param in SHORT else BROKEN[request.param])
     return request.param
 
 

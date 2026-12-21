@@ -784,7 +784,7 @@ Object.assign(en, {
   "error_advice.unsupported_action": "This recovery action is not supported yet.",
   "error_advice.action_failed": "Recovery action failed:",
   "error_advice.render_invalid.title": "The video file is damaged or incomplete",
-  "error_advice.render_invalid.summary": "It cannot be opened, has no picture, or is shorter than its clips, so it is not used. It does not replace an earlier good video.",
+  "error_advice.render_invalid.summary": "It cannot be opened, has no picture, or its picture ends before its clips do, so it is not used. It does not replace an earlier good video.",
   "error_advice.render_invalid.steps": "Render the video again.\nMake sure that the disk has enough free space.\nIf it fails again, check that the end of the recording plays, or drop the last clips and render again.",
   "error_advice.render_invalid.action": "Render again",
   "error_advice.video_in_use.title": "Another program is using the video",

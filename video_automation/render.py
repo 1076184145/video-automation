@@ -27,7 +27,7 @@ from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .subtitle_translation import current_translation, translated_track_language, write_translated_clipped_ass
 from .subtitles import generate_clipped_ass_subtitles, source_resolution
 from .render_timeline_map import clip_record, put_in_place, read_timeline_map
-from .video_check import PROBLEMS, is_too_short, remove_file, unfinished, video_problem, video_seconds
+from .video_check import PROBLEMS, is_too_short, picture_seconds, remove_file, unfinished, video_problem
 
 
 LOGGER = logging.getLogger(__name__)
@@ -416,7 +416,7 @@ def _render_segments(
         )
         if result.returncode != 0:
             raise RuntimeError(f"ffmpeg segment {index:03d} render failed: {result.stderr.strip()}")
-        _require_whole(effective_settings, segment_path, f"segment {index:03d}")
+        _require_whole(effective_settings, segment_path, f"segment {index:03d}", [clip])  # joined, a short one would freeze
 
     pool = ThreadPoolExecutor(max_workers=min(workers, len(clips)))
     futures = []
@@ -915,17 +915,39 @@ def _writing_to(partial: Path, command: list[Any]) -> list[str]:
 
 
 def _require_whole(settings: Settings, video: Path, what: str, clips: list[Any] | None = None) -> None:
-    """Raise if a video that FFmpeg has just written is not one, or is shorter than the clips it was made from."""
+    """Raise if a video that FFmpeg has just written is not one, or if its picture is shorter than the clips it was made
+    from. Its sound can go on after an encoder stopped; it does not count."""
     problem = video_problem(video)
     if problem or not _valid_media_output(settings, video):
         reason = PROBLEMS.get(problem or "unreadable")
         raise RuntimeError(f"{what} produced an invalid or incomplete media file: {reason}. Render it again.")
-    lasts, planned = video_seconds(video), _clips_duration(clips or [])
-    if lasts and is_too_short(lasts, planned, len(clips or [])):
+    planned = _clips_duration(clips or [])
+    if not planned:
+        return
+    lasts = picture_seconds(video) or _probed_picture_seconds(settings, video)
+    if lasts is None:
+        raise RuntimeError(f"{what} produced an invalid or incomplete media file: how long its picture lasts cannot be read. Render it again.")
+    if is_too_short(lasts, planned, len(clips or [])):
         raise RuntimeError(
-            f"{what} produced an invalid or incomplete media file: it lasts {lasts:.1f} s, its clips {planned:.1f} s. "
+            f"{what} produced an invalid or incomplete media file: its picture lasts {lasts:.1f} s, its clips {planned:.1f} s. "
             "The recording may be damaged or end early. Check its last part, or drop the clips from there, and render again."
         )
+
+
+def _probed_picture_seconds(settings: Settings, video: Path) -> float | None:
+    """How long FFprobe says the picture lasts (not a cover picture), for files whose index does not tell, such as a
+    fragmented MP4. It reads the container, not the frames."""
+    try:
+        result = subprocess.run(
+            [str(settings.ffprobe_path), "-v", "error", "-select_streams", "V:0", "-show_entries", "stream=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(video)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            **process_group_popen_kwargs(),
+        )
+        seconds = float(result.stdout.strip().splitlines()[0]) if result.returncode == 0 else 0.0
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return None
+    return seconds if seconds > 0 else None
 
 
 def _put_in_place(partial: Path, output: Path, record: dict[str, Any] | None, control_callback: ControlCallback | None) -> None:
