@@ -39,7 +39,7 @@ def package_is_of_current_video(job_dir: Path) -> bool:
 
 def _generate_publish_package(settings: Settings, job_dir: Path, platforms: list[str] | None, force: bool) -> dict[str, Any]:
     output_path = job_dir / "publish_package.json"
-    video = require_current_video(job_dir)
+    video = require_current_video(job_dir, settings)
     if video is None:
         raise RuntimeError("final.mp4 or review.mp4 is required before generating a publish package")
     if output_path.exists() and not force:

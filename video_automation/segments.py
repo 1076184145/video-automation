@@ -24,7 +24,7 @@ def generate_platform_segments(
     platforms: list[str] | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
-    source = require_current_video(job_dir)
+    source = require_current_video(job_dir, settings)
     if source is None:
         raise RuntimeError("final.mp4 or review.mp4 is required before generating segments")
     reusable = set() if force else {
