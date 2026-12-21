@@ -3,6 +3,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import socket
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -207,6 +208,24 @@ class BilibiliHttpTransport:
         return payload
 
 
+def _changed_since_attempt(video_path: Path, attempt: dict[str, Any]) -> bool:
+    """True if the video is not the file the attempt was created for: another size than it recorded, or written later.
+
+    created_at has whole seconds, so a file written in the second the attempt was created counts as older.
+    """
+    stat = video_path.stat()
+    recorded = int(attempt.get("total_bytes") or 0)
+    if recorded and stat.st_size != recorded:
+        return True
+    created = str(attempt.get("created_at") or "")
+    if not created:
+        return False
+    try:
+        return stat.st_mtime >= datetime.fromisoformat(created).timestamp() + 1
+    except ValueError:
+        return True
+
+
 class BilibiliProvider:
     """Bilibili connector with resumable chunk upload and injected official transport."""
 
@@ -232,6 +251,13 @@ class BilibiliProvider:
         if not video_path.is_file():
             raise RuntimeError("publish video file is missing")
         total_bytes = video_path.stat().st_size
+        resuming = bool(int(attempt.get("uploaded_bytes") or 0) or attempt.get("upload_url"))
+        if resuming and _changed_since_attempt(video_path, attempt):
+            # The bytes already sent belong to another file: going on would join two videos.
+            raise RuntimeError(
+                f"{video_path.name} changed after this publish attempt was created, so its partial upload "
+                "cannot be resumed. Start a new publish attempt."
+            )
         offset = min(max(0, int(attempt.get("uploaded_bytes") or 0)), total_bytes)
         session = self.transport.create_upload(
             token,
