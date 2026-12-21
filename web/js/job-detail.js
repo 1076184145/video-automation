@@ -10,7 +10,7 @@ import { bindEnhancementActions } from "./enhancement-panel.js";
 import { eventHub } from "./event-hub.js";
 import { bindTranscriptEditor, setTranscriptSaveLock, showTranscriptSaveState } from "./transcript-editor.js";
 import { errorHintHtml } from "./error-hints.js";
-import { t } from "./i18n.js";
+import { language, t } from "./i18n.js";
 import { bindDownloadActions, bindJobActions, bindReviewActions } from "./job-actions.js";
 import { isIdleFinishedJobEvent, isJobEventForName, isTypingTarget, loadHealthSafe, loadJobFile, shouldApplyLiveJobEvent } from "./job-detail-data.js";
 import { renderJobDetailShell, selectPreviewName, updateJobDetailView } from "./job-detail-view.js";
@@ -448,14 +448,14 @@ export async function renderJobDetail(match, { signal } = {}) {
         return;
       }
       row.dispatchEvent(new CustomEvent("clip-editor:before-mutate", { bubbles: true }));
-      startInput.value = formatClipTimeInput(value);
+      startInput.value = formatClipTimeInput(value, 1, language());
     } else {
       if (Number.isFinite(start) && value <= start) {
         showToast(t("job.shortcut_invalid_range"), "warning");
         return;
       }
       row.dispatchEvent(new CustomEvent("clip-editor:before-mutate", { bubbles: true }));
-      endInput.value = formatClipTimeInput(value);
+      endInput.value = formatClipTimeInput(value, 1, language());
     }
     row.classList.add("active-row");
     setClipEditing(true);
@@ -477,7 +477,7 @@ export async function renderJobDetail(match, { signal } = {}) {
     nextClip.start = split;
     nextClip.end = end;
     nextClip.duration = end - split;
-    endInput.value = formatClipTimeInput(split);
+    endInput.value = formatClipTimeInput(split, 1, language());
     row.insertAdjacentHTML("afterend", renderClipRow(nextClip, 0));
     refreshClipRowNumbers(document);
     setClipEditing(true);
