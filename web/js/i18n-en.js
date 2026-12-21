@@ -520,7 +520,7 @@ Object.assign(en, {
   "enhance.generate_highlights": "Detect highlights",
   "enhance.no_highlights": "No semantic highlights yet.",
   "enhance.subtitle_translation": "Subtitle Translation",
-  "enhance.subtitle_translation_note": "Generate translated subtitle files first, then render a translated final video when needed.",
+  "enhance.subtitle_translation_note": "Generate translated subtitle files first, then render a translated final video when needed. A translation has no word times: a line stays whole where you cut some of its words, and a line the translation left out stays in the spoken language. Check the translated video before you publish it.",
   "enhance.subtitle_translation_target": "Target language",
   "enhance.subtitle_translation_render": "Render translated final",
   "enhance.generate_subtitle_translation": "Generate translated subtitles",

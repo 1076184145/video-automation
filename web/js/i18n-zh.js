@@ -523,7 +523,7 @@ Object.assign(zh, {
   "enhance.generate_highlights": "AI 检测高光",
   "enhance.no_highlights": "还没有语义高光。",
   "enhance.subtitle_translation": "字幕翻译",
-  "enhance.subtitle_translation_note": "先生成翻译字幕，再按需渲染带翻译字幕的成片。",
+  "enhance.subtitle_translation_note": "先生成翻译字幕，再按需渲染带翻译字幕的成片。翻译字幕没有逐词时间：剪掉一行中的部分词语后，这一行译文仍完整显示；漏译的行保持原语言。发布前请检查翻译成片。",
   "enhance.subtitle_translation_target": "目标语言",
   "enhance.subtitle_translation_render": "渲染翻译成片",
   "enhance.generate_subtitle_translation": "生成翻译字幕",
