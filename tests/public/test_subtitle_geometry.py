@@ -25,6 +25,7 @@ from video_automation.render import render_final_video, render_platform_variants
 from video_automation.subtitle_translation import translate_subtitles
 from video_automation.subtitles import generate_ass_subtitles, generate_clipped_ass_subtitles
 
+from mp4_files import rendered
 from pipeline_support import PROCESS_OPTIONS, read_json
 
 WIDE, TALL = (640, 360), (1080, 1920)
@@ -81,7 +82,7 @@ def burned(monkeypatch) -> list[dict[str, Any]]:
         if ass:
             path = Path(ass[1].replace("\\:", ":"))
             runs.append({"scaled": scaled and (int(scaled[1]), int(scaled[2])), "name": path.name, **captions(path)})
-        Path(command[-1]).write_bytes(b"video")
+        Path(command[-1]).write_bytes(rendered(command))
         return CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(render, "_run_ffmpeg_with_resource_gate", run)

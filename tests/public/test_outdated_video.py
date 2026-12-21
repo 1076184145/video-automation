@@ -24,6 +24,8 @@ from video_automation.api import _execute_managed_job_command, create_server
 from video_automation.cuts_version import cut_write_if_current, read_cuts_file_version
 from video_automation.render_timeline_map import timeline_map_path
 
+from mp4_files import mp4, mp4_of
+from mp4_files import rendered as video_made_by
 from pipeline_support import read_json, write_clip_timeline_map
 
 
@@ -57,7 +59,7 @@ def render_video(job_dir: Path, clips: list[dict[str, Any]], name: str = "final.
     """A video of these clips; ``age`` seconds old, because the same second can hold two renders in a test but not in use."""
     video = job_dir / name
     video.parent.mkdir(exist_ok=True)
-    video.write_bytes(f"{name} shows {[(item['start'], item['end']) for item in clips]}".encode())
+    video.write_bytes(mp4_of(clips, f"{name} shows {[(item['start'], item['end']) for item in clips]}"))
     if age:
         then = video.stat().st_mtime - age
         os.utime(video, (then, then))
@@ -316,7 +318,7 @@ def test_a_render_that_may_reuse_a_video_does_not_reuse_one_of_another_plan(sett
 
     def ffmpeg(_settings: Any, command: list[str], **_kwargs: Any) -> Result:
         rendered.append(command)
-        Path(command[-1]).write_bytes(b"rendered")
+        Path(command[-1]).write_bytes(video_made_by(command, "rendered"))
         return Result()
 
     monkeypatch.setattr(render, "_run_ffmpeg_with_resource_gate", ffmpeg)
@@ -349,7 +351,8 @@ def listed(api) -> list[str]:
 def test_old_output_is_kept_but_not_offered_until_it_is_made_again(settings, job, api):
     for name in ("web_preview.mp4", "final_translated_en.mp4", "variants/bilibili.mp4"):
         render_video(job.job_dir, [A], name)
-    for name in ("highlight.mp4", "cover_vertical.jpg", "metadata.json"):
+    (job.job_dir / "highlight.mp4").write_bytes(mp4(text="highlight"))
+    for name in ("cover_vertical.jpg", "metadata.json"):
         (job.job_dir / name).write_bytes(b"{}")
     deliver(settings, job)
     delivered = {

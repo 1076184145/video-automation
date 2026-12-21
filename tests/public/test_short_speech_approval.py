@@ -23,6 +23,7 @@ from video_automation.clip_evaluator import ExcludedWindow, evaluate_clip_window
 from video_automation.clip_refinement import refine_clip_boundaries
 from video_automation.clip_state import ClipWindow
 
+from mp4_files import mp4, mp4_of
 from pipeline_support import read_json, write_clip_timeline_map
 
 DURATION = 30.0
@@ -59,7 +60,7 @@ def plan_job(job_dir, *spoken) -> None:
 def render(job_dir) -> None:
     """A final video with the record the renderer writes about the clips it was made from."""
     clips = [clip for clip in read_json(job_dir / "cuts.json")["clips"] if clip["keep"]]
-    (job_dir / "final.mp4").write_bytes(b"video of " + json.dumps(clips).encode())
+    (job_dir / "final.mp4").write_bytes(mp4_of(clips, "video of " + json.dumps(clips)))
     write_clip_timeline_map(job_dir / "final.mp4", clips)
 
 
@@ -267,7 +268,7 @@ def test_a_confirmation_covers_only_the_plan_that_was_shown(unconfirmed):
 
 def test_a_confirmation_needs_the_video_of_the_current_plan(unconfirmed):
     job, approve = unconfirmed
-    (job.job_dir / "final.mp4").write_bytes(b"another video, without a record of its clips")
+    (job.job_dir / "final.mp4").write_bytes(mp4(text="another video, without a record of its clips"))
     assert approve() == ["render_outdated"]
     (job.job_dir / "final.mp4").unlink()
     assert "render_missing" in approve()

@@ -32,36 +32,10 @@ from video_automation.jobs import Job
 from video_automation.render_timeline_map import read_timeline_map, timeline_map_path
 from video_automation.task_queue import QueueControlRequested
 
+from mp4_files import START, box, index, mp4, track
 from pipeline_support import read_json
 
-pytestmark = pytest.mark.real_videos
-
 DAMAGED = "The video file is damaged or incomplete"
-
-
-# ----- small MP4 files: all parts are there, only the picture is empty -----
-
-def box(kind: bytes, *content: bytes) -> bytes:
-    body = b"".join(content)
-    return struct.pack(">I4s", len(body) + 8, kind) + body
-
-
-def track(handler: bytes, seconds: float, samples: int) -> bytes:
-    times = box(b"mdhd", bytes(12), struct.pack(">II", 1000, round(seconds * 1000)), bytes(4))
-    sizes = box(b"stbl", box(b"stsz", bytes(4), struct.pack(">II", 100, samples)))
-    # QuickTime files name a second handler, for the data.
-    return box(b"trak", box(b"mdia", times, box(b"hdlr", bytes(8), handler, bytes(13)), box(b"minf", box(b"hdlr", bytes(8), b"url ", bytes(13)), sizes)))
-
-
-START = box(b"ftyp", b"isom\0\0\2\0")
-
-
-def index(seconds: float = 8.0, *, picture: float | None = None, samples: int = 240) -> bytes:
-    return box(b"moov", track(b"vide", seconds if picture is None else picture, samples), track(b"soun", seconds, 400))
-
-
-def mp4(seconds: float = 8.0, text: str = "") -> bytes:
-    return START + index(seconds) + box(b"mdat", text.encode().ljust(4000, b"\0"))
 
 
 WHOLE = {

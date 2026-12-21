@@ -27,6 +27,7 @@ from video_automation.project_exports import generate_project_exports
 from video_automation.subtitles import generate_ass_subtitles, generate_clipped_ass_subtitles
 from video_automation.transcript_edits import transcript_version, with_word_times
 
+from mp4_files import mp4
 from pipeline_support import read_json
 from test_clipped_captions import read_ass
 
@@ -319,7 +320,7 @@ def write_job(job_dir, rows=ROWS, plan=PLAN) -> None:
     (job_dir / "transcript.json").write_text(json.dumps({"text": "\n".join(row["text"] for row in rows), "language": "en", "segments": rows}), encoding="utf-8")
     clips = [{"start": start, "end": end, "duration": round(end - start, 3), "keep": True, "reason": "kept"} for start, end in plan]
     (job_dir / "cuts.json").write_text(json.dumps({"duration_seconds": 30.0, "clips": clips, "invalid_segments": [], "highlight_signals": {"scene_count": 0, "scenes": []}}), encoding="utf-8")
-    (job_dir / "final.mp4").write_bytes(b"video")
+    (job_dir / "final.mp4").write_bytes(mp4(text="video"))
 
 
 def srt_texts(job_dir) -> list[str]:

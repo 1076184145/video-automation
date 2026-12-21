@@ -19,6 +19,7 @@ import pytest
 from video_automation.project_exports import generate_project_exports
 from video_automation.subtitles import generate_clipped_ass_subtitles
 
+from mp4_files import mp4
 from test_clipped_captions import read_ass
 
 Range = tuple[float, float]
@@ -73,7 +74,7 @@ def export(settings, tmp_path) -> Export:
         cuts = {"clips": clips, "invalid_segments": [{"start": a, "end": b, "reason": "silence"} for a, b in pauses]}
         (job_dir / "transcript.json").write_text(json.dumps({"segments": segments}), encoding="utf-8")
         (job_dir / "cuts.json").write_text(json.dumps(cuts), encoding="utf-8")
-        (job_dir / "final.mp4").write_bytes(b"video")
+        (job_dir / "final.mp4").write_bytes(mp4(text="video"))  # copied into the export; nothing says which clips it shows
         result = generate_project_exports(used, job_dir, force=True)
         assert result["errors"] == []
         files = [job_dir / "project_exports" / name for name in ("jianying_package/subtitles.srt", "premiere/premiere_subtitles.srt")]

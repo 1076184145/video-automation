@@ -28,6 +28,7 @@ from video_automation.api import _execute_managed_job_command, create_server
 from video_automation.api_job_utils import job_files, remove_render_outputs, update_transcript_from_editor
 from video_automation.subtitle_translation import translate_subtitles
 
+from mp4_files import rendered
 from pipeline_support import read_json
 
 A, B = (0.0, 4.0), (10.0, 14.0)
@@ -97,7 +98,7 @@ def ffmpeg(monkeypatch) -> list[dict[str, Any]]:
         ass = Path(burned[1].replace("\\:", ":").replace("\\\\", "/")) if burned else None
         text = ass.read_text(encoding="utf-8") if ass else ""
         runs.append({"filters": filters, "ass": ass.name if ass else "", "text": text, "output": name})
-        output.write_text(f"{name}: {cues(text)}", encoding="utf-8")
+        output.write_bytes(rendered(command, f"{name}: {cues(text)}"))
         return CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(render, "_run_ffmpeg_with_resource_gate", run)

@@ -21,6 +21,7 @@ import pytest
 from video_automation import publish, render, segments
 from video_automation.api import _execute_managed_job_command, create_server
 
+from mp4_files import mp4
 from pipeline_support import read_json
 
 KEPT = [{"start": 0.0, "end": 3.0, "keep": True}, {"start": 4.0, "end": 8.0, "keep": True}]
@@ -41,8 +42,9 @@ def write_plan(job_dir: Path, clips: Any, raw: str | None = None) -> None:
 
 
 def render_video(job_dir: Path, content: bytes, age: int = 0) -> None:
-    """A rendered video; ``age`` seconds old, because the same second can hold two renders in a test but not in use."""
-    (job_dir / "final.mp4").write_bytes(content)
+    """A rendered video that holds ``content``; ``age`` seconds old, because the same second can hold two renders in a test
+    but not in use."""
+    (job_dir / "final.mp4").write_bytes(mp4(text=content.decode()))
     if age:
         then = (job_dir / "final.mp4").stat().st_mtime - age
         os.utime(job_dir / "final.mp4", (then, then))
@@ -138,7 +140,7 @@ def test_an_empty_plan_is_refused_before_anything_is_queued(settings, job, api, 
 @pytest.mark.parametrize("action", list(NEEDS_CLIPS))
 def test_a_plan_emptied_while_the_command_waits_is_refused_when_it_runs(settings, job, api, action, force):
     make_outputs(settings, job)
-    (job.job_dir / "final_translated_en.mp4").write_bytes(b"translated video of the first plan")
+    (job.job_dir / "final_translated_en.mp4").write_bytes(mp4(text="translated video of the first plan"))
     assert api("POST", f"/jobs/{job.job_dir.name}/{action}", NEEDS_CLIPS[action][1])[0] == 202
     write_plan(job.job_dir, [])
     before = {name: entry for name, entry in contents(job).items() if not name.startswith("subtitle_translation_render")}
@@ -155,7 +157,8 @@ def test_a_plan_emptied_while_the_command_waits_is_refused_when_it_runs(settings
 @pytest.mark.parametrize("force", [False, True], ids=["cached-allowed", "forced"])
 @pytest.mark.parametrize("name", ["final.mp4", "review.mp4"])
 def test_a_direct_render_of_an_empty_plan_keeps_the_old_video_and_does_not_return_it(settings, job, name, force):
-    (job.job_dir / name).write_bytes(b"old")
+    old = mp4(text="old")
+    (job.job_dir / name).write_bytes(old)
     (job.job_dir / "render_preview.json").write_text(json.dumps({"output_path": str(job.job_dir / name), "clips": KEPT}), encoding="utf-8")
     (job.job_dir / "render_review.ps1").write_text("", encoding="utf-8")
     write_plan(job.job_dir, [])
@@ -164,7 +167,7 @@ def test_a_direct_render_of_an_empty_plan_keeps_the_old_video_and_does_not_retur
     with pytest.raises(RuntimeError, match="The cut plan keeps no clips"):
         run(settings, job.job_dir, job.source_path, force=force)
 
-    assert (job.job_dir / name).read_bytes() == b"old"
+    assert (job.job_dir / name).read_bytes() == old
 
 
 def test_a_publish_draft_is_refused_too(settings, job, api):
@@ -219,7 +222,7 @@ def test_without_a_readable_plan_the_video_can_still_be_packaged(settings, job, 
 def test_a_plan_with_every_clip_discarded_fails_with_its_own_reason(settings, job, api, action):
     """The clips can be switched back on, so the command is accepted; run as it is, it says what is missing."""
     write_plan(job.job_dir, DISCARDED)
-    (job.job_dir / "final_translated_en.mp4").write_bytes(b"translated video of the first plan")
+    (job.job_dir / "final_translated_en.mp4").write_bytes(mp4(text="translated video of the first plan"))
     before = contents(job)
     assert api("POST", f"/jobs/{job.job_dir.name}/{action}", NEEDS_CLIPS[action][1])[0] == 202
 
@@ -234,7 +237,9 @@ def test_a_plan_with_every_clip_discarded_fails_with_its_own_reason(settings, jo
 
 def test_old_output_is_marked_and_not_listed_for_publishing_while_the_plan_is_empty(settings, job, api):
     make_outputs(settings, job)
-    for name in ("final_translated_en.mp4", "highlight.mp4", "cover_vertical.jpg", "metadata.json"):
+    for name in ("final_translated_en.mp4", "highlight.mp4"):
+        (job.job_dir / name).write_bytes(mp4(text=name))
+    for name in ("cover_vertical.jpg", "metadata.json"):
         (job.job_dir / name).write_bytes(b"{}")
 
     def marked() -> set[str]:
@@ -274,7 +279,7 @@ def test_results_of_the_previous_video_are_not_reused_after_a_new_render(setting
     assert [platform["segments"] for platform in package["platforms"]] == [[]], "segments of the previous video must not be packaged"
 
     execute(settings, job, *NEEDS_CLIPS["segments/generate"])
-    assert (job.job_dir / "segments" / "douyin_part_01.mp4").read_bytes() == b"video of the second plan, with one clip"
+    assert (job.job_dir / "segments" / "douyin_part_01.mp4").read_bytes() == mp4(text="video of the second plan, with one clip")
 
     execute(settings, job, *NEEDS_CLIPS["project-export/generate"])
     assert read_json(job.job_dir / "project_export_manifest.json")["exports"]["premiere"]["clip_count"] == 1
@@ -316,4 +321,4 @@ def test_a_segment_left_from_another_platform_run_is_not_taken_for_a_current_one
 
     execute(settings, job, "generate_segments", {"platforms": ["bilibili", "douyin"]})
 
-    assert (job.job_dir / "segments" / "bilibili_part_01.mp4").read_bytes() == b"second video"
+    assert (job.job_dir / "segments" / "bilibili_part_01.mp4").read_bytes() == mp4(text="second video")

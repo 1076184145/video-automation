@@ -21,6 +21,7 @@ from video_automation import project_exports
 from video_automation.api_job_utils import job_files
 from video_automation.project_exports import generate_project_exports
 
+from mp4_files import mp4, mp4_of, text_of
 from pipeline_support import read_json, write_clip_timeline_map
 
 A, B = (0.0, 4.0), (10.0, 14.0)
@@ -51,8 +52,13 @@ def write_file(path: Path, content: bytes) -> Path:
 write_file.time = 1_600_000_000 * 10**9  # type: ignore[attr-defined]
 
 
+def video(content: bytes, *clips: tuple[float, float]) -> bytes:
+    """A whole video of these clips; ``content`` tells it apart, and its length the size of the file."""
+    return mp4_of([{"start": start, "end": end} for start, end in clips], content.decode(), pad=0)
+
+
 def render_video(job_dir: Path, content: bytes, *clips: tuple[float, float], name: str = "final.mp4") -> None:
-    write_clip_timeline_map(write_file(job_dir / name, content), [{"start": start, "end": end, "keep": True} for start, end in clips])
+    write_clip_timeline_map(write_file(job_dir / name, video(content, *clips)), [{"start": start, "end": end, "keep": True} for start, end in clips])
 
 
 @pytest.fixture
@@ -70,12 +76,13 @@ def job(make_job):
 
 @pytest.fixture(autouse=True)
 def cut(monkeypatch) -> list[str]:
-    """Clips are cut with FFmpeg; here a clip holds the content of the recording and its piece. Returns every cut."""
+    """Clips are cut with FFmpeg; here a clip is a whole video of its piece that holds the content of the recording and
+    the piece. Returns every cut."""
     cuts: list[str] = []
 
     def copy_segment(settings, source: Path, output: Path, start: float, duration: float) -> None:
         cuts.append(f"{start:g}-{start + duration:g}")
-        output.write_bytes(source.read_bytes() + cuts[-1].encode())
+        output.write_bytes(mp4(duration, source.read_bytes().decode() + cuts[-1], pad=0))
 
     monkeypatch.setattr(project_exports, "_copy_segment", copy_segment)
     return cuts
@@ -155,7 +162,7 @@ def test_a_new_video_under_the_same_name_is_copied(settings, job, content):
     assert earlier(job) == dict.fromkeys(PACKAGE, "export_outdated"), "the Premiere timeline plays the recording"
     assert Change(settings, job) == ({"jianying_package/final.mp4"}, set())
     copy, own = exported(job, "jianying_package/final.mp4"), job.job_dir / "final.mp4"
-    assert copy.read_bytes() == content and copy.stat().st_mtime_ns == own.stat().st_mtime_ns
+    assert copy.read_bytes() == video(content, A, B) and copy.stat().st_mtime_ns == own.stat().st_mtime_ns
     assert earlier(job) == {} and Change(settings, job) == (set(), set())
 
 
@@ -195,7 +202,7 @@ def test_other_clips_reach_the_timeline_the_subtitles_and_the_video(settings, jo
     assert all(words(job, name) == ["second words"] for name in SUBTITLES)
     render_video(job.job_dir, b"video of B", B)
     assert Change(settings, job) == ({"jianying_package/final.mp4"}, set())
-    assert exported(job, "jianying_package/final.mp4").read_bytes() == b"video of B"
+    assert exported(job, "jianying_package/final.mp4").read_bytes() == video(b"video of B", B)
 
 
 def test_a_video_that_saved_edits_removed_leaves_the_folder(settings, job):
@@ -280,7 +287,7 @@ def test_clips_of_a_replaced_recording_are_cut_again(settings, job, cut):
     generate_project_exports(settings, job.job_dir, include_clips=True)
     write_file(job.source_path, b"recording two ")
     assert Change(settings, job, include_clips=True) == (set(CLIPS[:2]), set())
-    assert exported(job, CLIPS[0]).read_bytes() == b"recording two 0-4"
+    assert text_of(exported(job, CLIPS[0]).read_bytes()) == "recording two 0-4"
 
 
 def test_clips_that_were_not_asked_for_again_stay_only_while_they_are_current(settings, job, cut):
@@ -321,7 +328,7 @@ def test_a_folder_that_was_not_asked_for_is_not_mistaken_for_a_current_one(setti
     assert not change.written & PREMIERE and change.removed == {CLIPS[1]}
     assert words(job, "jianying_package/subtitles.srt") == ["second words"]
     assert exported(job, CLIPS[0]).read_bytes().endswith(b"10-14")
-    assert exported(job, "jianying_package/final.mp4").read_bytes() == b"video of B"
+    assert exported(job, "jianying_package/final.mp4").read_bytes() == video(b"video of B", B)
     assert earlier(job) == {}
 
 
@@ -405,7 +412,7 @@ def test_a_copy_that_fails_leaves_the_earlier_file_and_no_current_export(setting
         result = generate_project_exports(settings, job.job_dir)
     assert (result["status"], set(result["exports"])) == ("partial", {"premiere"})
     assert result["errors"] == [{"target": "jianying", "error": "disk full"}]
-    assert exported(job, "jianying_package/final.mp4").read_bytes() == b"video one"
+    assert exported(job, "jianying_package/final.mp4").read_bytes() == video(b"video one", A, B)
     assert earlier(job) == dict.fromkeys(PACKAGE, "export_outdated") and set(state(job)) == PREMIERE | PACKAGE
     assert Change(settings, job) == ({"jianying_package/final.mp4"}, set())
     assert read_json(job.job_dir / "project_export_manifest.json")["errors"] == [] and earlier(job) == {}

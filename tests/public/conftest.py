@@ -5,7 +5,8 @@ These tests need no API keys, credentials, network access, FFmpeg, models or med
 * settings load from an empty temporary project root with a cleared environment;
 * every media, transcription, planning and render step that process_job calls is replaced by a
   recording fake (``fake_media``), and starting any subprocess fails the test;
-* jobs, queue items and stage-run records live in ``tmp_path``.
+* jobs, queue items and stage-run records live in ``tmp_path``;
+* a video file is checked as the app checks it: a test that writes one writes a whole MP4 (``mp4_files``).
 
 Set ``VA_TESTS_FORBID_SKIPS=1`` (CI does) to turn every skip into a failure, so a missing
 dependency can never leave the run silently green.
@@ -28,7 +29,7 @@ if str(ROOT) not in sys.path:
 
 from pipeline_support import FAKED_STEPS, PROCESS_OPTIONS, FakeMedia, job_logger  # noqa: E402
 
-from video_automation import config, pipeline_executor, video_check  # noqa: E402
+from video_automation import config, pipeline_executor  # noqa: E402
 from video_automation.jobs import Job  # noqa: E402
 
 FORBID_SKIPS_ENV = "VA_TESTS_FORBID_SKIPS"
@@ -43,7 +44,6 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "native: needs the video_automation_native extension (deselect with -m 'not native' in a fallback run)",
     )
-    config.addinivalue_line("markers", "real_videos: the video files of the test are checked like those of a job")
 
 
 @pytest.hookimpl(hookwrapper=True)
@@ -71,21 +71,6 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     skipped = reporter.stats.get("skipped", []) if reporter is not None else []
     if _skips_forbidden() and skipped and session.exitstatus == 0:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
-
-
-@pytest.fixture(autouse=True)
-def placeholder_videos(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Most tests write a few words where a video belongs, so a file that cannot be opened passes for a whole one. Tests
-    about damaged files are marked ``real_videos``."""
-    if request.node.get_closest_marker("real_videos"):
-        return
-    inspect = video_check._inspected
-
-    def inspected(*file: Any) -> tuple[str | None, float | None]:
-        problem, seconds = inspect(*file)
-        return (None, None) if problem == "unreadable" else (problem, seconds)
-
-    monkeypatch.setattr(video_check, "_inspected", inspected)
 
 
 @pytest.fixture

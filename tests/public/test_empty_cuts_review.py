@@ -15,6 +15,7 @@ from video_automation.api import create_server
 from video_automation.api_routes_jobs import JobRoutes
 from video_automation.cuts_version import has_empty_cut_plan
 
+from mp4_files import mp4
 from pipeline_support import read_json
 
 
@@ -142,7 +143,8 @@ def test_the_video_of_an_earlier_plan_cannot_approve_an_empty_one(make_job, run_
     job = make_job()
     (job.job_dir / "manifest.json").write_text(json.dumps({"duration_seconds": 8}), encoding="utf-8")
     (job.job_dir / "clip_refinement.json").write_text(json.dumps({"status": "accepted"}), encoding="utf-8")
-    (job.job_dir / "final.mp4").write_bytes(b"video of the earlier plan")
+    earlier = mp4(8.0, "video of the earlier plan")
+    (job.job_dir / "final.mp4").write_bytes(earlier)
     write_empty_cuts(job.job_dir, 8)
     if keeps_a_clip:
         (job.job_dir / "cuts.json").write_text(json.dumps({"clips": [{"start": 0, "end": 8, "keep": True}]}), encoding="utf-8")
@@ -159,4 +161,4 @@ def test_the_video_of_an_earlier_plan_cannot_approve_an_empty_one(make_job, run_
     assert status == 409
     assert [item["code"] for item in body["error"]["details"]["blocking"]] == ["cut_plan_empty"]
     assert read_json(job.state_path)["status"] == "needs_review"
-    assert (job.job_dir / "final.mp4").read_bytes() == b"video of the earlier plan"
+    assert (job.job_dir / "final.mp4").read_bytes() == earlier
