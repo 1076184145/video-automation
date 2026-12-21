@@ -34,6 +34,7 @@ from .profanity import apply_replacements, censor_text
 from .subtitles import segments_from_transcript
 from .timeline_mapping import frame_number, project_frame_spans, timeline_spans
 from .timeline_mapping import kept_clips as _kept_clips
+from .video_check import PROBLEMS, piece_seconds, video_problem
 
 CLIP_EXPORT_LIMIT = 100
 TARGETS = ("premiere", "jianying")
@@ -260,6 +261,7 @@ def _export_jianying(
     clip_files = _export_clips(
         settings, job_dir, target_dir / "clips", recording, clips[:CLIP_EXPORT_LIMIT],
         earlier.get("clips") if before == recorded else [], wanted=include_clips, force=force,
+        lasts=_duration_for_source(media_manifest, recording, clips) if recording else 0.0,
     )
 
     readme = _jianying_readme(include_clips=include_clips or bool(clip_files), clip_count=len(clip_files))
@@ -288,16 +290,23 @@ def _export_clips(
     *,
     wanted: bool,
     force: bool,
+    lasts: float = 0.0,
 ) -> list[dict[str, Any]]:
-    """Cut one file per clip from the recording. ``earlier`` lists the files cut from the same recording before: one that
-    holds the same piece is not cut again, and clips that were not asked for now stay only if all of them are current."""
+    """Cut one file per clip from the recording, which lasts ``lasts`` seconds by its header. ``earlier`` lists the files
+    cut from the same recording before: one that holds the same piece is not cut again, and clips that were not asked for
+    now stay only if all of them are current. A file is used only if it is a whole video with the picture of its piece."""
     names = [f"clip_{index:03d}.mp4" for index in range(1, len(clips) + 1)]
     listed = {entry.get("name"): entry for entry in earlier if isinstance(entry, dict)} if isinstance(earlier, list) else {}
+
+    def problem(path: Path, clip: dict[str, float]) -> str | None:
+        start, end = float(clip["start"]), float(clip["start"]) + float(clip["duration"])
+        return video_problem(path, seconds=piece_seconds(recording, start, end, lasts) if recording else end - start)
 
     def current(name: str, clip: dict[str, float]) -> bool:
         entry = listed.get(name) or {}
         piece = [entry.get("start"), entry.get("duration")] == [clip["start"], clip["duration"]]
-        return piece and _identity(clips_dir / name) == [entry.get("size_bytes"), entry.get("modified_at_ns")]
+        same = piece and _identity(clips_dir / name) == [entry.get("size_bytes"), entry.get("modified_at_ns")]
+        return same and not problem(clips_dir / name, clip)
 
     up_to_date = {name: current(name, clip) for name, clip in zip(names, clips, strict=True)}
     can_cut = wanted and recording is not None and recording.exists()
@@ -316,6 +325,13 @@ def _export_clips(
         if not up_to_date[name] or (can_cut and force):
             with _replaced(clips_dir / name) as partial:
                 _copy_segment(settings, recording, partial, float(clip["start"]), float(clip["duration"]))
+                # FFmpeg can finish without an error and leave less picture than the clip, as from a recording that
+                # ends early or is cut off. The last good file stays.
+                if reason := problem(partial, clip):
+                    raise RuntimeError(
+                        f"clip export failed: {name} is not a whole copy of its clip ({PROBLEMS[reason]}). "
+                        "Check the recording and export again."
+                    )
         files.append({**_entry(job_dir, clips_dir / name), "start": clip["start"], "duration": clip["duration"]})
     return files
 

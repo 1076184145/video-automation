@@ -76,6 +76,17 @@ def is_too_short(lasts: float, seconds: float, clips: int = 1) -> bool:
     return lasts + allowed < seconds
 
 
+def piece_seconds(source: Path, start: float, end: float, lasts: float) -> float:
+    """How long the picture of a piece copied from ``source`` (from ``start`` to ``end``) has to last. A copy holds the
+    picture of its whole range. The picture of a recording can end a little before the length its header names (``lasts``),
+    and the picture of a piece from its end then ends there too. A picture that ends far earlier is not taken as the
+    measure: a copy of it lacks what the range asks for."""
+    picture = picture_seconds(source)
+    if picture and not is_too_short(picture, lasts):
+        end = min(end, picture)
+    return max(0.0, end - start)
+
+
 @lru_cache(maxsize=4096)
 def _inspected(path: str, size: int, modified_at_ns: int, inode: int) -> tuple[str | None, float | None]:
     """The problem of the file, and how long its picture lasts. The other values say which file it is: one that takes its
