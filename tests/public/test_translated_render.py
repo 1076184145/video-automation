@@ -369,3 +369,28 @@ def test_a_translation_of_an_earlier_version(settings, job, api, ffmpeg, change,
     render_translated(settings, job, "en")
     assert [cue[2] for cue in cues(ffmpeg[-1]["text"])] == ["english one", "english two", "english end"]
     assert marked(job) == {}
+
+
+# ----- the preview of the job -----
+
+@pytest.mark.parametrize("pieces", ["whole", "segmented"])
+def test_a_translated_video_leaves_the_preview_of_the_final_video(settings, job, ffmpeg, monkeypatch, pieces):
+    """web_preview.mp4 is what the job page plays as its video. Made from the translated video it showed the translation
+    as the job's own video, newer than final.mp4, and a later preview of final.mp4 took it for current."""
+    refreshed: list[str] = []
+    monkeypatch.setattr(render, "_refresh_web_preview", lambda settings, job_dir, *, source_path=None, force: refreshed.append(source_path.name))
+    if pieces == "segmented":
+        settings = replace(settings, render_segment_parallel_enabled=True)
+
+        def segmented(settings, effective, job_dir, source, output, **kwargs):
+            if kwargs["refresh_web_preview"]:
+                refreshed.append(output.name)
+            return output
+
+        monkeypatch.setattr(render, "_render_final_segmented", segmented)
+    render.render_final_video(settings, job.job_dir, job.source_path, force=True, burn_subtitles=True)
+    translate_subtitles(settings, job.job_dir, target_language="en", force=True)
+
+    render_translated(settings, job, "en")
+
+    assert refreshed == ["final.mp4"]
