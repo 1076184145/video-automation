@@ -2,7 +2,8 @@
 
 A job has one queue item. Every command (a publish package, an export, segments ...) replaces its payload, and the options of
 the job used to go with it: the next "Rerun stage" rendered a vertical video with captions again as a landscape video without
-any. The options are now kept beside the payload. Here the requests go through the HTTP API and the items through the code of
+any. The options are now kept beside the payload. A flag that a request names, when the job is submitted or rerun, is its
+choice, also where the profile switches it on. Here the requests go through the HTTP API and the items through the code of
 the queue worker; only the work itself is replaced, and its options are recorded.
 """
 
@@ -239,6 +240,93 @@ def test_a_recipe_stays_as_it_was(client, work, recording):
     assert shown(work, **TALL) == {"vertical": False, "burn_subtitles": True}
 
 
+# ----- what a job is submitted with -----
+
+
+@pytest.mark.parametrize(("profile", "asked"), [("douyin", WIDE), ("youtube_shorts", WIDE), ("fast", {"burn_subtitles": False})])
+def test_off_at_submission_is_meant_even_when_the_profile_says_on(client, work, recording, tmp_path, profile, asked):
+    job = client.submit(recording, profile=profile, skip_transcribe=True, **asked)
+    assert shown(work, **asked, detect_silence=True) == {**asked, "detect_silence": True}  # the rest of the profile holds
+    client.command(job, "package")
+    client.restart()
+    client.rerun(job)
+    assert shown(work, **asked) == asked
+    other = tmp_path / "other.mp4"
+    other.write_bytes(b"another placeholder")
+    client.submit(other, profile=profile, skip_transcribe=True)  # nothing of the first job reaches another one
+    assert shown(work, **asked) == {name: profile != "fast" or name == "burn_subtitles" for name in asked}
+    client.rerun(job, vertical=True)
+    assert shown(work, **{**asked, "vertical": True}) == {**asked, "vertical": True}
+
+
+@pytest.mark.parametrize("unsaid", [{}, {"vertical": None, "burn_subtitles": None}], ids=["left-out", "null"])
+def test_flags_that_are_not_named_are_the_profiles(client, work, recording, unsaid):
+    job = client.submit(recording, profile="douyin", skip_transcribe=True, **unsaid)
+    assert shown(work, **TALL) == TALL
+    client.command(job, "package")
+    client.rerun(job)
+    assert shown(work, **TALL) == TALL
+
+
+@pytest.mark.parametrize("profile", ["fast", "bilibili"])
+def test_on_at_submission_is_meant_where_the_profile_says_off(client, work, recording, profile):
+    job = client.submit(recording, profile=profile, skip_transcribe=True, vertical=True)
+    assert shown(work, **TALL) == TALL
+    client.command(job, "export")
+    client.rerun(job)
+    assert shown(work, **TALL) == TALL
+
+
+@pytest.mark.parametrize("value", ["false", "true", 0, 1, [], {}])
+def test_a_flag_that_is_not_true_false_or_null_is_refused(client, work, recording, value):
+    status, answer = client.post("/process", {"path": str(recording), "profile": "douyin", "vertical": value})
+    assert (status, answer["error"]) == (400, "vertical must be true, false or null")
+    assert not list(client.settings.jobs_dir.glob("*")) and queue_repository_for(client.settings).list_items() == []
+    job = client.submit(recording, profile="douyin", skip_transcribe=True)
+    status, answer = client.post(f"/jobs/{job}/rerun", {"stage": "render_final", "burn_subtitles": value})
+    assert (status, answer["error"]) == (400, "burn_subtitles must be true, false or null")
+    assert work[-1]["stages"] != ["render_final"]
+
+
+def test_the_server_keeps_its_own_entries(client, work, recording):
+    status, job = client.post("/process", {
+        "path": str(recording), "profile": "douyin", "skip_transcribe": True, "_explicit_flags": ["vertical", "burn_subtitles"],
+        "_command": "generate_publish_package", "_command_payload": {"platforms": ["douyin"]}, "_recipe_snapshot": {"options": {"vertical": False}},
+    })
+    assert status == 202, job
+    client.run_queue()
+    assert "command" not in work[-1] and shown(work, **TALL) == TALL
+    payload = queue_repository_for(client.settings).get_by_job(job["id"])["payload"]
+    assert not {"_explicit_flags", "_command", "_command_payload", "_recipe_snapshot"} & set(payload)
+
+
+def test_each_item_of_a_batch_has_what_it_names(client, work, tmp_path):
+    sources = []
+    for index in range(4):
+        sources.append(tmp_path / f"recording-{index}.mp4")
+        sources[-1].write_bytes(f"placeholder {index}".encode())
+    status, answer = client.post("/process/batch", {"profile": "douyin", "skip_transcribe": True, "force": True, "vertical": False, "items": [
+        {"path": str(sources[0])},
+        {"path": str(sources[1]), "vertical": True},
+        {"path": str(sources[2]), "vertical": None},
+        {"path": str(sources[3]), "burn_subtitles": False},
+    ]})
+    assert status == 202, answer
+    for _ in sources:
+        client.run_queue()
+    made = {entry["job"]: (entry["vertical"], entry["burn_subtitles"]) for entry in work}
+    assert [made[job["id"]] for job in answer["jobs"]] == [(False, True), (True, True), (True, True), (False, False)]
+
+
+def test_a_batch_with_a_flag_that_is_not_a_boolean_makes_no_job(client, work, tmp_path):
+    first, second = tmp_path / "first.mp4", tmp_path / "second.mp4"
+    for path in (first, second):
+        path.write_bytes(b"placeholder")
+    status, answer = client.post("/process/batch", {"profile": "douyin", "items": [{"path": str(first), "vertical": False}, {"path": str(second), "vertical": "no"}]})
+    assert (status, answer["error"]) == (400, "item 2: vertical must be true, false or null")
+    assert not list(client.settings.jobs_dir.glob("*")) and queue_repository_for(client.settings).list_items() == []
+
+
 # ----- nothing else is kept, and nothing of a command gets into a render -----
 
 
@@ -253,7 +341,7 @@ def test_a_command_adds_nothing_to_the_job(client, work, recording):
     assert shown(work, **TALL) == TALL and work[-1]["stages"] == ["render_final"] and work[-1]["detect_silence"] is False
     payload = queue_repository_for(client.settings).get_by_job(job)["payload"]
     assert "sk-secret" not in json.dumps(payload) + stored_options(client.settings, job)
-    assert set(json.loads(stored_options(client.settings, job))) == {"skip_transcribe", "vertical", "burn_subtitles"}
+    assert set(json.loads(stored_options(client.settings, job))) == {"skip_transcribe", "vertical", "burn_subtitles", "_explicit_flags"}
 
 
 def test_a_command_for_a_busy_job_is_refused_and_changes_nothing(client, work, recording):

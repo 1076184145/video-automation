@@ -87,7 +87,7 @@ Browse [text-generation models](https://huggingface.co/models?pipeline_tag=text-
 
 **Full Auto** runs the whole pipeline in one pass with a profile below, and the profile decides whether it stops for review: **Fast**, **Douyin**, **Bilibili** and **YouTube Shorts** render the final video directly; **Analysis**, or a run with **Render Final Video** off, stops for review without one. A very short clip stops the job for review only when no speech was confirmed in it; **Approve** then asks about that clip and keeps the video as it is. If a new plan keeps no clips, packages, segments, project exports and translated renders are refused until you change the cuts; files from the earlier plan stay under Downloads → **From an earlier cut plan**. The activity bar at the bottom shows the queue and any video's log. In both paths, **New Job** takes a dragged-in local video or one from `input/recordings`, and every video's page keeps the review tools: preview clips, edit cuts or transcript text, and download the final video, subtitles, cover, or manual publish package.
 
-Profiles are starting points:
+Profiles are starting points; a switch you turn on or off under **New Job** keeps your choice:
 
 | Profile | Use it for |
 |---|---|

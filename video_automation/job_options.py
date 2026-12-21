@@ -28,12 +28,32 @@ OPTION_NAMES = (
 )
 # The recipe as it was when the job was submitted; later changes to it do not change the job.
 RECIPE_SNAPSHOT = "_recipe_snapshot"
-# The flags a rerun was asked for by name. A profile switches its flags on, so "off" has to be told apart from "not said".
+# The flags a request named, when the job was submitted or rerun. A profile switches its flags on, so "off" has to be told
+# apart from "not said".
 EXPLICIT_FLAGS = "_explicit_flags"
 
 
 def is_command(payload: Any) -> bool:
     return isinstance(payload, dict) and bool(str(payload.get("_command") or "").strip())
+
+
+def submitted(payload: dict[str, Any]) -> dict[str, Any]:
+    """The payload of a new job as the server keeps it. A client does not set the server's own entries (names that start
+    with "_"); the flags the request names are its choice, which no profile or recipe changes."""
+    public = {name: value for name, value in payload.items() if not str(name).startswith("_")}
+    named = named_flags(public)
+    if named:
+        public[EXPLICIT_FLAGS] = sorted(named)
+    return public
+
+
+def named_flags(asked: dict[str, Any]) -> set[str]:
+    """The flags a request names: true or false. ``null`` names none, so the profile, the recipe or the default decides.
+    Anything else is refused: the text "false" is no false."""
+    for name in PIPELINE_FLAG_NAMES:
+        if asked.get(name) is not None and type(asked[name]) is not bool:
+            raise ValueError(f"{name} must be true, false or null")
+    return {name for name in PIPELINE_FLAG_NAMES if asked.get(name) is not None}
 
 
 def options_of_payload(payload: Any) -> dict[str, Any]:
@@ -55,7 +75,7 @@ def with_changes(options: dict[str, Any], asked: dict[str, Any]) -> dict[str, An
     # Another profile or recipe decides about the flags anew.
     chosen_again = any((result.get(name) or "") != (options.get(name) or "") for name in ("profile", "recipe_id"))
     explicit = set() if chosen_again else explicit_flags(options)
-    explicit = (explicit - changes.keys()) | {name for name in PIPELINE_FLAG_NAMES if changes.get(name) is not None}
+    explicit = (explicit - changes.keys()) | named_flags(changes)
     result.pop(EXPLICIT_FLAGS, None)
     if explicit:
         result[EXPLICIT_FLAGS] = sorted(explicit)
