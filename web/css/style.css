@@ -1542,6 +1542,10 @@ details[open] > summary .settings-disclosure { border-color: var(--text-secondar
 .error-hint > .button { justify-self: start; }
 .error-hint-title { color: var(--text-primary); font-weight: 600; }
 .error-hint-raw { max-height: 160px; margin: 0; padding: var(--space-2) var(--space-3); overflow: auto; border: 1px solid var(--danger-border); border-radius: var(--radius-sm); color: var(--danger-text); background: var(--danger-bg); font: var(--text-xs)/1.55 var(--font-mono); white-space: pre-wrap; }
+/* The notice of a failed last task (job-actions.js renderFailedTask) reads from the left, like the cards around it. */
+.failed-task { display: grid; gap: var(--space-2); text-align: start; }
+.failed-task > strong { color: var(--text-primary); font-weight: 600; }
+.failed-task .error-hint { max-width: none; margin: 0; }
 .error-advice-card { display: grid; gap: var(--space-3); text-align: left; }
 .error-advice-card p { margin: 0; }
 .error-advice-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
