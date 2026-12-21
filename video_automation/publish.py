@@ -10,7 +10,9 @@ from .current_video import preferred_video, require_current_video
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .job_save_lock import job_save_lock
 from .plans import PLATFORM_PRESETS, file_record, made_from
+from .render_timeline_map import read_timeline_map
 from .segments import current_segments
+from .video_check import picture_seconds, picture_size
 
 
 def generate_publish_package(
@@ -47,11 +49,11 @@ def _generate_publish_package(settings: Settings, job_dir: Path, platforms: list
     metadata = read_json_file(job_dir / "metadata.json") or {}
     cover_manifest = read_json_file(job_dir / "cover_manifest.json") or {}
     segments = current_segments(job_dir, video)
-    manifest = read_json_file(job_dir / "manifest.json") or {}
+    measured = _measured(video)
     selected_platforms = _normalize_platforms(platforms or list(settings.export_platforms))
     covers = _selected_covers(job_dir, cover_manifest)
     platform_entries = [
-        _platform_entry(job_dir, name, video, segments, metadata, manifest)
+        _platform_entry(job_dir, name, video, segments, metadata, measured)
         for name in selected_platforms
     ]
     extension_manifest = _write_extension_manifest(job_dir, video, platform_entries, covers)
@@ -98,7 +100,7 @@ def _platform_entry(
     video: Path,
     segments: dict[str, Any],
     metadata: dict[str, Any],
-    manifest: dict[str, Any],
+    measured: dict[str, Any],
 ) -> dict[str, Any]:
     preset = PLATFORM_PRESETS.get(platform, {"resolution": "source", "max_seconds": None})
     platform_segments = []
@@ -106,7 +108,7 @@ def _platform_entry(
         if isinstance(item, dict) and item.get("name") == platform:
             platform_segments = item.get("segments", [])
             break
-    handoff = _write_platform_handoff(job_dir, platform, video, metadata, preset)
+    handoff = _write_platform_handoff(job_dir, platform, video, metadata, preset, measured)
     return {
         "name": platform,
         "preset": preset,
@@ -114,7 +116,7 @@ def _platform_entry(
         "segments": platform_segments if isinstance(platform_segments, list) else [],
         "metadata_preview": _metadata_preview(metadata, platform),
         "handoff": handoff,
-        "checks": _platform_checks(job_dir, video, preset, platform_segments, metadata, manifest),
+        "checks": _platform_checks(job_dir, video, preset, platform_segments, metadata, measured),
     }
 
 
@@ -124,11 +126,11 @@ def _platform_checks(
     preset: dict[str, Any],
     platform_segments: Any,
     metadata: dict[str, Any],
-    manifest: dict[str, Any],
+    measured: dict[str, Any],
 ) -> list[dict[str, Any]]:
     checks = []
     max_seconds = preset.get("max_seconds")
-    duration = _duration_seconds(manifest)
+    duration = measured["seconds"]
     if max_seconds and duration:
         checks.append({
             "name": "duration_limit",
@@ -141,7 +143,8 @@ def _platform_checks(
     checks.append({"name": "video_exists", "ok": video.exists(), "message": video.name})
     checks.append({"name": "metadata_ready", "ok": bool(_first(metadata.get("titles"))), "message": "title available"})
     checks.append({"name": "cover_ready", "ok": _has_any_cover(job_dir), "message": "cover_vertical/landscape or selected cover"})
-    checks.append({"name": "resolution_advice", "ok": True, "message": f"target {preset.get('resolution', 'source')}"})
+    target = f"target {preset.get('resolution', 'source')}"
+    checks.append({"name": "resolution_advice", "ok": True, "message": f"video {measured['resolution']}, {target}" if measured["resolution"] else target})
     checks.append({"name": "manual_review", "ok": True, "message": "Review platform policy and copyright before upload."})
     return checks
 
@@ -152,6 +155,7 @@ def _write_platform_handoff(
     video: Path,
     metadata: dict[str, Any],
     preset: dict[str, Any],
+    measured: dict[str, Any],
 ) -> dict[str, Any]:
     output_dir = job_dir / "publish_packages" / platform
     preview = _metadata_preview(metadata, platform)
@@ -169,7 +173,7 @@ def _write_platform_handoff(
     write_text_atomic(files["tags"], "\n".join(preview["tags"]))
     write_text_atomic(files["hashtags"], " ".join(preview["hashtags"]))
     write_text_atomic(files["video_path"], str(video))
-    write_text_atomic(files["checklist"], _checklist_text(platform, preset, preview))
+    write_text_atomic(files["checklist"], _checklist_text(platform, preset, preview, measured))
     write_text_atomic(files["readme"], _readme_text(platform, video, preset))
     write_json_atomic(output_dir / "platform_metadata.json", {
         "platform": platform,
@@ -267,13 +271,15 @@ def _metadata_preview(metadata: dict[str, Any], platform: str) -> dict[str, Any]
     }
 
 
-def _checklist_text(platform: str, preset: dict[str, Any], preview: dict[str, Any]) -> str:
+def _checklist_text(platform: str, preset: dict[str, Any], preview: dict[str, Any], measured: dict[str, Any]) -> str:
     label = _platform_label(platform)
     lines = [
         f"{label} upload checklist",
         "",
         f"- Target resolution: {preset.get('resolution', 'source')}",
+        *([f"- Video resolution: {measured['resolution']}"] if measured["resolution"] else []),
         f"- Max duration reference: {preset.get('max_seconds', 'platform default')}s",
+        *([f"- Video duration: {measured['seconds']:.1f}s"] if measured["seconds"] else []),
         "- Confirm title, description, tags, and cover before publishing.",
         "- Confirm music, source footage, portrait rights, and platform policy compliance.",
         "- This package does not log in or upload automatically.",
@@ -307,11 +313,15 @@ def _readme_text(platform: str, video: Path, preset: dict[str, Any]) -> str:
     ])
 
 
-def _duration_seconds(manifest: dict[str, Any]) -> float:
-    try:
-        return float(manifest.get("duration_seconds") or 0)
-    except (TypeError, ValueError):
-        return 0.0
+def _measured(video: Path) -> dict[str, Any]:
+    """How long the video handed over plays and the size of its picture, as far as they can be told: its length by the
+    record of its clips, else by its picture; its size by its track header. What a platform asks for (its preset) is
+    another thing, and the recording's length is not the video's. What is not known is left out (0 seconds, no
+    resolution), and so are the statements that depend on it."""
+    spans = (read_timeline_map(video) or {}).get("spans") or []
+    seconds = float(spans[-1]["output_end"]) if spans else picture_seconds(video) or 0.0
+    size = picture_size(video)
+    return {"seconds": seconds, "resolution": f"{size[0]}x{size[1]}" if size else ""}
 
 
 def _has_any_cover(job_dir: Path) -> bool:
