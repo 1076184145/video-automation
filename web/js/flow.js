@@ -91,8 +91,9 @@ const PAYLOAD_LINK_FIELDS = ["path", "flow_id", "flow_stage", "parent_job"];
 
 /**
  * Options a single-stage rerun of a flow job sends with the stage, so the rerun renders this step's output (a
- * horizontal rough cut, or a vertical video with subtitles) even when an enhancement replaced the job's queued
- * options in the meantime. Empty for jobs without a flow link.
+ * horizontal rough cut, or a vertical video with subtitles) even when the options kept for the job are not this
+ * step's: a job queued by an older version keeps those of its last task, which can be a command (a package, an
+ * export). Empty for jobs without a flow link.
  */
 export function flowRerunOptions(job) {
   const flow = jobFlow(job);
@@ -101,7 +102,8 @@ export function flowRerunOptions(job) {
     ? finishPayload("", { flowId: flow.id, parentJob: flow.parent })
     : roughCutPayload("", { flowId: flow.id });
   for (const field of PAYLOAD_LINK_FIELDS) delete payload[field];
-  // Keep the language the job was submitted with; the rerun route merges these into its queued options.
+  // Keep the language and the analysis switches the job was submitted with; the rerun route merges the rest into
+  // the options kept for the job.
   delete payload.whisper_language;
   delete payload.detect_freeze;
   delete payload.detect_scenes;
