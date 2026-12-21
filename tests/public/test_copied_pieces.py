@@ -242,3 +242,13 @@ def test_a_clip_of_a_recording_whose_picture_ends_far_earlier_is_not_delivered(s
     with pytest.raises(RuntimeError, match="its picture is shorter than its clips"):
         export(settings, job_dir)
     assert not clip(job_dir, 1).exists()
+
+
+def test_an_export_that_fails_the_same_way_again_is_reported_again(settings, recorded, monkeypatch):
+    """The second attempt found the manifest of the first unchanged and returned it as if the export had been made."""
+    job_dir = recorded((0.0, 4.0))
+    monkeypatch.setattr(project_exports, "_copy_segment", Copy(lambda start, end: 1.0))
+    for _attempt in range(2):
+        with pytest.raises(RuntimeError, match="clip export failed"):
+            export(settings, job_dir)
+    assert read_json(job_dir / "project_export_manifest.json")["status"] == "failed"

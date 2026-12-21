@@ -112,12 +112,12 @@ def generate_project_exports(
             "Jianying export is a stable handoff package, not a proprietary draft project.",
         ],
     }
-    if not force and {**cached, "generated_at": payload["generated_at"]} == payload:
-        return cached
-    write_json_atomic(manifest_path, payload)
-    if not exports:
+    unchanged = not force and {**cached, "generated_at": payload["generated_at"]} == payload
+    if not unchanged:
+        write_json_atomic(manifest_path, payload)
+    if not exports:  # also when it failed the same way before
         raise RuntimeError("; ".join(item["error"] for item in errors) or "project export failed")
-    return payload
+    return cached if unchanged else payload
 
 
 def export_is_current(job_dir: Path, target: str) -> bool | None:
