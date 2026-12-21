@@ -268,6 +268,7 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
       const confirmed = await confirmAction(t("job.cuts_version_discard_confirm"), {
         title: t("job.cuts_version_reload"),
         confirmLabel: t("job.cuts_version_reload"),
+        cancelLabel: t("common.cancel"),
       });
       if (!confirmed) return;
       draftSaver.cancel();
