@@ -54,9 +54,21 @@ function editor(versions) {
     querySelector: (selector) => ({ "#save-transcript": button, "[data-transcript-data]": data })[selector] || null,
     querySelectorAll: (selector) => (selector === "[data-transcript-row] .transcript-input" ? inputs : []),
   };
-  const calls = { reloads: 0, requests: [] };
-  const unbind = bindTranscriptEditor(root, "talk", async () => { calls.reloads += 1; }, () => {}, () => {}, () => {}, versions);
-  return { calls, inputs, unbind, save: () => Promise.all(listeners.click.map((fn) => fn({ target: button }))) };
+  const calls = { reloads: 0, reloadOptions: [], requests: [] };
+  const unbind = bindTranscriptEditor(root, "talk", async (options) => { calls.reloads += 1; calls.reloadOptions.push(options); }, () => {}, () => {}, () => {}, versions);
+  // Typing in a row: the editor hears an input event from inside .transcript-editor.
+  const type = (index, text) => {
+    inputs[index].value = text;
+    listeners.input.forEach((fn) => fn({ target: { closest: (selector) => (selector === ".transcript-editor" ? {} : null) } }));
+  };
+  return { calls, inputs, type, unbind, save: () => Promise.all(listeners.click.map((fn) => fn({ target: button }))) };
+}
+
+// An answer the test gives when it likes, as a slow save would come.
+function later() {
+  let give;
+  const answer = new Promise((resolve) => { give = resolve; });
+  return { answer, give };
 }
 
 async function withServer(answers, run) {
@@ -64,7 +76,7 @@ async function withServer(answers, run) {
   const requests = [];
   API.updateTranscript = async (...args) => {
     requests.push(args);
-    const answer = answers.shift();
+    const answer = await answers.shift();
     if (answer instanceof Error) throw answer;
     return answer;
   };
@@ -87,7 +99,92 @@ test("a save names the transcript the rows were loaded from and goes on from the
     assert.deepEqual(segments, [{ start: 0, end: 2, text: "one too" }, { start: 3, end: 4, text: "three" }]);
     assert.deepEqual(versions, { saved: "v2", held: null });
     assert.equal(calls.reloads, 1);
+    assert.deepEqual(calls.reloadOptions, [undefined], "nothing was typed while saving: the rows are loaded again");
+    assert.equal(loadReviewDraft("talk", "transcript"), null);
     unbind();
+  });
+});
+
+for (const [language, kept] of [
+  ["en", "Transcript saved. Cut suggestions and subtitles were updated; old previews were invalidated. Unsaved edits are kept as a local draft."],
+  ["zh", "转写文本已保存，剪辑建议和字幕已更新，旧预览已失效。 未保存的修改已作为草稿保留在本机。"],
+]) {
+  test(`an edit typed while the save is on its way stays on the page, unsaved, on top of what was saved (${language})`, async () => {
+    i18n.setLanguage(language);
+    const slow = later();
+    await withServer([slow.answer, { transcript_version: "v3" }], async (requests) => {
+      const versions = { saved: "v1", held: null };
+      const { calls, inputs, save, type, unbind } = editor(versions);
+      type(0, "one too");
+      const saving = save();
+      type(1, "three four");
+      slow.give({ transcript_version: "v2" });
+      await saving;
+      assert.deepEqual(requests[0][1].map((segment) => segment.text), ["one too", "three"], "the save carried what was there when it was clicked");
+      assert.equal(inputs[1].value, "three four");
+      assert.deepEqual(calls.reloadOptions, [{ keepTranscriptEdits: true }], "the reload keeps the rows");
+      const draft = loadReviewDraft("talk", "transcript");
+      assert.deepEqual(draft.data.map((segment) => segment.text), ["one too", "three four"]);
+      assert.deepEqual(draft.transcript_versions, { saved: "v2", held: null }, "it builds on the transcript just saved");
+      assert.ok(page.box.innerHTML.includes(kept), page.box.innerHTML);
+      // Saving it later sends it against that transcript, and then nothing is left unsaved.
+      await save();
+      assert.deepEqual(requests[1][1].map((segment) => segment.text), ["one too", "three four"]);
+      assert.equal(requests[1][2], "v2");
+      assert.equal(loadReviewDraft("talk", "transcript"), null);
+      assert.deepEqual(calls.reloadOptions[1], undefined);
+      unbind();
+    });
+    i18n.setLanguage("en");
+  });
+}
+
+test("an edit typed before the page was left during a save stays as its draft, on top of what was saved", async () => {
+  const slow = later();
+  await withServer([slow.answer], async (requests) => {
+    const versions = { saved: "v1", held: null };
+    const { save, type, unbind } = editor(versions);
+    type(0, "one too");
+    const saving = save();
+    type(1, "three four");
+    unbind();  // the page is left before the answer: it stores its rows as the draft
+    slow.give({ transcript_version: "v2" });
+    await saving;
+    assert.equal(requests.length, 1);
+    const draft = loadReviewDraft("talk", "transcript");
+    assert.deepEqual(draft.data.map((segment) => segment.text), ["one too", "three four"]);
+    assert.deepEqual(draft.transcript_versions, { saved: "v2", held: null });
+  });
+});
+
+test("a draft another window wrote while the page was away is left as it is, with the transcript it was made in", async () => {
+  const slow = later();
+  await withServer([slow.answer], async () => {
+    const versions = { saved: "v1", held: null };
+    const { save, type, unbind } = editor(versions);
+    type(0, "one too");
+    const saving = save();
+    type(1, "three four");
+    unbind();
+    saveReviewDraft("talk", "transcript", [{ start: 0, end: 2, text: "one two" }, { start: 3, end: 4, text: "elsewhere" }], undefined, { saved: "v1", held: null });
+    slow.give({ transcript_version: "v2" });
+    await saving;
+    const draft = loadReviewDraft("talk", "transcript");
+    assert.deepEqual(draft.data.map((segment) => segment.text), ["one two", "elsewhere"]);
+    assert.deepEqual(draft.transcript_versions, { saved: "v1", held: null }, "its save is refused (409) rather than undoing this one");
+  });
+});
+
+test("a page left during a save with nothing new typed leaves no draft", async () => {
+  const slow = later();
+  await withServer([slow.answer], async () => {
+    const { save, type, unbind } = editor({ saved: "v1", held: null });
+    type(0, "one too");
+    const saving = save();
+    unbind();
+    slow.give({ transcript_version: "v2" });
+    await saving;
+    assert.equal(loadReviewDraft("talk", "transcript"), null);
   });
 });
 

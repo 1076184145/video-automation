@@ -636,8 +636,9 @@ export async function renderJobDetail(match, { signal } = {}) {
             if (!keepClipEdits) isEditingClips = false;
             return load(true);
           }, setClipEditing, seekSourcePosition, () => cutsEditorVersion, moveCutsBase),
-          bindTranscriptEditor(app, name, () => {
-            isEditingTranscript = false;
+          // keepTranscriptEdits: the rows hold edits made while a save was on its way, so the reload must not replace them.
+          bindTranscriptEditor(app, name, ({ keepTranscriptEdits = false } = {}) => {
+            if (!keepTranscriptEdits) isEditingTranscript = false;
             return load(true);
           }, (editing) => {
             isEditingTranscript = editing;
