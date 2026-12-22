@@ -225,7 +225,7 @@ def test_a_line_is_left_out_when_nobody_can_tell_which_words_were_cut_out_of_it(
     lines = [segment(words_of(SPOKEN), timed=False), segment(words_of("That is all.", 7.0), timed=False)]
     assert [text for _, _, text in export(lines, clips)] == ["That is all."]
     files = files_of(export.job_dir)
-    assert not any(word in files for word in ("PIN", "4711", "ZEBRA"))
+    assert not re.search(r"\b(PIN|4711|ZEBRA)\b", files)  # whole words: a file time in the manifest can contain 4711
 
     # Both packages say which line it is by its time, and not what it said.
     records = json.loads((export.job_dir / "project_export_manifest.json").read_text(encoding="utf-8"))["exports"]
