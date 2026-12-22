@@ -3,19 +3,20 @@
 A publish attempt keeps the full path of its video, to read it and to go on with an interrupted upload. The whole attempt,
 with that path and the user name in it, used to be sent when an upload was created and again when it was published. Now
 both requests carry metadata of their own: the publishing details as they were given, and of a local path only the name of
-the file. Offline: the real API route, attempt store, provider and HTTP transport, with a stand-in for what sends.
+the file. Web addresses and texts with slashes are no local paths. Offline: the real API route, attempt store, provider and HTTP transport, with a stand-in for what sends.
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import PurePosixPath
 from typing import Any
 
 import pytest
 
 from video_automation.library_api import dispatch_library_request, publish_repository_for
 from video_automation.provider_errors import ProviderRequestError
-from video_automation.providers.bilibili import BilibiliHttpTransport, BilibiliProvider
+from video_automation.providers.bilibili import BilibiliHttpTransport, BilibiliProvider, _outbound_metadata
 from video_automation.publish_center import PublishService
 
 from mp4_files import mp4
@@ -118,6 +119,70 @@ def test_no_local_path_goes_out_at_any_depth(publish, make_job):
     for private in ("someone", "private", "recordings"):
         assert private not in platform.everything
     assert attempt["payload"]["files"][0] == r"C:\Users\someone\Videos of me\talk one.mp4", "the attempt keeps what it was given"
+
+
+def test_a_field_for_a_file_tells_only_its_name_wherever_the_file_is(publish):
+    platform, attempt, _video = publish({
+        "files": [
+            "/data/client/video.mp4", {"path": "/data/client/part.mp4", "url": "/covers/a.jpg", "title": "/r/videos", "note": "/r/videos"},
+            "//nas/client/c.mp4", "~/client/d.mp4", "/data/client/raw/", "https://example.org/D:/client/e.mp4",
+        ],
+        "videoFile": "/data/client/video.mp4", "subtitle_path": "/data/client/a.srt", "file": "", "path": "/data/client/b.mp4",
+        "cover": {"file": "/data/client/cover.jpg", "path": "/covers/a.jpg"},
+    })
+    metadata = platform.told()
+    assert metadata["files"] == [
+        "video.mp4", {"path": "part.mp4", "url": "/covers/a.jpg", "title": "/r/videos", "note": "/r/videos"},
+        "c.mp4", "d.mp4", "raw", "https://example.org/D:/client/e.mp4",
+    ]
+    assert (metadata["videoFile"], metadata["subtitle_path"], metadata["file"], metadata["path"]) == ("video.mp4", "a.srt", "", "b.mp4")
+    assert metadata["cover"] == {"file": "cover.jpg", "path": "/covers/a.jpg"}
+    assert attempt["payload"]["files"][0] == "/data/client/video.mp4"
+
+
+def test_files_of_the_same_name_are_all_told(publish):
+    sizes = {"D:/client/one/x.mp4": 1, "/home/someone/two/x.mp4": 2, "x.mp4": 3, "A:/B": 4, "/r/videos": 5}
+    assert publish({"sizes": sizes})[0].told()["sizes"] == {"x.mp4 (2)": 1, "x.mp4 (3)": 2, "x.mp4": 3, "A:/B": 4, "/r/videos": 5}
+
+
+ORDINARY_TEXTS = [
+    "https://example.org/D:/projects/sample/page", "Notes: https://example.org/D:/projects/sample/page, page 2",
+    "https://example.org/?file=C:/Users/someone/a.mp4&back=/home/someone/b/c", "example.org/D:/projects/sample/page",
+    "//i0.example.com/D:/a/b/c.jpg", "A:/B", "A:/B/C see example.com", "A:\\B", "S:/A/B/C/D", "D:/ why", "C:/D vs E:/F", "1:/2",
+    "/covers/2024/a.jpg", "/media/2024/a.jpg", "/home/page", "/tmp/x", "/run/club", "a/home/b/c/d", "km/h, n/a, 1/2/3", "/r/视频",
+]
+
+
+def test_a_web_address_or_a_text_with_slashes_is_not_shortened(publish):
+    details = {"title": ORDINARY_TEXTS[0], "tags": ORDINARY_TEXTS, "description": "\n".join(ORDINARY_TEXTS), "extra": {text: {"text": text} for text in ORDINARY_TEXTS}}
+    platform, _attempt, _video = publish(details)
+    assert platform.told() == {**details, "video_path": "final.mp4"}
+
+
+PRIVATE_TEXTS = {
+    "D:\\private\\raw\\talk.mkv，见/home/someone/notes.txt。": "talk.mkv，见notes.txt。",
+    "C:\\Users\\some one\\Videos of me\\talk one.mp4 and/or more": "talk one.mp4 and/or more",
+    "C:/Users/some one/Videos of me/talk one.mp4 and/or more": "talk one.mp4 and/or more",
+    "C:/Users/someone/notes, D:/private/raw/talk": "notes, talk",
+    "https://example.org/a,D:\\private\\raw\\x.mp4": "https://example.org/a,x.mp4",
+    "\\\\nas\\private\\x.mp4 \\\\?\\UNC\\nas\\private\\y.mp4 file://nas/private/z.mp4": "x.mp4 y.mp4 z.mp4",
+    "/Users/some one/Movies/a b.mov, /media/someone/disk/c.mov": "a b.mov, c.mov",
+}
+
+
+def test_a_text_keeps_everything_but_the_folders_of_a_private_path(publish):
+    platform, _attempt, _video = publish({"tags": list(PRIVATE_TEXTS)})
+    assert platform.told()["tags"] == list(PRIVATE_TEXTS.values())
+
+
+def test_the_folder_of_the_video_is_private_wherever_it_is():
+    """A server can keep its jobs anywhere. A web address that happens to contain the folder stays whole."""
+    video = PurePosixPath("/data/client/jobs/talk/final.mp4")
+    told = _outbound_metadata({
+        "video_path": str(video),
+        "description": f"{video} is on https://example.org{video.parent}/page and /data/other/page",
+    }, video)
+    assert told == {"video_path": "final.mp4", "description": f"final.mp4 is on https://example.org{video.parent}/page and /data/other/page"}
 
 
 def test_everything_that_is_no_local_path_goes_out_as_it_was_given(publish):

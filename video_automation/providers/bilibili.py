@@ -211,31 +211,90 @@ class BilibiliHttpTransport:
 
 # Which attempt of which job it is concerns only this app.
 _LOCAL_KEYS = frozenset({"job_id", "provider"})
-# The folders of an absolute path, wherever it stands in a text: of a Windows drive, a network share, or a place where macOS
-# and Linux keep the files of users. What follows them, the name of the file, stays. Web addresses are no such paths.
-_LOCAL_FOLDERS = re.compile(
-    r"(?:file:/{2,3})?(?:\\\\[?.]\\)?(?<![A-Za-z])[A-Za-z]:([\\/])[\\/]*(?:[^\\/:*?\"<>|\r\n]+\1+|[^\\/:*?\"<>|\s]+[\\/]+)*"
-    r"|\\\\(?:[^\\/:*?\"<>|\r\n]+\\+)+"
-    r"|(?:file://|(?<![A-Za-z0-9_:/.~-]))/(?:home|Users|root|mnt|media|Volumes|tmp|var|private|opt|srv|run)/(?:[^/\r\n\"<>|]+/)*"
+# Fields that name a file of this computer, written without "_" and capitals. The platform needs no more than its name.
+# A "path" is one as well, except of a cover: that can be an address on the platform, like "/covers/a.jpg".
+_FILE_FIELDS = frozenset({
+    "file", "files", "filename", "filenames", "filepath", "filepaths", "localfile", "localfiles", "localpath", "localpaths",
+    "sourcefile", "sourcepath", "subtitlefile", "subtitlepath", "video", "videos", "videofile", "videofiles", "videopath",
+})
+_OTHER_FIELDS = re.compile("url|uri|link|cover|title|desc|tag")  # among the details of a file
+
+# A folder in a text: a name without, or with spaces. A file name with more text behind it is none.
+_WORD, _WORDS = (rf"(?:(?!\.\w{{2,5}}[\s,;，。；、])[^{space}\\/:*?\"<>|])+" for space in (r"\s", r"\r\n"))
+_FILE = (
+    r"[^\\/:*?\"<>|\r\n]*?\.(?i:mp4|mov|mkv|avi|flv|webm|m4v|mp3|wav|m4a|aac|srt|ass|vtt|jpe?g|png|webp|gif|psd|json|txt|md|"
+    r"docx?|xlsx?|pdf|zip|prproj)(?!\w)"
 )
+_WEB_ADDRESS = (
+    r"(?:(?<![A-Za-z0-9+.-])(?!(?i:file):)[A-Za-z][A-Za-z0-9+.-]+:|(?<![A-Za-z0-9:/]))//"
+    r"(?:(?![A-Za-z]:\\|\\\\)[^\s\"'<>，。；！？、）」』】》])+"
+)
+# The folders of a path that cannot be anything else. What follows them, the name of the file, stays.
+_PRIVATE_FOLDERS = "|".join((
+    rf"(?i:file):/+(?:[A-Za-z]:/+)?(?:{_WORDS}[\\/]+)*",
+    # C:\folder\file and \\server\folder\file
+    rf"(?:\\\\[?.]\\)?(?<![A-Za-z0-9])[A-Za-z]:\\+(?:(?:{_WORDS}\\+|{_WORD}/+)+|(?={_FILE}))",
+    rf"(?<![A-Za-z0-9:\\])\\\\(?:[?.]\\UNC\\)?{_WORD}\\+(?:{_WORDS}\\+)*",
+    # C:/folder/file.mp4, C:/folder/folder/file or C:/Users/name/file, but not A:/B
+    rf"(?<![A-Za-z0-9_/\\.~-])[A-Za-z]:/+(?:(?:{_WORDS}/+|{_WORD}\\+)+(?={_FILE})"
+    rf"|(?=(?i:users)/|(?:[^\s\\/:*?\"<>|]{{2,}}/+){{2}}|{_WORD}/+[^\s\\/:*?\"<>|]+\.[A-Za-z]\w)(?:{_WORD}[\\/]+)+)",
+    # Where macOS and Linux keep the files of people. Folders of a website can have the same names, so one more has to follow.
+    rf"(?<![A-Za-z0-9_:/.~\\-])/(?:(?:home|Users|root|mnt|Volumes|tmp|var|private|opt|srv|run)/+|media/+{_WORD}/+)"
+    rf"(?:(?:{_WORDS}/+)+(?={_FILE})|(?:{_WORD}/+)+)",
+))
 
 
 def _outbound_metadata(payload: dict[str, Any], video_path: Path) -> dict[str, Any]:
     """What the platform is told about the video: the details the attempt was made with, and nothing about this computer.
 
-    The attempt itself keeps the full path of the video, to read it and to resume. A local path becomes the name of its
-    file at any depth, also in the middle of a text; everything else goes out as it was given.
+    The attempt itself keeps the full path of the video, to read it and to resume. A field for a file tells the name of the
+    file, and a text loses the folders of a path that is unmistakably one of this computer or of the video. Web addresses
+    and everything else go out as they were given.
     """
-    folder = f"{video_path.parent.as_posix()}/"  # known, wherever the jobs are kept
+    private = _PRIVATE_FOLDERS
+    if len(video_path.parts) > 3:  # known, wherever the jobs are kept
+        private = rf"(?<![A-Za-z0-9_:/.~\\-])(?i:{re.escape(video_path.parent.as_posix())})/+|{private}"
+    pattern = re.compile(rf"(?P<web>{_WEB_ADDRESS})|{private}")
 
-    def cleaned(value: Any) -> Any:
+    def text(value: str) -> str:
+        return pattern.sub(lambda found: found["web"] or "", value)
+
+    def cleaned(value: Any, field: str = "", kind: str = "") -> Any:
+        """``kind`` is "file" in a field for files, and "detail" where a path is one only if it ends in a file name."""
         if isinstance(value, str):
-            return _LOCAL_FOLDERS.sub("", value).replace(folder, "")
-        if isinstance(value, dict):
-            return {cleaned(key): cleaned(item) for key, item in value.items()}
-        return [cleaned(item) for item in value] if isinstance(value, list) else value
+            name = _file_name(value) if kind else None
+            return name if name and (kind == "file" or "." in name) else text(value)
+        if isinstance(value, list):
+            return [cleaned(item, field, kind) for item in value]
+        if not isinstance(value, dict):
+            return value
+        names = {key: cleaned(key, field, kind and "detail") for key in value}
+        used = {key for key, name in names.items() if name == key}
+        result = {}
+        for key, item in value.items():
+            name, number = names[key], 1
+            while name != key and name in used:  # two files of the same name: neither is left out
+                number += 1
+                name = f"{names[key]} ({number})"
+            used.add(name)
+            plain = re.sub(r"[^a-z]", "", key.lower())
+            detail = (kind and not _OTHER_FIELDS.search(plain)) or (plain in {"path", "paths"} and "cover" not in field)
+            result[name] = cleaned(item, f"{field}.{plain}", "file" if plain in _FILE_FIELDS else "detail" if detail else "")
+        return result
 
-    return cleaned({key: value for key, value in payload.items() if key not in _LOCAL_KEYS})
+    sent = cleaned({key: value for key, value in payload.items() if key not in _LOCAL_KEYS})
+    return {**sent, "video_path": video_path.name} if "video_path" in sent else sent
+
+
+def _file_name(value: str) -> str | None:
+    """The name at the end of an absolute path of a computer; None for anything else, like a web address."""
+    if re.match(r"/(?!/)|~[^\\/]*/", value):
+        parts = value.split("/")
+    elif re.match(r"(?i)file:|[a-z]:[\\/]|\\|~[^\\/]*\\|//[^\s./]+/", value):  # //server/folder has no dot like //example.com
+        parts = re.split(r"[\\/]", value)
+    else:
+        return None
+    return next((part for part in reversed(parts) if part), None)
 
 
 def _changed_since_attempt(video_path: Path, attempt: dict[str, Any]) -> bool:
