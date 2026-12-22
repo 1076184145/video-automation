@@ -504,6 +504,7 @@ def _left_out_note(lines: list[dict[str, float]]) -> str:
         "They have no word times, and speech was cut out of them, so nobody can tell which of their words are still said.",
         "Add them by hand if you need them. In the original recording they are at:",
         ", ".join(f"{_srt_time(line['start'])} - {_srt_time(line['end'])}" for line in lines),
+        "Burned-in captions may still show these lines in full, including words you cut. Check the video before sharing.",
         "",
     ])
 

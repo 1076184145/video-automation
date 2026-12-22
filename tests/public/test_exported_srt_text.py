@@ -233,13 +233,30 @@ def test_a_line_is_left_out_when_nobody_can_tell_which_words_were_cut_out_of_it(
     for folder in ("premiere", "jianying_package"):
         note = (export.job_dir / "project_exports" / folder / "README_IMPORT.txt").read_text(encoding="utf-8")
         assert "Lines left out of the subtitle file: 1\n" in note and "00:00:00,000 - 00:00:05,500" in note
+        assert note.count("Burned-in captions may still show these lines in full, including words you cut.") == 1
+
+
+def test_several_lines_are_listed_and_the_next_export_writes_nothing(settings, export):
+    lines = [segment(words_of(SPOKEN, start), timed=False) for start in (0.0, 6.0)]
+    assert export(lines, [(0.0, 2.0), (3.5, 8.0), (9.5, 12.0)]) == []
+    records = json.loads((export.job_dir / "project_export_manifest.json").read_text(encoding="utf-8"))["exports"]
+    assert [[line["start"] for line in record["subtitles_left_out"]] for record in records.values()] == [[0.0, 6.0]] * 2
+    note = (export.job_dir / "project_exports" / "premiere" / "README_IMPORT.txt").read_text(encoding="utf-8")
+    assert "Lines left out of the subtitle file: 2\n" in note and "00:00:06,000 - 00:00:11,500" in note
+
+    def written() -> dict[Path, int]:
+        return {path: path.stat().st_mtime_ns for path in export.job_dir.rglob("*") if path.is_file()}
+
+    before = written()
+    generate_project_exports(settings, export.job_dir)
+    assert written() == before
 
 
 def test_nothing_is_said_about_lines_that_were_cut_out_as_a_whole(export):
     lines = [segment(words_of(SPOKEN), timed=False), segment(words_of("That is all.", 7.0), timed=False)]
     assert [text for _, _, text in export(lines, [(6.0, 12.0)])] == ["That is all."]
     files = files_of(export.job_dir)
-    assert "ZEBRA" not in files and "left out" not in files and "left_out" not in files
+    assert "ZEBRA" not in files and "left out" not in files and "left_out" not in files and "Burned-in" not in files
 
 
 def test_removed_words_without_a_duration_do_not_go_to_the_word_before_them(export):

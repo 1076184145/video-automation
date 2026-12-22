@@ -56,8 +56,15 @@ test("an export says how many lines its subtitle file leaves out", () => {
   assert.equal(note(0), "");
   assert.ok(note(1).startsWith("1 line is not in the exported subtitle file"));
   assert.ok(note(12).startsWith("12 lines are not in the exported subtitle file"));
+  // The captions in the video keep such a line whole, so the subtitle file and the video can differ.
+  assert.ok(note(1).endsWith("README_IMPORT.txt lists its time. Burned-in captions may still show the full line, including words you cut. Check the video before sharing."));
+  assert.ok(note(12).endsWith("README_IMPORT.txt lists their times. Burned-in captions may still show the full lines, including words you cut. Check the video before sharing."));
+  assert.equal(panel({ subtitles_left_out: [{ start: 1, end: 2 }] }).split("Burned-in").length, 2, "said once for both packages");
   i18n.setLanguage("zh");
-  assert.ok(note(2).startsWith("导出的字幕文件略去了 2 行"));
+  for (const count of [1, 2]) {
+    assert.ok(note(count).startsWith(`导出的字幕文件略去了 ${count} 行`));
+    assert.ok(note(count).endsWith("时间列在 README_IMPORT.txt 中。视频内嵌字幕仍可能显示完整原句，包括已剪掉的内容。分享前请检查成片。"));
+  }
   i18n.setLanguage("en");
 });
 
