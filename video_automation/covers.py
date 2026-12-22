@@ -22,6 +22,7 @@ from typing import Any
 
 from .config import Settings
 from .io_utils import read_json_file, write_json_atomic
+from .kept_text import KeptText
 from .llm_tools import _google_model_url
 from .media import run_command
 from .provider_errors import (
@@ -1017,6 +1018,11 @@ def _cover_context(job_dir: Path, title: str) -> dict[str, str]:
     metadata = read_json_file(job_dir / "metadata.json") or {}
     source_name = manifest.get("source_name") or job_dir.name
     segments = transcript.get("segments") if isinstance(transcript.get("segments"), list) else []
+    clips = cuts.get("clips") if isinstance(cuts.get("clips"), list) else []
+    # A cover is for the edited video, so it is made from what is still said in it.
+    kept = KeptText(cuts, transcript)
+    if kept.clips:
+        clips, segments = kept.exported_clips(), kept.segments(segments)
     transcript_text = " ".join(
         str(segment.get("text", "")).strip()
         for segment in _sample_evenly_for_cover(
@@ -1025,16 +1031,10 @@ def _cover_context(job_dir: Path, title: str) -> dict[str, str]:
         )
         if str(segment.get("text", "")).strip()
     )
-    semantic = semantic_payload.get("highlights")
-    if not isinstance(semantic, list) or not semantic:
-        semantic = cuts.get("semantic_highlights")
-    if not isinstance(semantic, list):
-        semantic = []
-    ranked_semantic = sorted(
-        [item for item in semantic if isinstance(item, dict)],
-        key=lambda item: _cover_score(item.get("score")),
-        reverse=True,
-    )[:5]
+    semantic, semantic_summary = kept.written_about({
+        **semantic_payload, "highlights": semantic_payload.get("highlights") or cuts.get("semantic_highlights"),
+    })
+    ranked_semantic = sorted(semantic, key=lambda item: _cover_score(item.get("score")), reverse=True)[:5]
     semantic_moments = []
     for item in ranked_semantic:
         start = _cover_score(item.get("start"))
@@ -1050,7 +1050,6 @@ def _cover_context(job_dir: Path, title: str) -> dict[str, str]:
         ]
         semantic_moments.append("；".join(part for part in parts if part))
 
-    clips = cuts.get("clips") if isinstance(cuts.get("clips"), list) else []
     best = sorted(
         [clip for clip in clips if isinstance(clip, dict)],
         key=lambda clip: _cover_score(
@@ -1069,7 +1068,6 @@ def _cover_context(job_dir: Path, title: str) -> dict[str, str]:
         ).strip()[:140]
         for clip in best
     ]
-    semantic_summary = str(semantic_payload.get("summary") or "").strip()
     metadata_descriptions = metadata.get("descriptions") if isinstance(metadata.get("descriptions"), list) else []
     metadata_summary = next(
         (str(item).strip() for item in metadata_descriptions if str(item).strip()),
@@ -1100,8 +1098,9 @@ def _preferred_cover_title(job_dir: Path, explicit_title: str) -> str:
             candidate = " ".join(str(value or "").split())
             if candidate:
                 return candidate[:120]
-    semantic_payload = read_json_file(job_dir / "highlights.json") or {}
-    semantic_summary = " ".join(str(semantic_payload.get("summary") or "").split())
+    kept = KeptText(read_json_file(job_dir / "cuts.json") or {})
+    _, summary = kept.written_about(read_json_file(job_dir / "highlights.json") or {})
+    semantic_summary = " ".join(summary.split())
     if semantic_summary:
         concise_title = _summary_cover_title(semantic_summary)
         if concise_title:

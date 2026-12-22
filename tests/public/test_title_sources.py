@@ -1,6 +1,6 @@
-"""Titles, descriptions and tags are made from what is still said in the edited video, and a request never gets longer.
+"""Titles, tags and covers are made from what is still said in the edited video, and a request never gets longer.
 
-``metadata.json`` goes into both kinds of packages. No request leaves these tests: the call to the AI is a stub.
+``metadata.json`` and the covers go into the packages. No request leaves these tests: the call to the AI is a stub.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from video_automation import llm_tools
+from video_automation import covers, llm_tools
 
 SECRET = ("PIN", "4711", "ZEBRA")
 
@@ -129,3 +129,24 @@ def test_titles_without_an_ai_leave_out_what_was_written_about_removed_parts(set
         assert result["descriptions"] == ["A clear end"]
     else:
         assert result["descriptions"] == ["Says PIN 4711 ZEBRA", "A clear end"] and result["titles"][0] == "PIN 4711 ZEBRA is told"
+
+
+HIGHLIGHTS = {"summary": "PIN 4711 ZEBRA is told, and more", "highlights": [
+    {"start": 0.0, "end": 4.4, "score": 90, "reason": "Says PIN 4711 ZEBRA"}, {"start": 6.0, "end": 7.2, "score": 60, "reason": "A clear end"},
+]}
+
+
+@pytest.mark.parametrize("highlights", [HIGHLIGHTS, None], ids=["highlights", "clips only"])
+@pytest.mark.parametrize("clips", [CUT, [CUT[0], {"start": 1.6, "end": 2.8, "keep": False, "content_score": 99}, CUT[1]]], ids=["cut out", "clip switched off"])
+def test_a_cover_is_not_about_removed_parts(job, highlights, clips):
+    folder = job(clips=clips, highlights=highlights)
+    context = covers._cover_context(folder, "")
+    assert not [word for word in SECRET if word in json.dumps(context)]
+    assert ("A clear end" if highlights else "and check the oil.") in context["highlights"]
+    assert context["title"] == covers._default_title(folder), "drawn on the cover"
+
+
+def test_a_cover_uses_the_summary_when_no_speech_was_cut(job):
+    context = covers._cover_context(job(clips=[(0.0, 5.0), (5.0, 12.0)], highlights=HIGHLIGHTS), "")
+    assert (context["title"], context["summary"]) == ("PIN 4711 ZEBRA is told", HIGHLIGHTS["summary"])
+    assert context["highlights"].startswith("0.0-4.4s；We open the hood PIN 4711 ZEBRA and check the oil.；亮点：Says PIN 4711 ZEBRA / 6.0-7.2s")

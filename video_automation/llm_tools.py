@@ -99,16 +99,10 @@ def _heuristic_metadata_payload(job_dir: Path, error: Exception) -> dict[str, An
     """Rule-based metadata used when every LLM provider is unavailable."""
     highlights = read_json_file(job_dir / "highlights.json") or {}
     cuts = read_json_file(job_dir / "cuts.json") or {}
-    # What was written about a highlight or the recording as a whole may also be about what was cut out of it.
     kept = KeptText(cuts)
+    items, summary = kept.written_about(highlights)
 
-    reasons = [
-        str(item.get("reason") or "").strip()
-        for item in (highlights.get("highlights") or [])
-        if isinstance(item, dict) and str(item.get("reason") or "").strip()
-        and (not kept.clips or kept.is_whole(item.get("start"), item.get("end")))
-    ][:6]
-    summary = "" if kept.clips and kept.speech_cut else str(highlights.get("summary") or "").strip()
+    reasons = [str(item.get("reason") or "").strip() for item in items if str(item.get("reason") or "").strip()][:6]
     if not reasons and summary:
         reasons = [summary]
 

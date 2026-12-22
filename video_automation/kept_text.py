@@ -51,6 +51,16 @@ class KeptText:
         times = _times({"start": start, "end": end})
         return times is not None and not self._speech_cut(times)
 
+    def written_about(self, highlights: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
+        """The highlights and the summary in a ``highlights.json`` that are not about anything that was cut out. A reason
+        is written about its whole highlight and the summary about the recording. Without clips nothing is known."""
+        items = highlights.get("highlights")
+        items = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+        summary = str(highlights.get("summary") or "").strip()
+        if self.clips:
+            items = [item for item in items if self.is_whole(item.get("start"), item.get("end"))]
+        return items, "" if self.clips and self.speech_cut else summary
+
     def touches(self, segment: Any) -> bool:
         """Whether a segment has a text and any of its time was kept."""
         times = _times(segment) if isinstance(segment, dict) else None
@@ -99,9 +109,7 @@ class KeptText:
             (times, segment, self._remaining(segment, False))
             for segment in listed if isinstance(segment, dict) and (times := _times(segment))
         ]
-        highlights = self._cuts.get("semantic_highlights")
-        highlights = [item for item in highlights if isinstance(item, dict)] if isinstance(highlights, list) else []
-        whole = [item for item in highlights if self.is_whole(item.get("start"), item.get("end"))]
+        whole, _ = self.written_about({"highlights": self._cuts.get("semantic_highlights")})
         result = []
         for clip in self.clips:
             clip = dict(clip)
