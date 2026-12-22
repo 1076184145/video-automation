@@ -36,9 +36,9 @@ class KeptText:
         self._segments = [segment for segment in segments if isinstance(segment, dict)] if isinstance(segments, list) else []
         ends = [_coerce_seconds(item.get("end")) or 0.0 for item in [*self.clips, *self._segments]]
         length = _coerce_seconds(cuts.get("duration_seconds")) or max(ends, default=0.0)
-        self._recording = 0, to_ms(length)
-        self._sounds = sounds_between(pauses_of(cuts), self._recording[1])
+        self._sounds = sounds_between(pauses_of(cuts), to_ms(length))
         self._kept = _union([(to_ms(clip["start"]), to_ms(clip["end"])) for clip in self.clips])
+        self.speech_cut = self._speech_cut((0, to_ms(length)))  # anywhere in the recording
         self._shared_times = {_times(word) for segment in self._segments for word in _words(segment) if word.get("approximate")}
 
     def is_whole(self, start: Any, end: Any) -> bool:
@@ -71,7 +71,6 @@ class KeptText:
         highlights = self._cuts.get("semantic_highlights")
         highlights = [item for item in highlights if isinstance(item, dict)] if isinstance(highlights, list) else []
         whole = [item for item in highlights if self.is_whole(item.get("start"), item.get("end"))]
-        speech_cut = self._speech_cut(self._recording)
         result = []
         for clip in self.clips:
             clip = dict(clip)
@@ -80,11 +79,11 @@ class KeptText:
             bounds = to_ms(clip["start"]), to_ms(clip["end"])
             touched = [(before, after) for times, before, after in remaining if overlap(times, bounds)]
             # A text that no listed segment explains cannot be checked.
-            changed = any(after is not before for before, after in touched) or (speech_cut and not touched)
+            changed = any(after is not before for before, after in touched) or (self.speech_cut and not touched)
             if changed and "transcript_text" in clip and not clip.get("subtitle_override"):
                 clip["transcript_text"] = _truncate_text(_said_in(bounds, [after for _, after in touched if after]), 160)
             for key, source in (("semantic_reasons", "reason"), ("semantic_recommended_use", "recommended_use")):
-                if speech_cut and isinstance(clip.get(key), list):  # written about a highlight as a whole, with what was cut
+                if self.speech_cut and isinstance(clip.get(key), list):  # written about a highlight as a whole, with what was cut
                     known = {str(item.get(source) or "").strip() for item in whole}
                     clip[key] = [text for text in clip[key] if text in known]
             result.append(clip)
