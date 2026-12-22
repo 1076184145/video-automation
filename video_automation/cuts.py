@@ -191,7 +191,7 @@ def generate_cuts(
     payload = {
         "status": "needs_review",
         "duration_seconds": duration,
-        "source": _cut_source(silence_payload, freeze_payload, invalid_segments),
+        "source": _cut_source(invalid_segments),
         "invalid_segments": invalid_segments,
         "highlight_signals": {
             "scenes": scenes,
@@ -213,7 +213,7 @@ def generate_cuts(
         "notes": [
             "Review clips before final rendering.",
             "This file is advisory only; no source media has been cut.",
-            "When silence.json and freeze.json both exist, only overlapping silent and static spans are treated as invalid.",
+            _invalid_note(invalid_segments),
             "Scene changes now contribute to content_score, but they do not remove media by themselves.",
         ],
     }
@@ -273,7 +273,10 @@ def update_cuts_from_editor(job_dir: Path, clips: list[dict[str, Any]]) -> dict[
         "method": "0.4*structure_score+0.6*semantic_score" if semantic_highlights else "speech_density+scene_density+duration_balance",
         "note": "Final scores rank clips for review; they do not auto-delete or reorder media.",
     }
-    notes = [note for note in payload.get("notes", []) if isinstance(note, str)]
+    # Earlier versions named freeze detection in every plan, also where it had no part in the cuts.
+    invalid_segments = payload.get("invalid_segments")
+    known = [item for item in invalid_segments if isinstance(item, dict)] if isinstance(invalid_segments, list) else []
+    notes = [_invalid_note(known) if note == _EARLIER_INVALID_NOTE else note for note in payload.get("notes", []) if isinstance(note, str)]
     if "Clips were edited in the Web UI." not in notes:
         notes.append("Clips were edited in the Web UI.")
     payload["notes"] = notes
@@ -530,12 +533,26 @@ def _join_reasons(*parts: Any) -> str:
     return " / ".join(values) if values else "merged clip"
 
 
-def _cut_source(silence_payload: dict[str, Any], freeze_payload: dict[str, Any], invalid_segments: list[dict[str, Any]]) -> str:
-    if silence_payload and freeze_payload:
-        return "silence+freeze" if invalid_segments else "full_media"
-    if silence_payload:
-        return "silence.json" if invalid_segments else "full_media"
-    return "full_media"
+_EARLIER_INVALID_NOTE = "When silence.json and freeze.json both exist, only overlapping silent and static spans are treated as invalid."
+
+
+def _uses_freezes(invalid_segments: list[dict[str, Any]]) -> bool:
+    """Whether static spans had a part in the cuts. A freeze.json without any leaves the silent spans as they are."""
+    return any(segment.get("reason") == "silence+freeze" for segment in invalid_segments)
+
+
+def _cut_source(invalid_segments: list[dict[str, Any]]) -> str:
+    if not invalid_segments:
+        return "full_media"
+    return "silence+freeze" if _uses_freezes(invalid_segments) else "silence.json"
+
+
+def _invalid_note(invalid_segments: list[dict[str, Any]]) -> str:
+    if not invalid_segments:
+        return "The silence and freeze results give no span to treat as invalid."
+    if _uses_freezes(invalid_segments):
+        return "Freeze detection found static spans, so only silent spans that are also static are treated as invalid."
+    return "Silent spans are treated as invalid. There were no static spans from freeze detection to compare them with."
 
 
 def _clip(start: float, end: float, reason: str) -> dict[str, Any]:

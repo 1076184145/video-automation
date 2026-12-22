@@ -105,7 +105,7 @@ Included in the local workflow:
 - Job progress, restart recovery, and a persistent task queue
 - Stage-aware progress, durable retries, and cooperative cancel/delete controls
 - Speech transcription with Whisper-compatible local backends
-- Silence, freeze, scene, and damaged-frame checks
+- Silence, freeze, scene, and damaged-frame checks. Freeze results only narrow the cuts to pauses with a still picture; if none are found (FFmpeg 8 gives none the app can read), cuts follow the sound alone
 - Suggested cuts, transcript editing (correcting a word keeps the timing of all the others), line-bounded subtitles, and a horizontally scrollable clip editor
 - Bounded local clip-boundary refinement that avoids partial words without increasing invalid-media coverage
 - Browser preview plus full-quality `final.mp4`

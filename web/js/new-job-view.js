@@ -59,6 +59,7 @@ export function renderPathChoice(path = "stage") {
         <label class="check"><input type="checkbox" name="rough_scenes" checked /> ${t("new.detect_scenes")}</label>
         <label class="check"><input type="checkbox" name="rough_scan" checked /> ${t("new.source_integrity_scan")}</label>
       </div>
+      <p class="muted">${t("new.detect_freeze_note")}</p>
     </div>`;
 }
 
