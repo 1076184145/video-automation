@@ -7,6 +7,7 @@ were kept or cut out as a whole, and lines that only lost a pause, need no look.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -22,6 +23,8 @@ from video_automation.api import create_server
 from video_automation.jobs import create_job
 from video_automation.kept_text import KeptText
 from video_automation.subtitles import segments_from_transcript
+
+from pipeline_support import put
 
 ROOT = Path(__file__).resolve().parents[2]
 LINE = {"start": 2.0, "end": 6.0, "text": "我们打开引擎盖"}
@@ -133,6 +136,15 @@ def talk(settings, tmp_path, monkeypatch):
         def warnings(self) -> dict[str, Any] | None:
             return self.get(f"/{self.folder.name}").get("translation_warnings")
 
+        def outdated(self) -> dict[str, str]:
+            return {file["name"]: file["earlier_reason"] for file in self.get(f"/{self.folder.name}")["files"] if file.get("from_earlier_plan")}
+
+        def swap(self, name: str, old: str, new: str) -> None:
+            """Replace the file by one of the same size and time that says something else."""
+            content = (self.folder / name).read_bytes()
+            assert content.count(old.encode()) == 1 and len(old) == len(new)
+            put(self.folder / name, content.replace(old.encode(), new.encode()))
+
     talk = Talk()
     talk.write("transcript.json", {"segments": SPOKEN})
     talk.keep((0.0, 3.0), (4.0, 10.0))
@@ -177,6 +189,70 @@ def test_nothing_is_written_and_the_files_are_read_once(talk, monkeypatch):
     assert {path.name: path.read_bytes() for path in talk.folder.iterdir()} == before
 
 
+@pytest.mark.parametrize("name, old, new, reason", [
+    ("transcript.json", "morning", "evening", "translation_outdated"),
+    ("transcript_translated_zh.json", '"source_fingerprint"', '"SOURCE_fingerprint"', "translation_outdated"),
+    ("transcript_translated_zh.json", '"target_language": "zh"', '"target_language": "ko"', "translation_invalid"),
+], ids=["transcript", "translation of another text", "translation into another language"])
+def test_a_replaced_text_is_noticed_although_its_size_and_time_are_the_same(talk, name, old, new, reason):
+    talk.translate("zh")
+    talk.write("subtitles_translated_zh.ass", {})
+    # Without the name of its source, a translation older than the transcript is outdated.
+    os.utime(talk.folder / "transcript_translated_zh.json", ns=((talk.folder / "transcript.json").stat().st_mtime_ns - 10**9,) * 2)
+    for _ in range(2):
+        assert (talk.outdated(), bool(talk.warnings())) == ({}, True)
+        talk.swap(name, old, new)
+        assert talk.outdated() == {"transcript_translated_zh.json": reason, "subtitles_translated_zh.ass": reason}
+        assert talk.warnings() is None
+        talk.swap(name, new, old)
+
+
+@pytest.mark.parametrize("name, old, new", [
+    ("cuts.json", '"start": 4.0', '"start": 3.0'),
+    ("transcript_translated_zh.json", '"end": 6.0', '"end": 3.0'),
+], ids=["plan", "translation"])
+def test_the_warning_follows_a_replaced_file_of_the_same_size_and_time(talk, name, old, new):
+    talk.translate("zh")
+    for _ in range(2):
+        assert talk.warnings()["zh"]["count"] == talk.get()[0]["translation_warnings"]["zh"]["count"] == 1
+        talk.swap(name, old, new)
+        assert talk.warnings() is talk.get()[0].get("translation_warnings") is None
+        talk.swap(name, new, old)
+    assert talk.outdated() == {}
+
+
+def test_a_translation_is_not_checked_again_while_its_files_are_the_same(talk, monkeypatch):
+    talk.translate("zh")
+    talk.write("transcript_translated_en.json", {"target_language": "en", "segments": SPOKEN, "source_fingerprint": "another text"})
+    before = talk.warnings(), talk.outdated()
+    assert before[0] and before[1] == {"transcript_translated_en.json": "translation_outdated"}
+    checked: list[Any] = []
+    for name in ("translation_problem", "KeptText"):
+        monkeypatch.setattr(api_job_utils, name, lambda *arguments: checked.append(arguments))
+    talk.write("job.log", "a file that does not matter")
+    assert (talk.warnings(), talk.outdated()) == before and talk.get()[0]["translation_warnings"] == before[0]
+    assert checked == []
+
+
+def test_a_new_file_with_the_inode_of_a_deleted_one_is_noticed(talk, settings):
+    def warnings(file_ids: dict[str, tuple[int, int]]) -> dict[str, Any]:
+        return api_job_utils.translation_warnings(talk.folder, files, file_ids, settings)
+
+    talk.translate("zh")
+    file_ids: dict[str, tuple[int, int]] = {}
+    files = api_job_utils.job_files(talk.folder, file_ids)
+    assert warnings(file_ids)["zh"]["count"] == 1
+    talk.swap("cuts.json", '"start": 4.0', '"start": 3.0')
+    inode, changed_at_ns = file_ids["cuts.json"]
+    assert warnings({**file_ids, "cuts.json": (inode, changed_at_ns + 1)}) == {}
+
+
+def test_the_file_id_is_not_part_of_an_answer(talk):
+    talk.translate("zh")
+    for file in [*talk.get()[0]["files"], *talk.get(f"/{talk.folder.name}")["files"]]:
+        assert set(file) == {"name", "path", "size_bytes", "modified_at", "modified_at_ns"}
+
+
 def test_many_lines_are_counted_and_the_first_are_listed(talk, monkeypatch):
     monkeypatch.setattr(api_job_utils, "LISTED_WARNINGS", 2)
     talk.translate("zh")
@@ -197,7 +273,9 @@ def test_broken_files_say_nothing(talk):
 def test_a_job_without_a_translation_is_answered_without_the_caption_settings(talk):
     """The notice only informs: what it needs to know is no condition for opening, saving or approving any other job."""
     no_settings: Any = object()
-    assert api_job_utils.translation_warnings(talk.folder, api_job_utils.job_files(talk.folder), no_settings) == {}
+    file_ids: dict[str, tuple[int, int]] = {}
+    files = api_job_utils.job_files(talk.folder, file_ids)
+    assert api_job_utils.translation_warnings(talk.folder, files, file_ids, no_settings) == {}
 
 
 def test_the_page_under_node():

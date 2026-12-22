@@ -22,7 +22,7 @@ from video_automation.api_job_utils import job_files
 from video_automation.project_exports import generate_project_exports
 
 from mp4_files import mp4, mp4_of, text_of
-from pipeline_support import read_json, write_clip_timeline_map
+from pipeline_support import put, read_json, write_clip_timeline_map
 
 A, B = (0.0, 4.0), (10.0, 14.0)
 TEXT = [(0.5, 3.5, "first words"), (10.5, 13.5, "second words")]
@@ -359,17 +359,6 @@ def test_a_timeline_of_the_rendered_video_belongs_to_that_video(settings, job):
 
 # ----- files of the same size and time -----
 # Linux counts file times in steps of a few milliseconds, so what is written twice in a moment can keep its time.
-
-def put(path: Path, content: bytes, how: str = "replaced") -> None:
-    """Other content of the same size under the same time, in another file (as the app writes) or in the same one."""
-    before = path.stat()
-    target = path.with_name(f".{path.name}.tmp") if how == "replaced" else path
-    target.write_bytes(content)
-    os.utime(target, ns=(before.st_mtime_ns,) * 2)
-    os.replace(target, path)
-    after = path.stat()
-    assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
-
 
 def test_every_export_is_listed_as_current_however_soon_it_follows_the_last_one(settings, job):
     def written() -> dict[Path, os.stat_result]:

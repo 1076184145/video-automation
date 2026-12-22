@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .api_job_utils import (
+    FileId,
     job_feedback,
     job_files,
     job_is_terminal,
@@ -828,8 +829,9 @@ class JobRoutes:
     ) -> dict[str, Any]:
         settings = self.api_context.settings
         payload = job.to_dict()
-        payload["files"] = job_files(job.job_dir)
-        if warnings := translation_warnings(job.job_dir, payload["files"], settings):
+        file_ids: dict[str, FileId] = {}
+        payload["files"] = job_files(job.job_dir, file_ids)
+        if warnings := translation_warnings(job.job_dir, payload["files"], file_ids, settings):
             payload["translation_warnings"] = warnings
         payload["feedback"] = job_feedback(job.job_dir)
         payload.update(library_fields or job_library_fields(settings, job.job_dir.name))
