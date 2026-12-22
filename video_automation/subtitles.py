@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .caption_text import as_written as _as_written
+from .caption_text import may_be_spaced
 from .clipped_captions import pauses_of, remap_captions
 from .config import Settings
 from .io_utils import read_json_file, write_text_atomic
@@ -31,7 +32,7 @@ def generate_ass_subtitles(
         return output_path
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
-    segments = prepare_subtitle_segments(settings, _segments_from_transcript(transcript), job_dir)
+    segments = prepare_subtitle_segments(settings, _segments_from_transcript(transcript, spaced=True), job_dir)
     write_text_atomic(output_path, _ass_document(settings, segments, play_res or play_resolution(job_dir)))
     return output_path
 
@@ -49,7 +50,7 @@ def generate_clipped_ass_subtitles(
         return output_path
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
-    segments = prepare_clipped_subtitle_segments(settings, _segments_from_transcript(transcript), job_dir)
+    segments = prepare_clipped_subtitle_segments(settings, _segments_from_transcript(transcript, spaced=True), job_dir)
     write_text_atomic(output_path, _ass_document(settings, segments, play_res or play_resolution(job_dir)))
     return output_path
 
@@ -71,7 +72,8 @@ def segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = F
     """Return normalized subtitle segments from a transcript payload.
 
     ``as_written`` takes their text from the text of the transcript, with its spacing and corrections, and not from the
-    separate words.
+    separate words. Without it the text has no space after a punctuation mark. Saved translations are recognised by
+    exactly that text, so only the captions of the video put the spaces back (``spaced``, below).
     """
     return _segments_from_transcript(transcript, as_written=as_written)
 
@@ -132,10 +134,17 @@ def ass_document(settings: Settings, segments: list[dict[str, Any]], play_res: t
 
 def write_highlight_ass(
     settings: Settings, sentences: list[dict[str, Any]], spans: list[dict[str, float]], output_path: Path,
+    transcript: dict[str, Any] | None = None,
 ) -> str:
-    """Word-timed ASS karaoke, using the exact media EDL. No invented word times."""
+    """Word-timed ASS karaoke, using the exact media EDL. No invented word times. The transcript the sentences are from
+    tells where its text has spaces."""
     from .highlight_edits import map_interval
 
+    spaced = {
+        (word.get("start"), word.get("end"))
+        for segment in (transcript or {}).get("segments") or [] if isinstance(segment, dict)
+        for word, space in _words_with_spaces(segment) if space
+    }
     plain, groups = [], []
     for sentence in sentences:
         words = sentence.get("words") or []
@@ -157,7 +166,7 @@ def write_highlight_ass(
                               or start - group[-1]["end"] > .5):
                     groups.append(group)
                     group, width = [], 0.
-                group.append({"start": start, "end": end, "text": text})
+                group.append({"start": start, "end": end, "text": text, "spaced": (word["start"], word["end"]) in spaced})
                 width += _visual_width(text)
         if group:
             groups.append(group)
@@ -174,7 +183,7 @@ def write_highlight_ass(
             if a > cursor:
                 text += r"{\k" + str(a - cursor) + "}"  # Empty syllable retains genuine word gaps.
             token = _escape_ass_text(word["text"])
-            if previous and _needs_word_space(previous[-1], word["text"][0]):
+            if previous and _space_between(previous[-1], word["text"][0], word["spaced"]):
                 token = " " + token
             text += r"{\kf" + str(max(0, b - a)) + "}" + token
             cursor = max(a, b)
@@ -221,13 +230,13 @@ def on_its_side(stream: dict[str, Any]) -> bool:
         return False
 
 
-def _segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = False) -> list[dict[str, Any]]:
+def _segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = False, spaced: bool = False) -> list[dict[str, Any]]:
     as_written = as_written or bool(transcript.get("edited_in_web"))  # then the text is the user's, letter by letter
     segments: list[dict[str, Any]] = []
     for raw in transcript.get("segments", []):
         if not isinstance(raw, dict):
             continue
-        word_segments = _segments_from_words(raw, as_written=as_written)
+        word_segments = _segments_from_words(raw, as_written=as_written, spaced=spaced)
         if word_segments:
             segments.extend(word_segments)
             continue
@@ -246,17 +255,33 @@ def _segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = 
     return segments
 
 
-def _segments_from_words(raw_segment: dict[str, Any], *, as_written: bool = False) -> list[dict[str, Any]]:
+def _words_with_spaces(raw_segment: dict[str, Any]) -> list[tuple[dict[str, Any], bool]]:
+    """The words of a segment, and whether its text has a space before each of them."""
+    raw_words = raw_segment.get("words")
+    words = [word for word in raw_words if isinstance(word, dict) and _word_text(word)] if isinstance(raw_words, list) else []
+    written = _as_written(str(raw_segment.get("text") or ""), [_word_text(word) for word in words]) if words else None
+    return [(word, part.startswith(" ")) for word, part in zip(words, written or [""] * len(words), strict=True)]
+
+
+def _word_text(word: dict[str, Any]) -> str:
+    return str(word.get("word") or word.get("text") or "").strip()
+
+
+def _segments_from_words(raw_segment: dict[str, Any], *, as_written: bool = False, spaced: bool = False) -> list[dict[str, Any]]:
+    """``spaced`` adds the spaces the text of the segment has between the words, and changes nothing else: the captions are
+    divided as without them."""
     raw_words = raw_segment.get("words")
     if not isinstance(raw_words, list):
         return []
 
+    spaces = {id(word) for word, space in _words_with_spaces(raw_segment) if space} if spaced and not as_written else set()
     words: list[dict[str, Any]] = []
+    after_space: set[int] = set()
     max_word_duration = 1.8
     for raw_word in raw_words:
         if not isinstance(raw_word, dict):
             continue
-        text = str(raw_word.get("word") or raw_word.get("text") or "").strip()
+        text = _word_text(raw_word)
         if not text:
             continue
         try:
@@ -273,6 +298,8 @@ def _segments_from_words(raw_segment: dict[str, Any], *, as_written: bool = Fals
         if isinstance(probability, (int, float)):
             word_payload["probability"] = float(probability)
         words.append(word_payload)
+        if id(raw_word) in spaces:
+            after_space.add(id(word_payload))
     if as_written:
         written = _as_written(str(raw_segment.get("text") or ""), [str(word["text"]) for word in words])
         words = [{**word, "text": text} for word, text in zip(words, written or [], strict=False) if text]
@@ -294,10 +321,13 @@ def _segments_from_words(raw_segment: dict[str, Any], *, as_written: bool = Fals
         if not current:
             return
         texts = [str(item["text"]) for item in current]
-        text = join(texts).strip()
+        if not as_written:  # each word with the space before it
+            texts = [
+                (" " if index and _space_between(texts[index - 1][-1], word[0], id(current[index]) in after_space) else "") + word
+                for index, word in enumerate(texts)
+            ]
+        text = "".join(texts).strip()
         if text:
-            if not as_written:  # each word with the space before it, as in ``text``
-                texts = [(" " if index and _needs_word_space(texts[index - 1][-1], word[0]) else "") + word for index, word in enumerate(texts)]
             segment: dict[str, Any] = {
                 "start": round(current_start, 3),
                 "end": round(current_end, 3),
@@ -347,6 +377,10 @@ def _join_word_texts(words: list[str]) -> str:
 
 def _needs_word_space(left: str, right: str) -> bool:
     return left.isascii() and right.isascii() and (left.isalnum() or left in {"'", '"'}) and (right.isalnum() or right in {"'", '"'})
+
+
+def _space_between(left: str, right: str, written: bool) -> bool:
+    return _needs_word_space(left, right) or (written and may_be_spaced(left, right))
 
 
 def _ends_sentence(text: str) -> bool:

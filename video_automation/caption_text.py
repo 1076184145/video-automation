@@ -153,13 +153,15 @@ def _text_of(words: list[dict[str, Any]], numbers: tuple[int, ...]) -> str:
 def joined(left: str, right: str) -> str:
     """Two captions, or parts of them, as one text; Chinese and Japanese are written without a space."""
     left, right = left.rstrip(), right.lstrip()
+    return f"{left} {right}" if left and right and may_be_spaced(left[-1], right[0]) else left + right
 
-    def spaceless(char: str) -> bool:
-        return unicodedata.east_asian_width(char) in {"F", "W"} and not unicodedata.name(char, "").startswith("HANGUL")
 
-    if not left or not right or spaceless(left[-1]) or spaceless(right[0]):
-        return left + right
-    return f"{left} {right}"
+def may_be_spaced(left: str, right: str) -> bool:
+    """Whether a space can stand between two characters: not beside a Chinese or Japanese one."""
+    return not any(
+        unicodedata.east_asian_width(char) in {"F", "W"} and not unicodedata.name(char, "").startswith("HANGUL")
+        for char in (left, right)
+    )
 
 
 def as_written(text: str, words: list[str]) -> list[str] | None:

@@ -218,6 +218,7 @@ class UnattendedHighlights:
         report_path = self.directory / "index.json"
         write_json_atomic(report_path, report)
         manifest = read_json_file(self.job_dir / "manifest.json") or {}
+        transcript = read_json_file(self.job_dir / "transcript.json") or {}  # the one the sentences are from, see _current
         for index, edit in enumerate(plan["edits"]):
             try:
                 check_control(self.control_callback)
@@ -248,7 +249,9 @@ class UnattendedHighlights:
                     write_json_atomic(clip_dir / "manifest.json", manifest)
                     write_json_atomic(clip_dir / "edit.json", edit)
                     generate_vertical_crop_plan(replace(self.settings, vertical_mode="crop", crop_anchor_x=.5, crop_anchor_y=.5), clip_dir, force=True)
-                    status["subtitle_mode"] = write_highlight_ass(self.settings, candidates["sentences"], edit["spans"], clip_dir / "subtitles.ass")
+                    status["subtitle_mode"] = write_highlight_ass(
+                        self.settings, candidates["sentences"], edit["spans"], clip_dir / "subtitles.ass", transcript,
+                    )
                     render_highlight_edit(self.settings, self.source_path, clip_dir, edit,
                                           progress_callback=clip_progress, resource_wait_callback=resource_wait_callback,
                                           resource_acquired_callback=resource_acquired_callback, control_callback=self.control_callback)
