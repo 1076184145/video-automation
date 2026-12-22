@@ -22,6 +22,7 @@ from .publish import package_is_of_current_video
 from .queue_worker import process_is_alive
 from .segments import current_segments
 from .subtitle_translation import translation_problem
+from .timeline_mapping import _coerce_seconds
 from .transcript_edits import with_word_times
 from .video_check import is_unfinished
 
@@ -359,6 +360,20 @@ def _translation_warnings(job_dir: Path, sources: tuple[tuple[str, str, int], ..
         if language and lines:
             result[language[1]] = {"count": len(lines), "lines": lines[:LISTED_WARNINGS]}
     return result
+
+
+def speech_was_removed(job_dir: Path, cuts: dict[str, Any] | None) -> bool:
+    """Whether the edited video leaves out speech. A title written before may tell what was said there, so the page does not
+    offer it. ``covers`` decides the same way which saved texts it uses."""
+    if not cuts:
+        return False
+    # The plan says how long the recording is. Only one that does not needs the end of the transcript.
+    transcript = None if _coerce_seconds(cuts.get("duration_seconds")) else read_json_file(job_dir / "transcript.json")
+    try:
+        kept = KeptText(cuts, transcript)
+        return bool(kept.clips and kept.speech_cut)
+    except (OverflowError, ValueError):  # times that are no times, in a damaged plan: nobody can tell
+        return True
 
 
 def string_list(value: Any) -> list[str] | None:

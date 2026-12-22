@@ -476,6 +476,7 @@ Object.assign(zh, {
   "cover.title": "AI 视频封面",
   "cover.video_title": "封面标题",
   "cover.title_placeholder": "默认使用文件名或内容摘要",
+  "cover.title_placeholder_speech_cut": "已剪掉部分语音，留空则使用文件名",
   "cover.style": "封面风格",
   "cover.style_short_video": "短视频醒目",
   "cover.style_clean": "干净简洁",

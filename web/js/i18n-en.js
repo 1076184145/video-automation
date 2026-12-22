@@ -474,6 +474,7 @@ Object.assign(en, {
   "cover.title": "AI Video Covers",
   "cover.video_title": "Cover title",
   "cover.title_placeholder": "Defaults to filename or content summary",
+  "cover.title_placeholder_speech_cut": "Speech was cut. Blank uses filename",
   "cover.style": "Cover style",
   "cover.style_short_video": "Bold short-video",
   "cover.style_clean": "Clean minimal",

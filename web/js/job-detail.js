@@ -536,7 +536,7 @@ export async function renderJobDetail(match, { signal } = {}) {
         loadJobFile(name, files, "corrupt.json", { signal }),
         API.getCutsSnapshot(name, { signal }).catch(async (error) => {
           if (isAbortError(error, signal)) throw error;
-          return { cuts: await loadJobFile(name, files, "cuts.json", { signal }), cuts_version: null };
+          return { cuts: await loadJobFile(name, files, "cuts.json", { signal }), cuts_version: null, speech_removed: true };
         }),
         files.has("transcript.json") ? API.getTranscriptSnapshot(name, { signal }).catch(async (error) => {
           if (isAbortError(error, signal)) throw error;
@@ -609,7 +609,7 @@ export async function renderJobDetail(match, { signal } = {}) {
       previewSpans = readPreviewTimeline(timelineMap, previewFile);
       mappedMediaVersion = previewSpans.length ? mediaVersion : "";
       cutRows = matchingCutRows(previewSpans, cuts?.clips);
-      const payload = { manifest, corrupt, cuts, transcript, silence, freeze, scene, waveform, stageTimings, cover, segments, metadata, highlights, highlightCut, highlightRender, publishPackage, projectExport, health, revisions, quality };
+      const payload = { manifest, corrupt, cuts, speechRemoved: cutsSnapshot.speech_removed, transcript, silence, freeze, scene, waveform, stageTimings, cover, segments, metadata, highlights, highlightCut, highlightRender, publishPackage, projectExport, health, revisions, quality };
 
       if (isFirstRender) {
         app.innerHTML = renderJobDetailShell({ staged: Boolean(stageFlow) });

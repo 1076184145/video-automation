@@ -6,9 +6,14 @@ import { providerErrorMessageKey } from "./provider-errors.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { basename, escapeHtml } from "./utils.js";
 
-export function renderCovers(jobName, files, cover, manifest, cuts, transcript, health) {
+// The titles typed on this page, by job. They outlast every redraw, but not a reload of the page.
+const typedTitles = new Map();
+
+// Once speech was cut out, earlier titles and texts may tell what was said there. The field is then empty until a title is
+// typed, and the server chooses a safe one for an empty field.
+export function renderCovers(jobName, files, cover, manifest, cuts, transcript, health, speechRemoved = false) {
   const state = cover || { status: "idle", candidates: {}, selected: {} };
-  const defaultTitle = escapeHtml(state.title || defaultCoverTitle(manifest, cuts, transcript));
+  const title = typedTitles.get(jobName) || (speechRemoved ? "" : state.title || defaultCoverTitle(manifest, cuts, transcript));
   const status = state.status || "idle";
   const coverSettings = health?.settings?.covers || {};
   const localProvider = String(coverSettings.provider || "").trim().toLowerCase() === "local";
@@ -29,7 +34,7 @@ export function renderCovers(jobName, files, cover, manifest, cuts, transcript, 
     <div class="cover-form">
       <div class="field">
         <label for="cover-title">${t("cover.video_title")}</label>
-        <input id="cover-title" type="text" value="${defaultTitle}" placeholder="${t("cover.title_placeholder")}" />
+        <input id="cover-title" type="text" value="${escapeHtml(title)}" placeholder="${t(speechRemoved ? "cover.title_placeholder_speech_cut" : "cover.title_placeholder")}" />
       </div>
       <div class="cover-controls">
         ${frameOnly ? "" : `<div class="field compact">
@@ -127,6 +132,8 @@ export function bindCoverActions(root, jobName, reload) {
       setButtonLoading(button, true, t("common.loading"));
       try {
         const options = collectCoverOptions();
+        // Speech can have been cut out in another window since this page was drawn.
+        if (options.title && !typedTitles.has(jobName) && await speechWasRemoved(jobName)) options.title = "";
         if (frameOnly) options.frame_only = true;
         await API.generateCovers(jobName, options);
         setCoverMessage(t("cover.started"));
@@ -158,8 +165,22 @@ export function bindCoverActions(root, jobName, reload) {
       setButtonLoading(selectButton, false);
     }
   };
+  const rememberTitle = ({ target }) => {
+    if (target.id !== "cover-title") return;
+    if (target.value.trim()) typedTitles.set(jobName, target.value);
+    else typedTitles.delete(jobName);
+  };
   root.addEventListener("click", handler);
-  return () => root.removeEventListener("click", handler);
+  root.addEventListener("input", rememberTitle);
+  return () => {
+    root.removeEventListener("click", handler);
+    root.removeEventListener("input", rememberTitle);
+  };
+}
+
+// Without an answer an empty title is the safe one.
+function speechWasRemoved(jobName) {
+  return API.getCutsSnapshot(jobName).then((answer) => answer.speech_removed, () => true);
 }
 
 function renderCoverAspect(jobName, files, cover, aspect) {

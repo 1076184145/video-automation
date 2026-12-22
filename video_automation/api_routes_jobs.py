@@ -22,6 +22,7 @@ from .api_job_utils import (
     record_transcript_preferences,
     remove_render_outputs,
     save_clip_feedback,
+    speech_was_removed,
     transcript_summary,
     translation_warnings,
     update_transcript_from_editor,
@@ -244,7 +245,10 @@ class JobRoutes:
         except (OSError, ValueError):
             self._json(_cuts_snapshot_unavailable(), status=503)
             return
-        self._json({"cuts": snapshot.cuts, "cuts_version": snapshot.version})
+        self._json({
+            "cuts": snapshot.cuts, "cuts_version": snapshot.version,
+            "speech_removed": speech_was_removed(job_dir, snapshot.cuts),
+        })
 
     def _route_update_job_cuts(self, matched: RouteMatch, _query: str) -> None:
         settings = self.api_context.settings
