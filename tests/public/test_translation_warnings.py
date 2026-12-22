@@ -194,6 +194,12 @@ def test_broken_files_say_nothing(talk):
     assert talk.warnings() is None
 
 
+def test_a_job_without_a_translation_is_answered_without_the_caption_settings(talk):
+    """The notice only informs: what it needs to know is no condition for opening, saving or approving any other job."""
+    no_settings: Any = object()
+    assert api_job_utils.translation_warnings(talk.folder, api_job_utils.job_files(talk.folder), no_settings) == {}
+
+
 def test_the_page_under_node():
     """The translation panel shows the warning in both languages (web/js/enhancement-panel.js)."""
     node = shutil.which("node")

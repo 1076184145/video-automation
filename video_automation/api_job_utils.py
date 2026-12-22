@@ -8,6 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .config import Settings
 from .current_video import damage_of, preferred_video, shows_plan, source_spans
 from .cuts import summarize_words
 from .cuts_version import read_cuts_snapshot
@@ -320,7 +321,7 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
     return files
 
 
-def translation_warnings(job_dir: Path, files: list[dict[str, Any]], min_duration: float) -> dict[str, dict[str, Any]]:
+def translation_warnings(job_dir: Path, files: list[dict[str, Any]], settings: Settings) -> dict[str, dict[str, Any]]:
     """For each language, the lines of the saved translation to check in the video, because nobody can tell which of their
     words were cut out (see ``kept_text``). ``files`` are the ``job_files``; a translation of an earlier transcript is
     not used and says nothing."""
@@ -328,7 +329,7 @@ def translation_warnings(job_dir: Path, files: list[dict[str, Any]], min_duratio
         (file["name"], file["modified_at_ns"], file["size_bytes"]) for file in files
         if (file["name"] == "cuts.json" or _SAVED_TRANSLATION.fullmatch(file["name"])) and not file.get("from_earlier_plan")
     )
-    return _translation_warnings(job_dir, sources, min_duration) if len(sources) > 1 else {}
+    return _translation_warnings(job_dir, sources, settings.subtitle_min_duration_seconds) if len(sources) > 1 else {}
 
 
 @lru_cache(maxsize=1024)
