@@ -20,6 +20,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+from .caption_text import Range, _union, covered, covered_parts, to_ms
 from .config import Settings
 from .io_utils import read_json_file, write_json_atomic
 from .kept_text import KeptText
@@ -32,6 +33,7 @@ from .provider_errors import (
     provider_http_error,
     provider_network_error,
 )
+from .timeline_mapping import _coerce_seconds, kept_clips
 from .url_security import require_http_url
 
 
@@ -53,6 +55,7 @@ MAX_REMOTE_COVER_REDIRECTS = 3
 MAX_REMOTE_COVER_TOTAL_SECONDS = 60.0
 MAX_COVER_IMAGE_PIXELS = 40_000_000
 REMOTE_IMAGE_READ_CHUNK = 64 * 1024
+MIN_SHOWN_MS = 100  # of a scene to take a picture from it, and after the time of a stored one: it can be the next frame
 
 
 def cover_provider_key_missing(settings: Settings) -> bool:
@@ -339,6 +342,13 @@ def _generate_fallback_covers(
 
     reference = _prepare_cover_reference(settings, job_dir)
     if reference is None or not Path(reference).is_file():
+        if (job_dir / "thumbnail.jpg").is_file():
+            error = provider_configuration_error(
+                "Frame cover",
+                "picture selection",
+                "frame_unavailable",
+                "The recording could not be read, and the stored thumbnail shows a part that was cut out.",
+            )
         manifest["status"] = "failed"
         manifest["updated_at"] = _now()
         manifest["error_code"] = provider_error_code(error)
@@ -1077,7 +1087,7 @@ def _cover_context(job_dir: Path, title: str) -> dict[str, str]:
         "highlights": (
             highlights or "important commentary moments from the video"
         )[:COVER_HIGHLIGHTS_MAX_CHARS],
-        "thumbnail": _thumbnail_summary(job_dir),
+        "thumbnail": _thumbnail_summary(job_dir, _shown_parts(cuts)),
     }
 
 
@@ -1158,14 +1168,33 @@ def _cover_score(value: Any) -> float:
     return number if math.isfinite(number) else 0.0
 
 
+def _shown_parts(cuts: dict[str, Any]) -> list[Range] | None:
+    """The parts of the recording the edited video shows, in milliseconds. None without a plan that keeps something."""
+    return _union([(to_ms(clip["start"]), to_ms(clip["end"])) for clip in kept_clips(cuts)]) or None
+
+
+def _stored_picture(path: Path, shown: list[Range] | None) -> Path | None:
+    """A picture stored earlier, unless it is from a part that was cut out since, or nobody knows from which."""
+    if not path.is_file():
+        return None
+    if shown is not None:
+        at = _coerce_seconds((read_json_file(path.with_suffix(".json")) or {}).get("timestamp"))
+        if at is None or covered((to_ms(at), to_ms(at) + MIN_SHOWN_MS), shown) < MIN_SHOWN_MS:
+            return None
+    return path
+
+
 def _prepare_cover_reference(settings: Settings, job_dir: Path) -> Path | None:
-    fallback = job_dir / "thumbnail.jpg"
+    shown = _shown_parts(read_json_file(job_dir / "cuts.json") or {})
+    fallback = _stored_picture(job_dir / "thumbnail.jpg", shown)
     manifest = read_json_file(job_dir / "manifest.json") or {}
     source_value = str(manifest.get("source_path") or "").strip()
     source_path = Path(source_value) if source_value else None
     intervals = _cover_reference_intervals(job_dir)
+    if not intervals and fallback is None:
+        intervals = _cover_reference_intervals(job_dir, min_clip=0.0)
     if source_path is None or not source_path.is_file() or not intervals:
-        return fallback if fallback.is_file() else None
+        return fallback
     interval_signature = [
         [round(start, 3), round(end, 3), round(semantic_score, 3)]
         for start, end, semantic_score in intervals
@@ -1175,7 +1204,7 @@ def _prepare_cover_reference(settings: Settings, job_dir: Path) -> Path | None:
     metadata_path = job_dir / "highlight_thumbnail.json"
     cached = read_json_file(metadata_path) or {}
     if (
-        output_path.is_file()
+        _stored_picture(output_path, shown)
         and output_path.stat().st_size > 0
         and cached.get("selection_algorithm") == "semantic_visual_v3"
         and cached.get("candidate_intervals") == interval_signature
@@ -1186,13 +1215,13 @@ def _prepare_cover_reference(settings: Settings, job_dir: Path) -> Path | None:
     max_semantic_score = max(item[2] for item in intervals)
     candidate_index = 0
     for interval_start, interval_end, semantic_score in intervals:
-        timestamps = _cover_reference_sample_timestamps(interval_start, interval_end)
+        samples = _shown_samples(interval_start, interval_end, shown)
         midpoint = (interval_start + interval_end) / 2
-        for timestamp in timestamps:
+        for timestamp, *until in samples:
             candidate_index += 1
             temp_path = job_dir / f".highlight_thumbnail.candidate-{candidate_index:02}.jpg"
             temp_path.unlink(missing_ok=True)
-            if not _extract_cover_reference_frame(settings, source_path, temp_path, timestamp):
+            if not _extract_cover_reference_frame(settings, source_path, temp_path, timestamp, *until):
                 temp_path.unlink(missing_ok=True)
                 continue
             metrics = _cover_reference_frame_score(temp_path)
@@ -1209,7 +1238,7 @@ def _prepare_cover_reference(settings: Settings, job_dir: Path) -> Path | None:
                 **metrics,
             })
     if not candidates:
-        return fallback if fallback.is_file() else None
+        return fallback
     selected = max(
         candidates,
         key=lambda item: (
@@ -1255,7 +1284,9 @@ def _extract_cover_reference_frame(
     source_path: Path,
     output_path: Path,
     timestamp: float,
+    until: float | None = None,
 ) -> bool:
+    """Store the first frame from ``timestamp`` on, but none that comes at ``until`` or later: there the clip has ended."""
     result = run_command([
         str(settings.ffmpeg_path),
         "-hide_banner",
@@ -1267,7 +1298,7 @@ def _extract_cover_reference_frame(
         "-frames:v",
         "1",
         "-vf",
-        "scale=1280:-2",
+        f"trim=end={until - timestamp:.3f},scale=1280:-2" if until is not None else "scale=1280:-2",
         "-q:v",
         "2",
         str(output_path),
@@ -1421,6 +1452,24 @@ def _cover_reference_sample_timestamps(start: float, end: float) -> list[float]:
     return list(dict.fromkeys(round(start + duration * fraction, 3) for fraction in fractions))
 
 
+def _shown_samples(start: float, end: float, shown: list[Range] | None) -> list[tuple[float, ...]]:
+    """The usual places in a scene, counted in what the video shows of it, each with the end of the clip it is in."""
+    if shown is None:
+        return [(timestamp,) for timestamp in _cover_reference_sample_timestamps(start, end)]
+    samples = []
+    parts = covered_parts((to_ms(start), to_ms(end)), shown)
+    length = sum(part_end - part_start for part_start, part_end in parts)
+    for place in _cover_reference_sample_timestamps(0.0, length / 1000):
+        rest = min(to_ms(place), length - 1)
+        for part_start, part_end in parts:
+            if rest < part_end - part_start:
+                at = part_start + rest
+                samples.append((at / 1000, next(clip_end for _, clip_end in shown if clip_end > at) / 1000))
+                break
+            rest -= part_end - part_start
+    return samples
+
+
 def _cover_reference_timestamp(job_dir: Path) -> float | None:
     interval = _cover_reference_interval(job_dir)
     return round((interval[0] + interval[1]) / 2, 3) if interval is not None else None
@@ -1435,9 +1484,12 @@ def _cover_reference_intervals(
     job_dir: Path,
     *,
     limit: int = 3,
+    min_clip: float = 3.0,
 ) -> list[tuple[float, float, float]]:
+    """The best scenes of the recording of which the edited video shows anything, or else its best clips."""
     highlights_payload = read_json_file(job_dir / "highlights.json") or {}
     cuts = read_json_file(job_dir / "cuts.json") or {}
+    shown = _shown_parts(cuts)
     semantic = highlights_payload.get("highlights")
     if not isinstance(semantic, list) or not semantic:
         semantic = cuts.get("semantic_highlights")
@@ -1451,7 +1503,7 @@ def _cover_reference_intervals(
         for item in ranked_semantic:
             start = _cover_score(item.get("start"))
             end = _cover_score(item.get("end"))
-            if start >= 0 and end > start:
+            if start >= 0 and end > start and (shown is None or covered((to_ms(start), to_ms(end)), shown) >= MIN_SHOWN_MS):
                 if any(start < existing_end and end > existing_start for existing_start, existing_end, _ in intervals):
                     continue
                 intervals.append((start, end, _cover_score(item.get("score"))))
@@ -1460,12 +1512,8 @@ def _cover_reference_intervals(
         if intervals:
             return intervals
 
-    raw_clips = cuts.get("clips") if isinstance(cuts.get("clips"), list) else []
     ranked_clips = sorted(
-        [
-            item for item in raw_clips
-            if isinstance(item, dict) and item.get("keep", True) is not False
-        ],
+        kept_clips(cuts),
         key=lambda item: _cover_score(
             item.get("final_score")
             if item.get("final_score") is not None
@@ -1477,7 +1525,7 @@ def _cover_reference_intervals(
     for clip in ranked_clips:
         start = _cover_score(clip.get("start"))
         end = _cover_score(clip.get("end"))
-        if start >= 0 and end - start >= 3.0:
+        if start >= 0 and end - start >= min_clip:
             score = _cover_score(
                 clip.get("final_score")
                 if clip.get("final_score") is not None
@@ -1504,10 +1552,9 @@ def _image_data_url(path: Path) -> str:
     return f"data:{media_type};base64,{encoded}"
 
 
-def _thumbnail_summary(job_dir: Path) -> str:
-    highlight_thumbnail = job_dir / "highlight_thumbnail.jpg"
-    thumbnail = highlight_thumbnail if highlight_thumbnail.is_file() else job_dir / "thumbnail.jpg"
-    if not thumbnail.is_file():
+def _thumbnail_summary(job_dir: Path, shown: list[Range] | None) -> str:
+    thumbnail = _stored_picture(job_dir / "highlight_thumbnail.jpg", shown) or _stored_picture(job_dir / "thumbnail.jpg", shown)
+    if thumbnail is None:
         return "no thumbnail available"
     try:
         from PIL import Image

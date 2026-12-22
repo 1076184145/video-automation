@@ -557,6 +557,7 @@ Object.assign(zh, {
   "ai.error.rate_limited": "服务商正在限流。请稍等片刻后重试。",
   "ai.error.network_error": "暂时无法连接 AI 服务商。请检查网络和服务状态后重试。",
   "ai.error.response_invalid": "服务商没有返回可用结果，请确认所选模型支持当前功能。",
+  "ai.error.frame_unavailable": "没有可用于封面的画面：无法读取原录像，而已保存的缩略图属于已剪掉的部分。请确认原录像仍在原位置后重试。",
   "ai.error.provider_error": "AI 服务商拒绝了请求，可展开技术详情查看原始响应。",
   "enhance.invalid_json": "元数据 JSON 格式错误：",
   "enhance.started": "操作已完成。",

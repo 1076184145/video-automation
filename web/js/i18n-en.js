@@ -554,6 +554,7 @@ Object.assign(en, {
   "ai.error.rate_limited": "The provider is temporarily rate-limiting requests. Wait briefly, then retry.",
   "ai.error.network_error": "The AI provider could not be reached. Check the network and provider status before retrying.",
   "ai.error.response_invalid": "The provider returned no usable result. Verify that the selected model supports this feature.",
+  "ai.error.frame_unavailable": "No picture for a cover: the recording could not be read, and the stored thumbnail shows a part that was cut out. Check that the recording is still in its place, then try again.",
   "ai.error.provider_error": "The AI provider rejected the request. Open technical details for the original response.",
   "enhance.invalid_json": "Metadata JSON is invalid: ",
   "enhance.started": "Operation completed.",

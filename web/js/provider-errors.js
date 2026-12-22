@@ -9,6 +9,7 @@ const PROVIDER_ERROR_KEYS = new Set([
   "rate_limited",
   "network_error",
   "response_invalid",
+  "frame_unavailable",
   "provider_error",
 ]);
 
