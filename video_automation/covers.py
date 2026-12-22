@@ -1068,11 +1068,7 @@ def _cover_context(job_dir: Path, title: str) -> dict[str, str]:
         ).strip()[:140]
         for clip in best
     ]
-    metadata_descriptions = metadata.get("descriptions") if isinstance(metadata.get("descriptions"), list) else []
-    metadata_summary = next(
-        (str(item).strip() for item in metadata_descriptions if str(item).strip()),
-        "",
-    )
+    metadata_summary = next(iter(_saved_texts(metadata, "descriptions", kept)), "")
     highlights = " / ".join(semantic_moments or [item for item in structural_moments if item])
     summary = semantic_summary or metadata_summary or transcript_text or str(source_name)
     return {
@@ -1089,16 +1085,11 @@ def _preferred_cover_title(job_dir: Path, explicit_title: str) -> str:
     title = " ".join(str(explicit_title or "").split())
     if title:
         return title
+    kept = KeptText(read_json_file(job_dir / "cuts.json") or {}, read_json_file(job_dir / "transcript.json"))
     metadata = read_json_file(job_dir / "metadata.json") or {}
     for key in ("cover_titles", "titles"):
-        values = metadata.get(key)
-        if not isinstance(values, list):
-            continue
-        for value in values:
-            candidate = " ".join(str(value or "").split())
-            if candidate:
-                return candidate[:120]
-    kept = KeptText(read_json_file(job_dir / "cuts.json") or {})
+        for candidate in _saved_texts(metadata, key, kept):
+            return " ".join(candidate.split())[:120]
     _, summary = kept.written_about(read_json_file(job_dir / "highlights.json") or {})
     semantic_summary = " ".join(summary.split())
     if semantic_summary:
@@ -1106,6 +1097,15 @@ def _preferred_cover_title(job_dir: Path, explicit_title: str) -> str:
         if concise_title:
             return concise_title
     return _default_title(job_dir)
+
+
+def _saved_texts(metadata: dict[str, Any], key: str, kept: KeptText) -> list[str]:
+    """The titles or descriptions saved for the video. None when speech was cut out of it: they may be older than the cut
+    and tell what was said there. The file does not say from which clips they were made, or which of them a person wrote."""
+    values = metadata.get(key)
+    if not isinstance(values, list) or (kept.clips and kept.speech_cut):
+        return []
+    return [text for value in values if (text := str(value or "").strip())]
 
 
 def _summary_cover_title(summary: str, max_chars: int = 24) -> str:

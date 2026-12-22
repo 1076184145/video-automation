@@ -5,7 +5,10 @@
 
 from __future__ import annotations
 
+import base64
 import json
+from dataclasses import replace
+from io import BytesIO
 from typing import Any
 
 import pytest
@@ -144,6 +147,94 @@ def test_a_cover_is_not_about_removed_parts(job, highlights, clips):
     assert not [word for word in SECRET if word in json.dumps(context)]
     assert ("A clear end" if highlights else "and check the oil.") in context["highlights"]
     assert context["title"] == covers._default_title(folder), "drawn on the cover"
+
+
+OLD_TEXTS = {"cover_titles": ["", "Hear PIN 4711"], "titles": ["ZEBRA"], "descriptions": ["We say PIN 4711 ZEBRA\nto everyone"], "edited_in_web": True}
+
+
+@pytest.fixture
+def cover(settings, monkeypatch):
+    """Makes covers like the queue does; returns everything the image service is sent and what is written on the pictures."""
+    from PIL import Image
+
+    picture = BytesIO()
+    Image.new("RGB", (32, 32), "green").save(picture, "PNG")
+    answer = json.dumps({"data": [{"b64_json": base64.b64encode(picture.getvalue()).decode()}]}).encode()
+    sent: list[str] = []
+    written: list[str] = []
+
+    def urlopen(request, timeout):
+        sent.append(json.loads(request.data)["prompt"])
+        return BytesIO(answer)
+
+    draw = covers._postprocess_cover
+    monkeypatch.setattr(covers.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(covers, "_postprocess_cover", lambda *a, title, **k: written.append(title) or draw(*a, title=title, **k))
+    ready = replace(settings, cover_provider="openai", cover_model="stub", cover_api_key="stub", cover_base_url="https://covers.example/v1")
+
+    def make(folder, saved=None, title=""):
+        sent.clear()
+        written.clear()
+        if saved:
+            (folder / "metadata.json").write_text(json.dumps(saved), encoding="utf-8")
+        before = {path.name: path.read_bytes() for path in folder.iterdir()}
+        manifest = covers.generate_cover_candidates(ready, folder, title=title, aspects=["9:16", "16:9"])
+        assert manifest["status"] == "ready" and len(sent) == 2, "one request for each shape"
+        assert {name: (folder / name).read_bytes() for name in before} == before
+        assert written == [manifest["title"]] * 2
+        return sent[0], manifest
+
+    return make
+
+
+def notes(prompt: str) -> dict[str, str]:
+    """The parts of a request that are about the video."""
+    names = ("Concept note", "Context note", "Moment notes", "Reference cue")
+    parts = [prompt.split(f"{name}: ", 1)[1] for name in names]
+    return {name: part.split(f". {after}: ")[0] for name, part, after in zip(names, parts, [*names[1:], "\0"], strict=True)}
+
+
+@pytest.mark.parametrize("highlights", [HIGHLIGHTS, None], ids=["highlights", "clips only"])
+@pytest.mark.parametrize("length", [12.0, None], ids=["length known", "length unknown"])
+def test_titles_and_descriptions_from_before_the_cut_do_not_get_on_a_cover(job, cover, highlights, length):
+    folder = job(clips=[(0.0, 1.6), (2.8, 5.0)], highlights=highlights)  # the end is cut off as well
+    if length is None:
+        plan = json.loads((folder / "cuts.json").read_text("utf-8"))
+        (folder / "cuts.json").write_text(json.dumps({key: value for key, value in plan.items() if key != "duration_seconds"}), "utf-8")
+    prompt, manifest = cover(folder, OLD_TEXTS)
+    assert not [word for word in (*SECRET, "everyone", "That is all") if word in prompt + json.dumps(manifest)]
+    told = notes(prompt)
+    assert (told["Concept note"], told["Context note"]) == ("talk", "We open the hood and check the oil.")
+    assert "check the oil" in told["Moment notes"]
+
+
+def test_a_title_given_by_hand_is_used_as_it_is(job, cover):
+    prompt, manifest = cover(job(), OLD_TEXTS, title="My  PIN 4711 story")
+    assert manifest["title"] == "My PIN 4711 story"
+    assert notes(prompt)["Context note"] == "We open the hood and check the oil. That is all."
+
+
+@pytest.mark.parametrize("clips, pauses", [([(0.0, 12.0)], []), ([(0.0, 4.4), (6.0, 12.0)], [{"start": 4.4, "end": 6.0}])], ids=["nothing cut", "a pause cut"])
+def test_saved_titles_and_descriptions_are_used_when_no_speech_was_cut(job, cover, clips, pauses):
+    folder = job(clips=clips)
+    plan = json.loads((folder / "cuts.json").read_text("utf-8"))
+    (folder / "cuts.json").write_text(json.dumps({**plan, "invalid_segments": pauses}), "utf-8")
+    told = notes(cover(folder, OLD_TEXTS)[0])
+    assert (told["Concept note"], told["Context note"]) == ("Hear PIN 4711", OLD_TEXTS["descriptions"][0])
+
+
+@pytest.mark.parametrize("lines", [[], [line("PIN 4711 ZEBRA", 6.0)]], ids=["no transcript", "all of it cut out"])
+def test_without_any_text_left_a_cover_is_about_the_file_name(job, cover, lines):
+    told = notes(cover(job(lines, [(0.0, 5.0)]), OLD_TEXTS)[0])
+    assert (told["Concept note"], told["Context note"], told["Moment notes"]) == ("talk", "talk.mp4", "important commentary moments from the video")
+
+
+def test_only_highlights_that_were_kept_as_a_whole_are_told(job, cover):
+    told = notes(cover(job(highlights={"summary": "PIN 4711 ZEBRA is told", "highlights": [
+        {"start": 1.6, "end": 2.8, "score": 99, "reason": "ZEBRA cut out"}, {"start": 1.0, "end": 2.0, "score": 98, "reason": "ZEBRA over the cut"},
+        {"score": 97, "reason": "ZEBRA without a time"}, {"start": 6.0, "end": 7.2, "score": 10, "reason": "A clear end"},
+    ]}), OLD_TEXTS)[0])
+    assert told["Moment notes"] == "6.0-7.2s；That is all.；亮点：A clear end"
 
 
 def test_a_cover_uses_the_summary_when_no_speech_was_cut(job):
