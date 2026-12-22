@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from collections.abc import Callable
@@ -193,16 +194,26 @@ _SEGMENT_FILE = re.compile(r"segments_manifest\.json|segments/.+")
 _PACKAGE_FILE = re.compile(r"publish_package\.json|publish_extension_manifest\.json|publish_packages/.+")
 
 
+def _content_hash(path: Path) -> str:
+    """Names the content of a small file; empty if there is none, or if it cannot be read at the moment."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
 @lru_cache(maxsize=4096)
-def _earlier_output(job_dir: Path, outputs: tuple[tuple[str, int, int], ...]) -> dict[str, str]:
+def _earlier_output(job_dir: Path, outputs: tuple[tuple[str, int, int, int], ...], _exports: str) -> dict[str, str]:
     """Which output does not belong to the clips the cut plan keeps now, and why: ``cut_plan_empty``, ``render_outdated``,
     or ``export_outdated`` for a project folder of another plan, transcript or video while the job's video is current.
     A video file that is damaged is ``render_invalid``, also when there is no plan.
 
-    ``outputs`` holds the name, time and size of the files in _OUTPUT_SOURCES and of every file made from the plan.
-    Listings ask for every job each time; the files are read again only after one of them changed.
+    ``outputs`` holds the name, time, size and inode of the files in _OUTPUT_SOURCES and of every file made from the plan,
+    and ``_exports`` the hash of the export manifest. Listings ask for every job each time; the files are read again only
+    after one of them changed. Two exports in a row can leave manifests of the same size and time (Linux counts file times
+    in steps of a few milliseconds), and then only the inode or the content tells them apart.
     """
-    written = {name: modified_at_ns for name, modified_at_ns, _ in outputs}
+    written = {name: modified_at_ns for name, modified_at_ns, _, _ in outputs}
     damaged = {name: "render_invalid" for name in written if name.endswith(".mp4") and damage_of(job_dir / name)}
     try:
         cuts = read_cuts_snapshot(job_dir).cuts
@@ -282,6 +293,7 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
     if not job_dir.exists():
         return []
     files: list[dict[str, Any]] = []
+    inodes: dict[str, int] = {}
     # Jobs change while they are listed: atomic writes rename their temp files into place and renders
     # remove their work folders. os.walk skips a folder that is gone by the time it is read, and an
     # entry that vanished after it was listed is skipped, instead of failing the whole listing.
@@ -303,8 +315,9 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
             "modified_at": int(stat.st_mtime),
             "modified_at_ns": str(stat.st_mtime_ns),
         })
+        inodes[relative_name] = stat.st_ino
     outputs = tuple(
-        (file["name"], int(file["modified_at_ns"]), file["size_bytes"]) for file in files
+        (file["name"], int(file["modified_at_ns"]), file["size_bytes"], inodes[file["name"]]) for file in files
         if file["name"] in _OUTPUT_SOURCES or _CUT_PLAN_OUTPUT.fullmatch(file["name"])
     )
     translations = tuple(
@@ -312,7 +325,10 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
         if file["name"] == "transcript.json" or _TRANSLATED_FILE.fullmatch(file["name"])
     )
     try:
-        earlier = {**_outdated_translations(job_dir, translations), **_earlier_output(job_dir, outputs)}
+        earlier = {
+            **_outdated_translations(job_dir, translations),
+            **_earlier_output(job_dir, outputs, _content_hash(job_dir / MANIFEST_NAME)),
+        }
     except OSError:  # an input is being replaced; the next listing tells
         earlier = {}
     for file in files:
