@@ -46,6 +46,11 @@ class KeptText:
         times = _times({"start": start, "end": end})
         return times is not None and not self._speech_cut(times)
 
+    def touches(self, segment: Any) -> bool:
+        """Whether a segment has a text and any of its time was kept."""
+        times = _times(segment) if isinstance(segment, dict) else None
+        return times is not None and bool(str(segment.get("text") or "").strip()) and covered(times, self._kept) > 0
+
     def segments(self, segments: Iterable[Any], *, only_doubtful: bool = False) -> list[dict[str, Any]]:
         """The segments with the words they have left; one of which nothing was cut is returned as it is.
 

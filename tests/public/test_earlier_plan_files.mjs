@@ -48,6 +48,19 @@ test("marked files are not current on any page", () => {
   assert.ok(panel.includes("final_translated") === false && /id="render-translated-subtitles"[^>]*disabled/.test(panel));
 });
 
+test("an export says how many lines its subtitle file leaves out", () => {
+  const panel = (lines) => renderEnhancements("talk", fileMap(job(false)), {
+    projectExport: { exports: { premiere: { files: [], ...lines }, jianying: { files: [], clips: [], ...lines } } },
+  });
+  const note = (count) => /data-lines-left-out>([^<]*)</.exec(panel(count ? { subtitles_left_out: Array(count).fill({ start: 1, end: 2 }) } : {}))?.[1] || "";
+  assert.equal(note(0), "");
+  assert.ok(note(1).startsWith("1 line is not in the exported subtitle file"));
+  assert.ok(note(12).startsWith("12 lines are not in the exported subtitle file"));
+  i18n.setLanguage("zh");
+  assert.ok(note(2).startsWith("导出的字幕文件略去了 2 行"));
+  i18n.setLanguage("en");
+});
+
 for (const [language, title, note, warning] of [
   ["en", "Earlier versions", "made from an earlier transcript", "No longer matches the transcript: English."],
   ["zh", "较早的版本", "由之前的转写、翻译或视频生成", "与当前转写内容不一致：英文。"],

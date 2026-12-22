@@ -182,8 +182,8 @@ def test_a_line_without_word_times_stays_when_only_a_pause_was_cut_out_of_it(exp
 
 
 def test_words_that_share_a_time_stay_only_if_none_of_it_was_cut(exports):
-    # Changed in the editor: nobody knows when each of these five words is said, only when they are said together.
-    shared = [{"start": 1.2, "end": 3.1, "word": word, "approximate": True} for word in ["hood", *SECRET, "and"]]
+    # Written anew in the editor: these five words have one time together, see transcript_edits.
+    shared = [{"start": 1.2, "end": 3.1, "word": "hood PIN 4711 ZEBRA and", "approximate": True}]
     words = [*timed(SAID)[:3], *shared, *timed(SAID)[8:]]
     exports.plan([{**segment(SAID), "words": words}, AFTER], KEPT)
     kept = exports.export()

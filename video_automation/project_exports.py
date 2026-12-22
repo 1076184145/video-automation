@@ -78,7 +78,7 @@ def generate_project_exports(
     if "premiere" in selected:
         try:
             exports["premiere"] = _export_premiere(
-                settings, job_dir, output_root, media_manifest, clips, _clipped_srt(settings, transcript, cuts, clips), made_from, force=force,
+                settings, job_dir, output_root, media_manifest, clips, *_clipped_srt(settings, transcript, cuts, clips), made_from, force=force,
             )
         except Exception as exc:
             errors.append({"target": "premiere", "error": str(exc)})
@@ -86,7 +86,7 @@ def generate_project_exports(
     if "jianying" in selected:
         try:
             exports["jianying"] = _export_jianying(
-                settings, job_dir, output_root, media_manifest, clips, _clipped_srt(settings, transcript, cuts, clips), made_from,
+                settings, job_dir, output_root, media_manifest, clips, *_clipped_srt(settings, transcript, cuts, clips), made_from,
                 known.get("jianying", {}), described=KeptText(cuts, transcript).exported_clips(), include_clips=include_clips, force=force,
             )
         except Exception as exc:
@@ -192,6 +192,7 @@ def _export_premiere(
     media_manifest: dict[str, Any],
     clips: list[dict[str, float]],
     subtitles: str,
+    left_out: list[dict[str, float]],
     made_from: dict[str, Any],
     *,
     force: bool,
@@ -210,7 +211,7 @@ def _export_premiere(
             "premiere_timeline.xml": _fcp7_xml(source, timeline_clips, fps=fps, width=width, height=height, duration=duration),
             # The rendered fallback already contains the edits, but the transcript uses original time.
             "premiere_subtitles.srt": subtitles,
-            "README_IMPORT.txt": _premiere_readme(source, source_mode),
+            "README_IMPORT.txt": _premiere_readme(source, source_mode) + _left_out_note(left_out),
         }.items()
     ]
     return {
@@ -220,6 +221,7 @@ def _export_premiere(
         "clip_count": len(timeline_clips),
         "made_from": {**made_from, "videos": videos},
         "files": files,
+        **({"subtitles_left_out": left_out} if left_out else {}),
         "import_note": "Premiere Pro: File > Import, then select premiere_timeline.xml. Import the SRT separately if needed.",
     }
 
@@ -231,6 +233,7 @@ def _export_jianying(
     media_manifest: dict[str, Any],
     clips: list[dict[str, float]],
     subtitles: str,
+    left_out: list[dict[str, float]],
     made_from: dict[str, Any],
     earlier: dict[str, Any],
     *,
@@ -266,7 +269,7 @@ def _export_jianying(
         lasts=_duration_for_source(media_manifest, recording, clips) if recording else 0.0,
     )
 
-    readme = _jianying_readme(include_clips=include_clips or bool(clip_files), clip_count=len(clip_files))
+    readme = _jianying_readme(include_clips=include_clips or bool(clip_files), clip_count=len(clip_files)) + _left_out_note(left_out)
     copied.append(_write_text(job_dir, target_dir / "README_IMPORT.txt", readme, force=force))
 
     return {
@@ -278,6 +281,7 @@ def _export_jianying(
         "made_from": {**made_from, "videos": videos, "recording": recorded},
         "files": copied,
         "clips": clip_files,
+        **({"subtitles_left_out": left_out} if left_out else {}),
         "import_note": "Import the video and subtitles.srt into Jianying/CapCut manually. This is not a draft project.",
     }
 
@@ -465,9 +469,21 @@ def _links(item: ET.Element, item_id: str, linked_id: str, kind: str, index: int
     ET.SubElement(other, "clipindex").text = str(index)
 
 
-def _clipped_srt(settings: Settings, transcript: dict[str, Any], cuts: dict[str, Any], clips: list[dict[str, float]]) -> str:
+def _clipped_srt(
+    settings: Settings, transcript: dict[str, Any], cuts: dict[str, Any], clips: list[dict[str, float]],
+) -> tuple[str, list[dict[str, float]]]:
+    """The subtitles of the kept clips, and the times of the lines that are not among them although a part was kept."""
+    kept_text = KeptText(cuts, transcript)
+    lines = transcript.get("segments")
+    kept: list[dict[str, Any]] = []
+    left_out: list[dict[str, float]] = []
+    for line in lines if isinstance(lines, list) else []:
+        remaining = kept_text.segments([line], only_doubtful=True)
+        kept += remaining
+        if not remaining and kept_text.touches(line):
+            left_out.append({"start": float(line["start"]), "end": float(line["end"])})
     # The same phrases as in the video. A recognised segment is up to 30 s long and can reach over many clips.
-    segments = segments_from_transcript(transcript, as_written=True)
+    segments = segments_from_transcript({**transcript, "segments": kept}, as_written=True)
     # Without a minimum duration every cue keeps its mapped time; only a word the edit left without any is added back.
     remapped = remap_captions(segments, clips, pauses_of(cuts))
     blocks: list[str] = []
@@ -476,7 +492,20 @@ def _clipped_srt(settings: Settings, transcript: dict[str, Any], cuts: dict[str,
         text = censor_text(text, settings.profanity_words, replacement=settings.subtitle_censor_replacement).strip()
         if text:
             blocks.append(f"{len(blocks) + 1}\n{_srt_time(segment['start'])} --> {_srt_time(segment['end'])}\n{text}\n")
-    return "\n".join(blocks)
+    return "\n".join(blocks), left_out
+
+
+def _left_out_note(lines: list[dict[str, float]]) -> str:
+    if not lines:
+        return ""
+    return "\n".join([
+        "",
+        f"Lines left out of the subtitle file: {len(lines)}",
+        "They have no word times, and speech was cut out of them, so nobody can tell which of their words are still said.",
+        "Add them by hand if you need them. In the original recording they are at:",
+        ", ".join(f"{_srt_time(line['start'])} - {_srt_time(line['end'])}" for line in lines),
+        "",
+    ])
 
 
 def _copy_segment(settings: Settings, source: Path, output: Path, start: float, duration: float) -> None:
