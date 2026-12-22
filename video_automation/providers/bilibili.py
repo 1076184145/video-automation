@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 import socket
 from datetime import datetime
 from pathlib import Path
@@ -208,6 +209,35 @@ class BilibiliHttpTransport:
         return payload
 
 
+# Which attempt of which job it is concerns only this app.
+_LOCAL_KEYS = frozenset({"job_id", "provider"})
+# The folders of an absolute path, wherever it stands in a text: of a Windows drive, a network share, or a place where macOS
+# and Linux keep the files of users. What follows them, the name of the file, stays. Web addresses are no such paths.
+_LOCAL_FOLDERS = re.compile(
+    r"(?:file:/{2,3})?(?:\\\\[?.]\\)?(?<![A-Za-z])[A-Za-z]:([\\/])[\\/]*(?:[^\\/:*?\"<>|\r\n]+\1+|[^\\/:*?\"<>|\s]+[\\/]+)*"
+    r"|\\\\(?:[^\\/:*?\"<>|\r\n]+\\+)+"
+    r"|(?:file://|(?<![A-Za-z0-9_:/.~-]))/(?:home|Users|root|mnt|media|Volumes|tmp|var|private|opt|srv|run)/(?:[^/\r\n\"<>|]+/)*"
+)
+
+
+def _outbound_metadata(payload: dict[str, Any], video_path: Path) -> dict[str, Any]:
+    """What the platform is told about the video: the details the attempt was made with, and nothing about this computer.
+
+    The attempt itself keeps the full path of the video, to read it and to resume. A local path becomes the name of its
+    file at any depth, also in the middle of a text; everything else goes out as it was given.
+    """
+    folder = f"{video_path.parent.as_posix()}/"  # known, wherever the jobs are kept
+
+    def cleaned(value: Any) -> Any:
+        if isinstance(value, str):
+            return _LOCAL_FOLDERS.sub("", value).replace(folder, "")
+        if isinstance(value, dict):
+            return {cleaned(key): cleaned(item) for key, item in value.items()}
+        return [cleaned(item) for item in value] if isinstance(value, list) else value
+
+    return cleaned({key: value for key, value in payload.items() if key not in _LOCAL_KEYS})
+
+
 def _changed_since_attempt(video_path: Path, attempt: dict[str, Any]) -> bool:
     """True if the video is not the file the attempt was created for: another size than it recorded, or written later.
 
@@ -259,9 +289,10 @@ class BilibiliProvider:
                 "cannot be resumed. Start a new publish attempt."
             )
         offset = min(max(0, int(attempt.get("uploaded_bytes") or 0)), total_bytes)
+        metadata = _outbound_metadata(payload, video_path)
         session = self.transport.create_upload(
             token,
-            payload,
+            metadata,
             total_bytes,
             previous_url=attempt.get("upload_url"),
         )
@@ -285,7 +316,7 @@ class BilibiliProvider:
         video_id = completed.get("video_id")
         if not video_id:
             raise RuntimeError("Bilibili upload did not return a video id")
-        return self.transport.publish(token, video_id, payload)
+        return self.transport.publish(token, video_id, metadata)
 
     def query(self, attempt: dict[str, Any]) -> dict[str, Any]:
         credential = self._credential(attempt)
