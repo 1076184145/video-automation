@@ -7,21 +7,26 @@ because nobody can say which of its words were cut out. In a file for someone el
 * A word that shares its time with others (``approximate``, see ``transcript_edits``) stays only if none of it was cut.
 * A line without word times stays only if no speech was cut out of it. It is never divided by guessing.
 
+Translations have no word times at all. The captions in the video still show a line of them whole; ``uncertain_lines`` says
+which ones to look at.
+
 A pause that was cut takes nothing with it but words that were timed inside it. Nothing is written here: the transcript,
 the plan and the times of the clips stay as they are.
 """
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable
 from typing import Any
 
 from .caption_text import (
-    TIMING_NOISE_MS, Range, _text_of, _union, as_written, covered, covered_parts, overlap, sounds_between, to_ms, total,
+    TIMING_NOISE_MS, Range, _runs, _shown_once, _text_of, _union, as_written, covered, covered_parts, overlap,
+    sounds_between, to_ms, total,
 )
 from .clipped_captions import REACH_MS, pauses_of
 from .cuts import CLICK_SECONDS, _truncate_text
-from .timeline_mapping import _coerce_seconds, kept_clips
+from .timeline_mapping import _coerce_seconds, kept_clips, timeline_spans
 
 LISTED_WORDS = 200  # the plan lists no more words of a segment, see ``cuts.summarize_words``
 
@@ -59,6 +64,32 @@ class KeptText:
         """
         remaining = (self._remaining(segment, only_doubtful) for segment in segments if isinstance(segment, dict))
         return [segment for segment in remaining if segment]
+
+    def uncertain_lines(self, segments: Iterable[Any], *, min_duration: float = 0.0) -> list[dict[str, float]]:
+        """The lines without word times that the edited video shows whole although some of their words were cut out, or are
+        said in another place. ``at`` is when the caption begins there; captions below ``min_duration`` are not shown."""
+        spans = timeline_spans(self.clips)
+        bounds = [(to_ms(span.source_start), to_ms(span.source_end)) for span in spans]
+        edges = sorted({edge for bound in bounds for edge in bound})
+        result = []
+        for segment in segments:
+            times = _times(segment) if isinstance(segment, dict) else None
+            if times is None or not str(segment.get("text") or "").strip() or _words(segment):
+                continue
+            if bisect_right(edges, times[0]) == bisect_left(edges, times[1]):
+                continue  # no clip begins or ends in it
+            runs = _runs(times, spans, bounds)
+            if not any(self._speech_cut(times, _union([bounds[index] for index in run])) for run in runs):
+                continue  # all of it is said in every place it has, or it has none
+            shown = _shown_once(times, runs, bounds, self._sounds)
+            kept = covered_parts(times, _union([bounds[index] for index in shown]))
+            heard = sum(covered(part, self._sounds) for part in kept)
+            if total(kept) < to_ms(min_duration) and 2 * heard < covered(times, self._sounds):
+                continue
+            first = spans[min(shown)]
+            at = first.output_start + max(0.0, times[0] / 1000 - first.source_start)
+            result.append({"start": times[0] / 1000, "end": times[1] / 1000, "at": round(at, 3)})
+        return result
 
     def exported_clips(self) -> list[dict[str, Any]]:
         """The kept clips with everything the plan knows about them, except what was said or written about removed parts."""
@@ -131,11 +162,13 @@ class KeptText:
             return not self._speech_cut(times)
         return only_doubtful or 2 * sum(covered(part, self._kept) for part in heard) >= total(heard)
 
-    def _speech_cut(self, times: Range) -> bool:
-        """Whether a sound longer than a click was cut out. Where nothing is heard, the time itself has to be kept."""
+    def _speech_cut(self, times: Range, kept: list[Range] | None = None) -> bool:
+        """Whether a sound longer than a click is not in ``kept``, or in any clip. Where nothing is heard, the time itself
+        has to be there."""
+        kept = self._kept if kept is None else kept
         heard = covered_parts(times, self._sounds)
         for start, end in heard if total(heard) >= TIMING_NOISE_MS else [times]:
-            for kept_start, kept_end in [*covered_parts((start, end), self._kept), (end, end)]:
+            for kept_start, kept_end in [*covered_parts((start, end), kept), (end, end)]:
                 if kept_start - start > to_ms(CLICK_SECONDS):
                     return True
                 start = kept_end

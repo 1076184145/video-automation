@@ -529,6 +529,8 @@ Object.assign(zh, {
   "enhance.generate_subtitle_translation": "生成翻译字幕",
   "enhance.subtitle_translation_ready": "翻译字幕已生成。",
   "enhance.subtitle_translation_render_started": "翻译成片已开始渲染。",
+  "enhance.subtitle_translation_cut_lines": "{language}译文：有 {count} 行在句中被剪开。译文没有逐词时间，这些行仍会完整显示，可能包含已剪掉的内容。请在翻译成片的以下时间检查：{times}。",
+  "enhance.subtitle_translation_cut_lines_one": "{language}译文：有 {count} 行在句中被剪开。译文没有逐词时间，这一行仍会完整显示，可能包含已剪掉的内容。请在翻译成片的以下时间检查：{times}。",
   "enhance.subtitle_translation_outdated": "与当前转写内容不一致：{languages}。请重新翻译字幕，再渲染翻译成片。",
   "enhance.no_subtitle_translation": "还没有翻译字幕文件。",
   "enhance.target_zh": "中文",

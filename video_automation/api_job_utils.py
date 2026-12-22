@@ -14,6 +14,7 @@ from .cuts_version import read_cuts_snapshot
 from .events import publish_event
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .jobs import Job, load_job
+from .kept_text import KeptText
 from .project_exports import MANIFEST_NAME, TARGETS, export_is_current
 from .publish import package_is_of_current_video
 from .queue_worker import process_is_alive
@@ -184,6 +185,8 @@ _CUT_PLAN_OUTPUT = re.compile(
 _OUTPUT_SOURCES = ("cuts.json", "transcript.json", "highlight.mp4")
 _VIDEO_OF_THE_PLAN = re.compile(r"((?:final|review|web_preview|final_translated_\w+|variants/\w+))(?:\.mp4|_timeline_map\.json)")
 _TRANSLATED_FILE = re.compile(r"(final|transcript|subtitles)_translated_(zh|en|ko|ja)(?:_clipped|_timeline_map)?\.\w+")
+_SAVED_TRANSLATION = re.compile(r"transcript_translated_(zh|en|ko|ja)\.json")
+LISTED_WARNINGS = 12  # lines of a translation named in a job; more are only counted
 _EXPORT_FILE = re.compile(r"project_exports/(premiere|jianying)(?:_package)?/.+")
 _SEGMENT_FILE = re.compile(r"segments_manifest\.json|segments/.+")
 _PACKAGE_FILE = re.compile(r"publish_package\.json|publish_extension_manifest\.json|publish_packages/.+")
@@ -315,6 +318,30 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
         if file["name"] in earlier:
             file.update(from_earlier_plan=True, earlier_reason=earlier[file["name"]])
     return files
+
+
+def translation_warnings(job_dir: Path, files: list[dict[str, Any]], min_duration: float) -> dict[str, dict[str, Any]]:
+    """For each language, the lines of the saved translation to check in the video, because nobody can tell which of their
+    words were cut out (see ``kept_text``). ``files`` are the ``job_files``; a translation of an earlier transcript is
+    not used and says nothing."""
+    sources = tuple(
+        (file["name"], file["modified_at_ns"], file["size_bytes"]) for file in files
+        if (file["name"] == "cuts.json" or _SAVED_TRANSLATION.fullmatch(file["name"])) and not file.get("from_earlier_plan")
+    )
+    return _translation_warnings(job_dir, sources, min_duration) if len(sources) > 1 else {}
+
+
+@lru_cache(maxsize=1024)
+def _translation_warnings(job_dir: Path, sources: tuple[tuple[str, str, int], ...], min_duration: float) -> dict[str, dict[str, Any]]:
+    kept = KeptText(read_json_file(job_dir / "cuts.json") or {})
+    result = {}
+    for name, _modified_at_ns, _size in sources:
+        language = _SAVED_TRANSLATION.fullmatch(name)
+        segments = (read_json_file(job_dir / name) or {}).get("segments") if language else None
+        lines = kept.uncertain_lines(segments, min_duration=min_duration) if isinstance(segments, list) else []
+        if language and lines:
+            result[language[1]] = {"count": len(lines), "lines": lines[:LISTED_WARNINGS]}
+    return result
 
 
 def string_list(value: Any) -> list[str] | None:

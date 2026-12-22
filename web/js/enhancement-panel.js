@@ -192,11 +192,22 @@ function renderSubtitleTranslationPanel(jobName, files, llmStatus, job) {
       ${outdatedTargets.length
         ? `<div class="notice warning">${t("enhance.subtitle_translation_outdated").replace("{languages}", outdatedTargets.map((language) => t(`enhance.target_${language}`)).join(", "))}</div>`
         : ""}
+      ${renderableTargets.map((language) => translationWarning(language, job?.translation_warnings?.[language])).join("")}
       ${translatedFiles.length
         ? renderCompactMiniList(translatedFiles, (name) => `<a class="mini-row" download href="${API.jobFileUrl(jobName, name, true)}">${escapeHtml(name)}</a>`)
         : `<div class="empty">${t("enhance.no_subtitle_translation")}</div>`}
     </article>
   `;
+}
+
+// A translation has no word times, so a line that was cut through is still shown whole. Says where to look; changes nothing.
+function translationWarning(language, warning) {
+  if (!warning?.count) return "";
+  const times = (warning.lines || []).map((line) => formatTime(line.at));
+  const listed = times.join(", ") + (warning.count > times.length ? ", …" : "");
+  return `<div class="notice" data-translation-warning="${language}"><span>${tCount("enhance.subtitle_translation_cut_lines", warning.count)
+    .replace("{language}", t(`enhance.target_${language}`))
+    .replace("{times}", escapeHtml(listed))}</span></div>`;
 }
 
 function renderLlmDisclosure(llmStatus) {

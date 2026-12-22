@@ -526,6 +526,8 @@ Object.assign(en, {
   "enhance.generate_subtitle_translation": "Generate translated subtitles",
   "enhance.subtitle_translation_ready": "Translated subtitles are ready.",
   "enhance.subtitle_translation_render_started": "Translated final render has started.",
+  "enhance.subtitle_translation_cut_lines": "{language}: {count} lines were cut through. A translation has no word times, so these lines stay whole and can still say words you cut out. Check them in the translated video at {times}.",
+  "enhance.subtitle_translation_cut_lines_one": "{language}: {count} line was cut through. A translation has no word times, so the line stays whole and can still say words you cut out. Check it in the translated video at {times}.",
   "enhance.subtitle_translation_outdated": "No longer matches the transcript: {languages}. Translate the subtitles again before you render them.",
   "enhance.no_subtitle_translation": "No translated subtitle files yet.",
   "enhance.target_zh": "Chinese",

@@ -23,6 +23,7 @@ from .api_job_utils import (
     remove_render_outputs,
     save_clip_feedback,
     transcript_summary,
+    translation_warnings,
     update_transcript_from_editor,
     validate_transcript_segments,
 )
@@ -824,6 +825,8 @@ class JobRoutes:
         settings = self.api_context.settings
         payload = job.to_dict()
         payload["files"] = job_files(job.job_dir)
+        if warnings := translation_warnings(job.job_dir, payload["files"], settings.subtitle_min_duration_seconds):
+            payload["translation_warnings"] = warnings
         payload["feedback"] = job_feedback(job.job_dir)
         payload.update(library_fields or job_library_fields(settings, job.job_dir.name))
         if include_runtime:
