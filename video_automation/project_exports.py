@@ -30,6 +30,7 @@ from .config import Settings
 from .current_video import RENDER_INVALID_MESSAGE, RENDER_OUTDATED_MESSAGE, damage_of, preferred_video, shows_plan
 from .cuts_version import read_cuts_file_version, require_kept_clips
 from .io_utils import read_json_file, replace_file, write_json_atomic
+from .kept_text import KeptText
 from .profanity import apply_replacements, censor_text
 from .subtitles import segments_from_transcript
 from .timeline_mapping import frame_number, project_frame_spans, timeline_spans
@@ -86,7 +87,7 @@ def generate_project_exports(
         try:
             exports["jianying"] = _export_jianying(
                 settings, job_dir, output_root, media_manifest, clips, _clipped_srt(settings, transcript, cuts, clips), made_from,
-                known.get("jianying", {}), include_clips=include_clips, force=force,
+                known.get("jianying", {}), described=KeptText(cuts, transcript).exported_clips(), include_clips=include_clips, force=force,
             )
         except Exception as exc:
             errors.append({"target": "jianying", "error": str(exc)})
@@ -233,6 +234,7 @@ def _export_jianying(
     made_from: dict[str, Any],
     earlier: dict[str, Any],
     *,
+    described: list[dict[str, Any]],
     include_clips: bool,
     force: bool,
 ) -> dict[str, Any]:
@@ -250,7 +252,7 @@ def _export_jianying(
             (target_dir / name).unlink(missing_ok=True)
 
     copied.append(_write_text(job_dir, target_dir / "subtitles.srt", subtitles, force=force))
-    clips_json = json.dumps({"clips": clips, "source": "cuts.json"}, ensure_ascii=False, indent=2)
+    clips_json = json.dumps({"clips": described, "source": "cuts.json"}, ensure_ascii=False, indent=2)
     copied.append(_write_text(job_dir, target_dir / "clips.json", clips_json, force=force))
 
     recording = _original_source(media_manifest)
