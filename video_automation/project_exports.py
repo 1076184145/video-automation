@@ -483,7 +483,7 @@ def _clipped_srt(
         if not remaining and kept_text.touches(line):
             left_out.append({"start": float(line["start"]), "end": float(line["end"])})
     # The same phrases as in the video. A recognised segment is up to 30 s long and can reach over many clips.
-    segments = segments_from_transcript({**transcript, "segments": kept}, as_written=True)
+    segments = segments_from_transcript({**transcript, "segments": kept}, as_written=True, whole=settings.profanity_words)
     # Without a minimum duration every cue keeps its mapped time; only a word the edit left without any is added back.
     remapped = remap_captions(segments, clips, pauses_of(cuts))
     blocks: list[str] = []

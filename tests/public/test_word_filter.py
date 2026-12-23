@@ -24,7 +24,12 @@ from video_automation.config import DEFAULT_PROFANITY_WORDS, Settings
 from video_automation.llm_evaluator import normalize_sentences
 from video_automation.profanity import censor_text
 from video_automation.project_exports import generate_project_exports
-from video_automation.subtitles import generate_ass_subtitles, write_highlight_ass
+from video_automation.subtitles import (
+    generate_ass_subtitles,
+    generate_clipped_ass_subtitles,
+    segments_from_transcript,
+    write_highlight_ass,
+)
 
 from mp4_files import mp4
 from test_clipped_captions import read_ass
@@ -221,3 +226,40 @@ def test_a_hidden_word_at_the_end_of_a_full_caption(settings, tmp_path):
     captions = karaoke(settings, tmp_path, evenly(*"今天我们来看看这张新的地图牛逼不牛逼"))
     assert "".join(word for _, lit in captions for word, _, _ in lit) == "今天我们来看看这张新的地图[哔]不[哔]"
     assert captions[-1][0][1] == pytest.approx(3.6), "the caption stays until the word is over"
+
+
+# --- the same words in ordinary captions, which are divided by length and pauses -------------------------
+
+FULL = "今天我们一起来看看这一张新的地图"  # one more character fits into a caption of this length
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["recognised", "corrected-by-hand"])
+@pytest.mark.parametrize(("parts", "shown"), [
+    (evenly(*f"{FULL}牛逼不牛逼"), [f"{FULL}[哔]", "不[哔]"]),
+    ([("真", 0.0, .4), ("牛", .4, .8), ("逼", 1.5, 1.9), ("啊", 1.9, 2.3)], ["真[哔]啊"]),
+    (evenly(*f"{FULL}的操作"), [f"{FULL}的", "操作"]),
+], ids=["at-a-full-line", "around-a-pause", "ordinary"])
+def test_no_caption_ends_within_a_listed_word(settings, tmp_path, parts, shown, edited):
+    """With word times a long line becomes several captions, and the filter looks at each of them."""
+    text, length = "".join(word for word, _, _ in parts), parts[-1][2]
+    words = [{"word": word, "start": start, "end": end} for word, start, end in parts]
+    for name, content in {
+        "transcript.json": {"segments": [{"start": 0.0, "end": length, "text": text, "words": words}], "edited_in_web": edited},
+        "cuts.json": {"duration_seconds": length, "invalid_segments": [], "clips": [{"start": 0.0, "end": length, "keep": True}]},
+    }.items():
+        (tmp_path / name).write_text(json.dumps(content), encoding="utf-8")
+    (tmp_path / "final.mp4").write_bytes(mp4())
+    quiet = replace(settings, subtitle_music_vocal_filter_enabled=False)
+    for make in (generate_ass_subtitles, generate_clipped_ass_subtitles):
+        captions = read_ass(make(quiet, tmp_path, force=True))
+        assert [caption for _, _, caption in captions] == shown
+        assert (captions[0][0], captions[-1][1]) == (0.0, pytest.approx(length))
+    generate_project_exports(quiet, tmp_path)
+    assert [text for _, _, text in read_srt(next(tmp_path.glob("project_exports/**/*.srt")), length)] == shown
+
+
+def test_the_text_a_translation_is_made_from_is_divided_as_before():
+    """Saved translations are recognised by that text."""
+    words = [{"word": word, "start": start, "end": end} for word, start, end in evenly(*f"{FULL}牛逼")]
+    lines = segments_from_transcript({"segments": [{"start": 0.0, "end": 3.6, "text": f"{FULL}牛逼", "words": words}]})
+    assert [line["text"] for line in lines] == [f"{FULL}牛", "逼"]

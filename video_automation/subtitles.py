@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from itertools import accumulate
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from .caption_text import may_be_spaced
 from .clipped_captions import pauses_of, remap_captions
 from .config import Settings
 from .io_utils import read_json_file, write_text_atomic
-from .profanity import apply_replacements, censor_parts, censor_text
+from .profanity import apply_replacements, blocked_spans, censor_parts, censor_text
 from .render_timeline_map import final_video_is_vertical
 from .timeline_mapping import kept_clips as _kept_clips
 from .timeline_mapping import remap_segments
@@ -32,7 +33,7 @@ def generate_ass_subtitles(
         return output_path
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
-    segments = prepare_subtitle_segments(settings, _segments_from_transcript(transcript, spaced=True), job_dir)
+    segments = prepare_subtitle_segments(settings, _segments_from_transcript(transcript, spaced=True, whole=settings.profanity_words), job_dir)
     write_text_atomic(output_path, _ass_document(settings, segments, play_res or play_resolution(job_dir)))
     return output_path
 
@@ -50,7 +51,7 @@ def generate_clipped_ass_subtitles(
         return output_path
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
-    segments = prepare_clipped_subtitle_segments(settings, _segments_from_transcript(transcript, spaced=True), job_dir)
+    segments = prepare_clipped_subtitle_segments(settings, _segments_from_transcript(transcript, spaced=True, whole=settings.profanity_words), job_dir)
     write_text_atomic(output_path, _ass_document(settings, segments, play_res or play_resolution(job_dir)))
     return output_path
 
@@ -68,14 +69,18 @@ def _fits(ass: Path, play_res: tuple[int, int] | None) -> bool:
     return abs(canvas["X"] * play_res[1] - canvas["Y"] * play_res[0]) <= 0.01 * canvas["Y"] * play_res[0]
 
 
-def segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = False) -> list[dict[str, Any]]:
+def segments_from_transcript(
+    transcript: dict[str, Any], *, as_written: bool = False, whole: tuple[str, ...] = ()
+) -> list[dict[str, Any]]:
     """Return normalized subtitle segments from a transcript payload.
 
     ``as_written`` takes their text from the text of the transcript, with its spacing and corrections, and not from the
     separate words. Without it the text has no space after a punctuation mark. Saved translations are recognised by
     exactly that text, so only the captions of the video put the spaces back (``spaced``, below).
+
+    No caption ends within one of the words of ``whole``: the word filter looks at one caption at a time.
     """
-    return _segments_from_transcript(transcript, as_written=as_written)
+    return _segments_from_transcript(transcript, as_written=as_written, whole=whole)
 
 
 def kept_clips(cuts: dict[str, Any]) -> list[dict[str, Any]]:
@@ -242,13 +247,15 @@ def on_its_side(stream: dict[str, Any]) -> bool:
         return False
 
 
-def _segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = False, spaced: bool = False) -> list[dict[str, Any]]:
+def _segments_from_transcript(
+    transcript: dict[str, Any], *, as_written: bool = False, spaced: bool = False, whole: tuple[str, ...] = ()
+) -> list[dict[str, Any]]:
     as_written = as_written or bool(transcript.get("edited_in_web"))  # then the text is the user's, letter by letter
     segments: list[dict[str, Any]] = []
     for raw in transcript.get("segments", []):
         if not isinstance(raw, dict):
             continue
-        word_segments = _segments_from_words(raw, as_written=as_written, spaced=spaced)
+        word_segments = _segments_from_words(raw, as_written=as_written, spaced=spaced, whole=whole)
         if word_segments:
             segments.extend(word_segments)
             continue
@@ -279,9 +286,11 @@ def _word_text(word: dict[str, Any]) -> str:
     return str(word.get("word") or word.get("text") or "").strip()
 
 
-def _segments_from_words(raw_segment: dict[str, Any], *, as_written: bool = False, spaced: bool = False) -> list[dict[str, Any]]:
+def _segments_from_words(
+    raw_segment: dict[str, Any], *, as_written: bool = False, spaced: bool = False, whole: tuple[str, ...] = ()
+) -> list[dict[str, Any]]:
     """``spaced`` adds the spaces the text of the segment has between the words, and changes nothing else: the captions are
-    divided as without them."""
+    divided as without them. ``whole``: see ``segments_from_transcript``."""
     raw_words = raw_segment.get("words")
     if not isinstance(raw_words, list):
         return []
@@ -329,15 +338,22 @@ def _segments_from_words(raw_segment: dict[str, Any], *, as_written: bool = Fals
     max_duration = 5.5
     max_width = 34
 
+    def shown(items: list[dict[str, Any]]) -> list[str]:
+        """The words, each with the space before it."""
+        texts = [str(item["text"]) for item in items]
+        return texts if as_written else [
+            (" " if index and _space_between(texts[index - 1][-1], word[0], id(items[index]) in after_space) else "") + word
+            for index, word in enumerate(texts)
+        ]
+
+    places = list(accumulate((len(text) for text in shown(words)), initial=0))
+    joined = blocked_spans("".join(shown(words)), whole)
+    inseparable = {number for number, place in enumerate(places) if any(start < place < end for start, end in joined)}
+
     def flush() -> None:
         if not current:
             return
-        texts = [str(item["text"]) for item in current]
-        if not as_written:  # each word with the space before it
-            texts = [
-                (" " if index and _space_between(texts[index - 1][-1], word[0], id(current[index]) in after_space) else "") + word
-                for index, word in enumerate(texts)
-            ]
+        texts = shown(current)
         text = "".join(texts).strip()
         if text:
             segment: dict[str, Any] = {
@@ -352,11 +368,11 @@ def _segments_from_words(raw_segment: dict[str, Any], *, as_written: bool = Fals
                 segment["avg_probability"] = round(sum(probabilities) / len(probabilities), 4)
             segments.append(segment)
 
-    for word in words:
+    for number, word in enumerate(words):
         start = float(word["start"])
         end = float(word["end"])
         text = str(word["text"])
-        if current:
+        if current and number not in inseparable:
             gap = start - current_end
             next_text = join([str(item["text"]) for item in current] + [text])
             should_split = (
