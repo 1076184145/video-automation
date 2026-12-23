@@ -59,12 +59,12 @@ export function roughCutPayload(path, { freeze = true, scenes = true, scan = tru
 
 /**
  * Stage 3: the creator's own edit, kept 1:1 (no second pause or scene pass): fast transcription, 9:16 framing,
- * burned-in subtitles and one final vertical video. newVersion ("Bring back another edit") asks the server for a new
+ * burned-in subtitles unless the edit has its own, and one final vertical video. newVersion ("Bring back another edit") asks the server for a new
  * finish job even when the edit was exported over the path of one it already finished; the first return of an edit
  * keeps the server's reuse, so a double submit finds its job. Servers without force_new ignore it. framing is sent
  * only when one was chosen; without it the video follows VERTICAL_MODE.
  */
-export function finishPayload(path, { flowId, parentJob, language = "", framing = "", newVersion = false } = {}) {
+export function finishPayload(path, { flowId, parentJob, language = "", framing = "", burnSubtitles = true, newVersion = false } = {}) {
   return {
     path,
     flow_id: flowId,
@@ -82,7 +82,7 @@ export function finishPayload(path, { flowId, parentJob, language = "", framing 
     render_review: false,
     render_final: true,
     vertical: true,
-    burn_subtitles: true,
+    burn_subtitles: burnSubtitles,
     unattended_highlights: false,
     ...(framing ? { vertical_mode: framing } : {}),
     ...(newVersion ? { force_new: true } : {}),
@@ -110,6 +110,8 @@ export function flowRerunOptions(job) {
   delete payload.detect_freeze;
   delete payload.detect_scenes;
   delete payload.source_integrity_scan;
+  // Whether a finish has burned-in subtitles was chosen for it. A server that tells the choice keeps it with the job.
+  if (flow.stage === FLOW_FINISH && job.render_choices) delete payload.burn_subtitles;
   return payload;
 }
 

@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_vertical_choices_under_node():
-    """What the pages send and show for the framing of one video (web/js/framing.js)."""
+    """What the pages send and show for the framing and the burned-in subtitles of one video."""
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node.js is not installed")
