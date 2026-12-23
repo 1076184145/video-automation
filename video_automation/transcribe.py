@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
-from .io_utils import read_json_file, valid_json_file, write_json_atomic, write_text_atomic
+from .io_utils import read_json_file, replace_file, valid_json_file, write_json_atomic, write_text_atomic
 from .profanity import apply_replacements, censor_text, censor_transcript_payload
 from .resources import GPU_EXECUTION_GATE, transcription_uses_gpu
 from .task_queue import QueueControlRequested
@@ -183,20 +183,58 @@ def _transcribe_with_command(
         raise RuntimeError(f"whisper failed: {result.stderr.strip() or result.stdout.strip()}")
 
     base = work_dir / audio_path.stem
-    if not any(base.with_suffix(suffix).exists() for suffix in (".json", ".srt", ".txt")):
-        # The command skips a file it cannot transcribe, for example when the GPU has no memory left, and ends with exit code 0.
-        skipped = next((line.strip() for line in result.stdout.splitlines() if line.startswith("Skipping ")), "")
-        raise RuntimeError(f"whisper failed: {skipped or 'the command wrote no transcript'}")
-    _copy_text_if_exists(base.with_suffix(".txt"), txt_path, settings)
-    _copy_text_if_exists(base.with_suffix(".srt"), srt_path, settings)
-    _copy_json_if_exists(base.with_suffix(".json"), json_path, settings)
-    transcript = read_json_file(json_path) if valid_json_file(json_path) else {"segments": []}
-    timed = any(isinstance(segment, dict) and segment.get("words") for segment in transcript.get("segments") or [])
-    write_json_atomic(json_path, {**transcript, "backend": "cli", "model": settings.whisper_model, "word_timestamps": timed})
-    if not txt_path.exists():
-        write_text_atomic(txt_path, "")
-    if not srt_path.exists():
-        write_text_atomic(srt_path, "")
+    transcript = _replace_transcript_payload(_read_command_transcript(base, result.stdout), settings)
+    transcript = censor_transcript_payload(transcript, settings.profanity_words, replacement=settings.subtitle_censor_replacement)
+    lines = [segment for segment in transcript["segments"] if isinstance(segment, dict)]
+    timed = any(segment.get("words") for segment in lines)
+    # The three files are complete before the first one takes the place of an earlier one. Text and SRT the command did not
+    # write are made from its lines.
+    txt, srt = _written_text(base.with_suffix(".txt"), settings), _written_text(base.with_suffix(".srt"), settings)
+    if txt is None:
+        txt = "\n".join(str(line.get("text") or "").strip() for line in lines)
+    if srt is None:
+        srt = _segments_to_srt(_clean_transcript_segments(lines, 0))
+    write_text_atomic(work_dir / txt_path.name, txt)
+    write_text_atomic(work_dir / srt_path.name, srt)
+    write_json_atomic(work_dir / json_path.name, {**transcript, "backend": "cli", "model": settings.whisper_model, "word_timestamps": timed})
+    # Without its SRT a transcript counts as incomplete: a job that is stopped in between is transcribed again and does not go
+    # on with files of two runs.
+    earlier = work_dir / "earlier"
+    earlier.mkdir()
+    for path in (json_path, txt_path):
+        if path.exists():
+            shutil.copyfile(path, earlier / path.name)
+    if srt_path.exists():
+        replace_file(srt_path, earlier / srt_path.name)
+    changed = [srt_path]
+    try:
+        for path in (json_path, txt_path, srt_path):
+            replace_file(work_dir / path.name, path)
+            changed.append(path)
+    except OSError:  # another program has one of them open: the earlier transcript is put back, its SRT last
+        for path in reversed(changed):
+            if (earlier / path.name).exists():
+                replace_file(earlier / path.name, path)
+        raise
+    shutil.rmtree(earlier)
+
+
+def _read_command_transcript(base: Path, output: str) -> dict[str, Any]:
+    """The transcript a run of the command wrote. One that never writes JSON, but text, gives a transcript without lines."""
+    written = base.with_suffix(".json")
+    transcript = read_json_file(written)
+    if transcript is not None and isinstance(transcript.get("segments"), list):
+        return transcript
+    # The command skips a file it cannot transcribe, for example when the GPU has no memory left, and ends with exit code 0. It
+    # does the same when it cannot write its files. JSON is the last of them, so there may be text already.
+    skipped = re.search(r"^Skipping .+ due to .+", output, re.MULTILINE)
+    if skipped:
+        raise RuntimeError(f"whisper failed: {skipped[0].strip()}")
+    if written.exists():
+        raise RuntimeError("whisper failed: the command wrote an unreadable transcript")
+    if not any(base.with_suffix(suffix).exists() for suffix in (".txt", ".srt")):
+        raise RuntimeError("whisper failed: the command wrote no transcript")
+    return {"segments": []}
 
 
 def _run_whisper_command(settings: Settings, audio_path: Path, command: list[str]) -> subprocess.CompletedProcess[str]:
@@ -1243,21 +1281,8 @@ def _segment_is_unreliable(
         return False
 
 
-def _copy_text_if_exists(source: Path, dest: Path, settings: Settings) -> None:
-    if source.exists():
-        write_text_atomic(dest, _postprocess_text(source.read_text(encoding="utf-8", errors="replace"), settings))
-
-
-def _copy_json_if_exists(source: Path, dest: Path, settings: Settings) -> None:
-    if not source.exists():
-        return
-    try:
-        payload = json.loads(source.read_text(encoding="utf-8"))
-    except ValueError:
-        return
-    if isinstance(payload, dict):
-        payload = _replace_transcript_payload(payload, settings)
-        write_json_atomic(dest, censor_transcript_payload(payload, settings.profanity_words, replacement=settings.subtitle_censor_replacement))
+def _written_text(source: Path, settings: Settings) -> str | None:
+    return _postprocess_text(source.read_text(encoding="utf-8", errors="replace"), settings) if source.exists() else None
 
 
 def _replace_transcript_payload(payload: dict[str, Any], settings: Settings) -> dict[str, Any]:

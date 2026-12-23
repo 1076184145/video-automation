@@ -57,6 +57,7 @@ def run(settings, tmp_path, monkeypatch):
         transcribe.transcribe_audio(used, folder / "audio.wav", folder, force=force)
         return folder
 
+    transcribe_with.folder = folder
     return transcribe_with
 
 
@@ -150,6 +151,122 @@ def test_the_raw_files_of_the_last_good_run_are_kept_and_no_others(run, tmp_path
     run(Whisper(WORDS))
     assert [path.name for path in folder.glob("_whisper*")] == ["_whisper"]
     assert saved(folder / "_whisper", "audio.json")["segments"] == WORDS
+
+
+# --- one transcript from one run ----------------------------------------------------------------------
+
+NEW = [{"start": 0.0, "end": 1.0, "text": " new text"}, {"start": 1.0, "end": 2.5, "text": " and more"}]
+SKIPPED = "Skipping audio.wav due to OSError: [Errno 28] No space left on device\n"
+
+
+def files_of(folder: Path) -> dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in folder.glob("transcript.*")}
+
+
+def test_text_alone_does_not_leave_the_earlier_lines(run):
+    run(Whisper(WORDS))
+    folder = run(Whisper(NEW, files=("txt", "srt")))
+    assert "new text" in (folder / "transcript.txt").read_text(encoding="utf-8")
+    assert "new text" in (folder / "transcript.srt").read_text(encoding="utf-8")
+    assert saved(folder) == {"segments": [], "backend": "cli", "model": "medium", "word_timestamps": False}
+
+
+@pytest.mark.parametrize("earlier", [True, False], ids=["made-again", "first-time"])
+def test_lines_alone_give_the_text_and_the_srt_too(run, earlier):
+    if earlier:
+        run(Whisper(LINES))
+    folder = run(Whisper(NEW, files=("json",)))
+    assert [segment["text"] for segment in saved(folder)["segments"]] == [" new text", " and more"]
+    assert (folder / "transcript.txt").read_text(encoding="utf-8") == "new text\nand more"
+    assert (folder / "transcript.srt").read_text(encoding="utf-8") == (
+        "1\n00:00:00,000 --> 00:00:01,000\nnew text\n\n2\n00:00:01,000 --> 00:00:02,500\nand more\n"
+    )
+
+
+def test_an_odd_line_in_a_complete_transcript_is_no_error(run):
+    odd = [*LINES, {"start": None, "end": None, "text": "?"}, "no line"]
+
+    def command(command, **_kwargs):
+        for kind, content in {"txt": "text", "srt": "", "json": json.dumps({"segments": odd})}.items():
+            (Path(command[command.index("--output_dir") + 1]) / f"audio.{kind}").write_text(content, encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    assert saved(run(command))["segments"] == odd
+
+
+def test_silence_replaces_an_earlier_transcript(run):
+    for files in (("txt", "srt", "json"), ("json",)):
+        run(Whisper(LINES))
+        folder = run(Whisper([], files=files))
+        assert saved(folder)["segments"] == []
+        assert (folder / "transcript.txt").read_bytes() == (folder / "transcript.srt").read_bytes() == b""
+
+
+def test_a_line_the_command_prints_does_not_matter_when_the_transcript_is_complete(run):
+    assert saved(run(Whisper(LINES, out="Skipping silence\n" + SKIPPED)))["segments"] == LINES
+    assert saved(run(Whisper(LINES, files=("txt",), out="Skipping silence\n")))["segments"] == []
+
+
+@pytest.mark.parametrize(("written", "output", "reason"), [
+    ({"txt": "half"}, SKIPPED, "No space left on device"),
+    ({"txt": "text", "srt": "", "json": '{"text": "tex'}, SKIPPED, "No space left on device"),
+    ({"txt": "text", "srt": "", "json": '{"text": "tex'}, "", "wrote an unreadable transcript"),
+    ({"txt": "text", "srt": "", "json": ""}, "", "wrote an unreadable transcript"),
+    ({"txt": "text", "srt": "", "json": "[]"}, "", "wrote an unreadable transcript"),
+    ({"json": '{"text": "text", "segments": null}'}, "", "wrote an unreadable transcript"),
+], ids=["no-space-for-the-lines", "no-space-within-them", "cut-off", "empty", "a-list", "no-lines"])
+def test_a_transcript_that_was_not_finished_is_an_error_and_the_earlier_one_stays(run, written, output, reason):
+    before = files_of(run(Whisper(WORDS)))
+
+    def broken(command, **_kwargs):
+        for kind, content in written.items():
+            (Path(command[command.index("--output_dir") + 1]) / f"audio.{kind}").write_text(content, encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    with pytest.raises(RuntimeError, match=f"whisper failed: .*{reason}"):
+        run(broken)
+    assert len(before) == 3 and files_of(run.folder) == before
+
+
+@pytest.mark.parametrize("stopped_after", range(4))
+def test_a_job_stopped_while_the_files_are_put_in_place_is_transcribed_again(run, monkeypatch, stopped_after):
+    """The app can be ended at any moment. What is there afterwards is all from one run, or not taken as complete."""
+    run(Whisper(WORDS))
+    put, count = transcribe.replace_file, iter(range(9))
+
+    def stopped(source, target):
+        if next(count) == stopped_after:
+            raise KeyboardInterrupt
+        put(source, target)
+
+    monkeypatch.setattr(transcribe, "replace_file", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        run(Whisper(NEW))
+    assert saved(run.folder)["segments"] in (WORDS, NEW), "never without its lines"
+    monkeypatch.setattr(transcribe, "replace_file", put)
+    again = Whisper(NEW)
+    run(again, force=False)
+    assert len(again.commands) == (stopped_after > 0)
+    assert saved(run.folder)["segments"] == (NEW if stopped_after else WORDS)
+    for name in ("transcript.txt", "transcript.srt"):
+        assert ("new text" in (run.folder / name).read_text(encoding="utf-8")) is (stopped_after > 0)
+
+
+@pytest.mark.parametrize("held", ["transcript.json", "transcript.txt", "transcript.srt"])
+def test_the_earlier_transcript_stays_when_another_program_has_a_file_open(run, monkeypatch, held):
+    """Windows does not let a file be replaced while a program such as Word has it open."""
+    run(Whisper(WORDS))
+    before, put = files_of(run.folder), transcribe.replace_file
+
+    def refused(source, target):
+        if run.folder / held in (source, target):
+            raise PermissionError(13, "Permission denied")
+        put(source, target)
+
+    monkeypatch.setattr(transcribe, "replace_file", refused)
+    with pytest.raises(PermissionError):
+        run(Whisper(NEW))
+    assert len(before) == 3 and files_of(run.folder) == before
 
 
 # --- word times -----------------------------------------------------------------------------------------
