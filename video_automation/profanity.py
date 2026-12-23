@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-from itertools import groupby
 from typing import Any, Iterable
 
 from .config import DEFAULT_PROFANITY_WORDS
@@ -19,25 +18,40 @@ def apply_replacements(text: str, replacements: Iterable[tuple[str, str]]) -> st
     return value
 
 
-def censor_text(text: str, words: Iterable[str], *, replacement: str = "[哔]") -> str:
-    return censor_parts([text], words, replacement=replacement)[0]
-
-
-def censor_parts(parts: list[str], words: Iterable[str], *, replacement: str = "[哔]") -> list[str]:
-    """Censor each of the parts a text is divided into. An ordinary word may go over several of them."""
+def blocked_spans(text: str, words: Iterable[str]) -> list[tuple[int, int]]:
+    """Where the listed words are in a text; the longer ones are looked for first."""
     listed = sorted((item for item in words if item), key=len, reverse=True)
-    ordinary = _ORDINARY.finditer("".join(parts)) if _BUILT_IN == set(listed) else ()
-    spared = {position for word in ordinary for position in range(*word.span())}
-    result, start = [], 0
+    if _BUILT_IN == set(listed):
+        text = _ORDINARY.sub(lambda word: "\0" * len(word[0]), text)
+    spans = []
+    for word in listed:
+        spans += [found.span() for found in re.finditer(re.escape(word), text)]
+        text = text.replace(word, "\0" * len(word))
+    return sorted(spans)
+
+
+def censor_text(text: str, words: Iterable[str], *, replacement: str = "[哔]") -> str:
+    shown, rest = "", 0
+    for start, end in blocked_spans(text, words):
+        shown += text[rest:start] + replacement
+        rest = end
+    return shown + text[rest:]
+
+
+def censor_parts(parts: list[str], words: Iterable[str], *, replacement: str = "[哔]") -> list[str | None]:
+    """Censor a text that is divided into parts, such as words with times. A listed word can go over several of them: its
+    replacement is in the part it begins in, and a part that has nothing else is ``None``."""
+    spans = blocked_spans("".join(parts), words)
+    result: list[str | None] = []
+    start = 0
     for part in parts:
-        value = ""
-        for keep, characters in groupby(enumerate(part, start), key=lambda item: item[0] in spared):
-            piece = "".join(character for _, character in characters)
-            for word in () if keep else listed:
-                piece = piece.replace(word, replacement)
-            value += piece
-        result.append(value)
-        start += len(part)
+        end = start + len(part)
+        hidden = [span for span in spans if span[0] < end and span[1] > start]
+        shown = part
+        for first, last in reversed(hidden):
+            shown = shown[:max(0, first - start)] + (replacement if first >= start else "") + shown[last - start:]
+        result.append(None if part and not shown and hidden[0][0] < start else shown)
+        start = end
     return result
 
 

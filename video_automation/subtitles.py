@@ -155,17 +155,30 @@ def write_highlight_ass(
         group: list[dict[str, Any]] = []
         width = 0.
         # Never expand/filter individual word durations; that would change alignment.
-        texts = [apply_replacements(str(word["text"]).strip(), settings.subtitle_replacements) for word in words]
-        texts = censor_parts(texts, settings.profanity_words, replacement=settings.subtitle_censor_replacement)
-        for word, text in zip(words, texts, strict=True):
+        texts, last = [], ""
+        for word in words:
+            text = apply_replacements(str(word["text"]).strip(), settings.subtitle_replacements)
+            space = last and text and _space_between(last[-1], text[0], (word["start"], word["end"]) in spaced)
+            texts.append(" " + text if space else text)
+            last = text or last
+        replacement = settings.subtitle_censor_replacement
+        beginning: dict[str, Any] | None = None  # what is shown of a hidden word that goes on in the next ones
+        for word, text in zip(words, censor_parts(texts, settings.profanity_words, replacement=replacement), strict=True):
+            goes_on = text is None
+            text = replacement if goes_on else text.strip()
+            beginning = beginning if goes_on else None
             for start, end in map_interval(word["start"], word["end"], spans):
                 if not text:
                     continue
-                if group and (end - group[0]["start"] > 5 or width + _visual_width(text) > 28
-                              or start - group[-1]["end"] > .5):
+                apart = group and (end - group[0]["start"] > 5 or start - group[-1]["end"] > .5)
+                if goes_on and group and group[-1] is beginning and not apart:
+                    beginning["end"] = max(beginning["end"], end)
+                    continue
+                if group and (apart or width + _visual_width(text) > 28):
                     groups.append(group)
                     group, width = [], 0.
-                group.append({"start": start, "end": end, "text": text, "spaced": (word["start"], word["end"]) in spaced})
+                beginning = {"start": start, "end": end, "text": text, "spaced": (word["start"], word["end"]) in spaced}
+                group.append(beginning)
                 width += _visual_width(text)
         if group:
             groups.append(group)

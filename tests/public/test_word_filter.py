@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import replace
@@ -20,6 +21,7 @@ import pytest
 
 from video_automation import config, transcribe
 from video_automation.config import DEFAULT_PROFANITY_WORDS, Settings
+from video_automation.llm_evaluator import normalize_sentences
 from video_automation.profanity import censor_text
 from video_automation.project_exports import generate_project_exports
 from video_automation.subtitles import generate_ass_subtitles, write_highlight_ass
@@ -139,10 +141,83 @@ def test_the_list_a_transcription_process_gets_is_still_the_built_in_one(setting
     assert censor_text("我操这操作", words) == "[哔]这操作"
 
 
-def test_an_ordinary_word_that_was_timed_in_two_parts_stays_whole(settings, tmp_path):
-    """Recognisers often time Chinese character by character. The karaoke captions of highlights go word by word."""
-    timed = [{"start": i * 0.2, "end": i * 0.2 + 0.2, "text": text} for i, text in enumerate("我的操作操")]
-    sentence = {"start": 0.0, "end": 1.0, "text": "我的操作操", "words": timed}
-    write_highlight_ass(settings, [sentence], [{"start": 0.0, "end": 1.0, "output_start": 0.0}], tmp_path / "h.ass")
-    line = next(line for line in (tmp_path / "h.ass").read_text(encoding="utf-8").splitlines() if line.startswith("Dialogue:"))
-    assert [part.split("}")[1] for part in line.split(r"{\kf")[1:]] == ["我", "的", "操", "作", "[哔]"]
+# --- words that were timed in parts, in the captions of highlight clips ----------------------------------
+
+WHOLE = [{"start": 0.0, "end": 60.0, "output_start": 0.0}]
+
+
+def karaoke(settings: Settings, folder: Path, parts: list[tuple[str, float, float]], *, text: str = "", spans=WHOLE) -> list[Any]:
+    """The captions of a clip: for each the time it is shown and its words with the time each is lit up, in seconds."""
+    words = [{"word": word, "start": start, "end": end} for word, start, end in parts]
+    transcript = {"segments": [{"start": 0.0, "end": parts[-1][2], "text": text or "".join(word for word, _, _ in parts), "words": words}]}
+    sentences = normalize_sentences(transcript["segments"])
+    assert all(sentence["words"] for sentence in sentences), "these are shown word by word"
+    write_highlight_ass(settings, sentences, spans, folder / "h.ass", transcript)
+    captions = []
+    for line in (folder / "h.ass").read_text(encoding="utf-8").splitlines():
+        if line.startswith("Dialogue:"):
+            start, end = (sum(float(value) * unit for value, unit in zip(time.split(":"), (3600, 60, 1), strict=True)) for time in line.split(",")[1:3])
+            lit, now = [], start
+            for kind, length, word in re.findall(r"\{\\(kf?)(\d+)\}([^{]*)", line):
+                if kind == "kf":
+                    lit.append((word, round(now, 2), round(now + int(length) / 100, 2)))
+                now += int(length) / 100
+            assert round(now, 2) == round(end, 2)
+            captions.append(((start, end), lit))
+    return captions
+
+
+def evenly(*parts: str, length: float = 0.2) -> list[tuple[str, float, float]]:
+    return [(part, round(i * length, 2), round((i + 1) * length, 2)) for i, part in enumerate(parts)]
+
+
+@pytest.mark.parametrize(("parts", "shown"), [
+    ("我的操作操", [("我", 0, .2), ("的", .2, .4), ("操", .4, .6), ("作", .6, .8), ("[哔]", .8, 1)]),
+    ("真牛逼啊", [("真", 0, .2), ("[哔]", .2, .6), ("啊", .6, .8)]),
+    (["真牛", "逼啊"], [("真[哔]", 0, .2), ("啊", .2, .4)]),
+    ("他妈的好", [("[哔]", 0, .6), ("好", .6, .8)]),
+    ("卧槽牛逼", [("[哔]", 0, .4), ("[哔]", .4, .8)]),
+    (["妈妈", "的", "手机"], [("妈妈", 0, .2), ("的", .2, .4), ("手机", .4, .6)]),
+    ("我操操作", [("[哔]", 0, .4), ("操", .4, .6), ("作", .6, .8)]),
+], ids=["ordinary", "two", "with-its-neighbours", "three", "one-after-the-other", "ordinary-2", "beside-an-ordinary-one"])
+def test_a_word_that_was_timed_in_parts_is_hidden_as_one(settings, tmp_path, parts, shown):
+    """Recognisers often time Chinese character by character. All other words keep their times."""
+    (_, lit), = karaoke(settings, tmp_path, evenly(*parts))
+    assert lit == [(word, pytest.approx(start), pytest.approx(end)) for word, start, end in shown]
+
+
+def test_a_list_of_the_users_own_counts_for_words_in_parts_too(settings, tmp_path):
+    def words(listed: tuple[str, ...], parts: list[str], text: str = "") -> list[str]:
+        used = replace(settings, profanity_words=listed, subtitle_censor_replacement="*")
+        return [word.strip() for word, _, _ in karaoke(used, tmp_path, evenly(*parts), text=text)[0][1]]
+
+    assert words(("操",), ["操", "作"]) == ["*", "作"], "followed to the letter"
+    assert words(("操作",), ["操", "作"]) == ["*"]
+    assert words(("ass",), ["was", "so", "good"], "was so good") == ["was", "so", "good"], "no word is made of two others"
+    assert words(("holy cow",), ["holy", "cow", "yes"], "holy cow yes") == ["*", "yes"]
+    assert words((), ["牛", "逼"]) == ["牛", "逼"]
+
+
+def test_without_a_replacement_only_the_word_is_missing(settings, tmp_path):
+    quiet = replace(settings, subtitle_censor_replacement="")
+    assert karaoke(quiet, tmp_path, evenly(*"真牛逼啊"))[0][1] == [("真", 0, .2), ("啊", .6, .8)]
+
+
+@pytest.mark.parametrize(("spans", "shown"), [
+    ([{"start": 0.0, "end": .4, "output_start": 0.0}, {"start": 1.4, "end": 2.0, "output_start": .4}],
+     [[("真", 0, .2), ("[哔]", .2, .6), ("啊", .6, .8)]]),
+    ([{"start": 1.4, "end": 2.0, "output_start": 0.0}], [[("[哔]", 0, .2), ("啊", .2, .4)]]),
+    ([{"start": 0.0, "end": .4, "output_start": 0.0}], [[("真", 0, .2), ("[哔]", .2, .4)]]),
+    ([{"start": 0.0, "end": 2.0, "output_start": 0.0}],
+     [[("真", 0, .2), ("[哔]", .2, .4)], [("[哔]", 1.4, 1.6), ("啊", 1.6, 1.8)]]),
+], ids=["the-pause-within-is-cut", "its-beginning-is-cut", "its-end-is-cut", "a-long-pause-within"])
+def test_no_part_of_a_hidden_word_shows_up_at_a_cut_or_a_pause(settings, tmp_path, spans, shown):
+    parts = [("真", 0.0, .2), ("牛", .2, .4), ("逼", 1.4, 1.6), ("啊", 1.6, 1.8)]
+    captions = [lit for _, lit in karaoke(settings, tmp_path, parts, spans=spans)]
+    assert captions == [[(word, pytest.approx(start), pytest.approx(end)) for word, start, end in caption] for caption in shown]
+
+
+def test_a_hidden_word_at_the_end_of_a_full_caption(settings, tmp_path):
+    captions = karaoke(settings, tmp_path, evenly(*"今天我们来看看这张新的地图牛逼不牛逼"))
+    assert "".join(word for _, lit in captions for word, _, _ in lit) == "今天我们来看看这张新的地图[哔]不[哔]"
+    assert captions[-1][0][1] == pytest.approx(3.6), "the caption stays until the word is over"
