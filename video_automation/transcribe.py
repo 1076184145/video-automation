@@ -151,6 +151,10 @@ def _transcribe_audio_unlocked(
         raise RuntimeError(f"whisper failed: {result.stderr.strip() or result.stdout.strip()}")
 
     base = work_dir / audio_path.stem
+    if not any(base.with_suffix(suffix).exists() for suffix in (".json", ".srt", ".txt")):
+        # The command skips a file it cannot transcribe, for example when the GPU has no memory left, and ends with exit code 0.
+        skipped = next((line.strip() for line in result.stdout.splitlines() if line.startswith("Skipping ")), "")
+        raise RuntimeError(f"whisper failed: {skipped or 'the command wrote no transcript'}")
     _copy_text_if_exists(base.with_suffix(".txt"), txt_path, settings)
     _copy_text_if_exists(base.with_suffix(".srt"), srt_path, settings)
     _copy_json_if_exists(base.with_suffix(".json"), json_path, settings)
