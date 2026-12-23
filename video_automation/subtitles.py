@@ -423,12 +423,24 @@ def _looks_like_background_vocal(settings: Settings, start: float, end: float, t
     if compact_patterns and any(pattern and pattern in normalized for pattern in compact_patterns):
         return True
     text_rate = len(normalized) / max(0.001, duration)
-    if min_rate > 0 and text_rate < min_rate:
+    if min_rate > 0 and text_rate < min_rate and not _may_be_a_short_spoken_line(normalized, duration, min_rate, segment):
         return True
     probability = segment.get("avg_probability")
     if min_probability > 0 and isinstance(probability, (int, float)) and float(probability) < min_probability:
         return True
     return False
+
+
+def _may_be_a_short_spoken_line(text: str, duration: float, min_rate: float, segment: dict[str, Any]) -> bool:
+    """Whether a thin line may only look thin because its length is a guess.
+
+    Without word times Whisper mostly gives whole seconds, and two of them to a line that was said in one. A character that
+    is a syllable is counted once, so a sound that is held or repeated (啊, 啦啦啦) is no such line.
+    """
+    if "word_count" in segment or duration > 2.005:
+        return False
+    syllables = {char for char in text if char.isdecimal() or unicodedata.east_asian_width(char) in {"F", "W"}}
+    return len(syllables) >= min_rate
 
 
 def _remap_segments_to_clips(segments: list[dict[str, Any]], clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
