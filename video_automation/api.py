@@ -67,7 +67,7 @@ from .covers import generate_cover_candidates
 from .events import configure_event_store
 from .hooks import generate_uvr_plan
 from .io_utils import read_json_file, write_json_atomic
-from .job_options import explicit_flags
+from .job_options import flags
 from .jobs import Job, load_job, safe_job_dir
 from .library_api import (
     automation_repository_for,
@@ -419,7 +419,7 @@ def _queue_control_action(settings: Settings, queue_id: str) -> str | None:
 
 def _queued_process_config(settings: Settings, payload: dict[str, Any]) -> tuple[Settings, dict[str, Any]]:
     settings = apply_runtime_settings_snapshot(settings, payload.get("_runtime_settings_snapshot"))
-    effective = dict(payload)
+    effective, recipe = dict(payload), None
     recipe_id = str(payload.get("recipe_id") or "").strip()
     if recipe_id:
         recipe = payload.get("_recipe_snapshot")
@@ -444,16 +444,15 @@ def _queued_process_config(settings: Settings, payload: dict[str, Any]) -> tuple
     encoder_override = job_encoder_override(payload.get("render_video_encoder"))
     if encoder_override:
         job_settings = replace(job_settings, render_video_encoder=encoder_override)
-    options = apply_profile_flags({
+    options = {
         "force": bool(effective.get("force", False)),
-        **{keyword: bool(effective.get(flag, False)) for flag, keyword in PIPELINE_FLAG_NAMES.items()},
+        # A request that names a flag means it, also where the job's profile switches it on.
+        **{PIPELINE_FLAG_NAMES[flag]: on for flag, on in flags(payload, recipe).items()},
         "skip_transcribe": bool(effective.get("skip_transcribe", False)),
         "progress_enabled": False,
         "whisper_language": str(effective.get("whisper_language") or "").strip() or None,
         "selected_stages": effective.get("recipe_stages") if isinstance(effective.get("recipe_stages"), list) else None,
-    }, profile)
-    # A rerun that names a flag means it, also where the job's profile switches it on.
-    options.update({PIPELINE_FLAG_NAMES[flag]: bool(effective.get(flag, False)) for flag in explicit_flags(payload)})
+    }
     return job_settings, options
 
 

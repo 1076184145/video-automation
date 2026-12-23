@@ -42,7 +42,7 @@ from .jobs import (
     job_creation_lock,
     normalize_source_path,
 )
-from .job_options import check_switches, submitted
+from .job_options import RECIPE_SNAPSHOT, check_switches, makes_what_is_asked, options_of_payload, submitted
 from .profiles import job_encoder_override
 from .library_api import apply_job_context, automation_repository_for, validate_job_context
 from .media import run_command
@@ -452,8 +452,14 @@ class SystemRoutes:
                 **prepared.flow,
             }
             # Reuse matches the file and its mode: the same stage of the same flow (and, for a finish, the same rough
-            # cut), or an unlinked (Full Auto) job.
-            job = create_job(settings, prepared.source, force=prepared.force, **job_args)
+            # cut), or an unlinked (Full Auto) job. A video with another picture than the request says is no answer.
+            asked = options_of_payload({**payload, RECIPE_SNAPSHOT: prepared.recipe})
+            job = create_job(
+                settings, prepared.source, force=prepared.force, **job_args,
+                accept=lambda found: makes_what_is_asked(
+                    queue_repository.process_options(found.job_dir.name), asked, found
+                ),
+            )
         except OSError as exc:
             raise ValueError(str(exc)) from exc
         apply_job_context(settings, job, prepared.context)

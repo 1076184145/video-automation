@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .io_utils import read_json_file
-from .profiles import PIPELINE_FLAG_NAMES
+from .profiles import PIPELINE_FLAG_NAMES, apply_profile_flags
 from .render_timeline_map import final_video_is_vertical
 
 OPTION_NAMES = (
@@ -96,6 +96,30 @@ def with_changes(options: dict[str, Any], asked: dict[str, Any]) -> dict[str, An
 def explicit_flags(options: dict[str, Any]) -> set[str]:
     names = options.get(EXPLICIT_FLAGS)
     return {name for name in names if name in PIPELINE_FLAG_NAMES} if isinstance(names, list) else set()
+
+
+def flags(options: dict[str, Any], recipe: dict[str, Any] | None = None) -> dict[str, bool]:
+    """Every flag as a run of the job has it: what was named for the job, else what its recipe or its profile switches on."""
+    recipe = recipe or options.get(RECIPE_SNAPSHOT)
+    chosen = {**(recipe.get("options") or {}), **options} if isinstance(recipe, dict) else options
+    asked = {name: bool(chosen.get(name)) for name in PIPELINE_FLAG_NAMES}
+    on = apply_profile_flags({PIPELINE_FLAG_NAMES[name]: value for name, value in asked.items()}, str(chosen.get("profile") or ""))
+    named = explicit_flags(options)
+    return {name: asked[name] if name in named else on[keyword] for name, keyword in PIPELINE_FLAG_NAMES.items()}
+
+
+def picture(options: dict[str, Any]) -> dict[str, bool | None]:
+    """The layout and the captions of the video the options make; ``None`` where they do not say."""
+    says = options.get("profile") or options.get("recipe_id")
+    on = flags(options)
+    return {name: on[name] if says or options.get(name) is not None else None for name in ("vertical", "burn_subtitles")}
+
+
+def makes_what_is_asked(options: dict[str, Any], asked: dict[str, Any], job: Any) -> bool:
+    """Whether the job with these options can answer a new submission of its file. Not when the submission says another
+    layout or other captions than its video has. What it does not say, or nobody knows of the job, is no difference."""
+    has, wanted = picture(with_records(options, job)), picture(asked)
+    return all(None in (has[name], wanted[name]) or has[name] == wanted[name] for name in wanted)
 
 
 def with_records(options: dict[str, Any], job: Any) -> dict[str, Any]:
