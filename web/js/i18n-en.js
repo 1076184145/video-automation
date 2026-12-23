@@ -1030,6 +1030,7 @@ Object.assign(en, {
   "settings.option.faster-whisper": "Faster-Whisper",
   "settings.option.funasr": "FunASR",
   "settings.option.cli": "External CLI",
+  "settings.unused_by_cli": "Not used while the transcription backend is the external CLI.",
   "settings.option.auto": "Auto",
   "settings.option.zh": "Chinese",
   "settings.option.en": "English",

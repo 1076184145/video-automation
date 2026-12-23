@@ -45,6 +45,26 @@ _MAX_ASR_CHARACTER_RUN = 4
 _SPACED_ASR_CHARACTER_RUN = re.compile(r"(?P<char>[^\s\d])(?:\s+(?P=char)){4,}")
 
 
+# The whisper command (WHISPER_BACKEND=cli) is given the model, the language and the first prompt; these only reach Faster-Whisper.
+_NOT_SENT_TO_THE_COMMAND = (
+    "whisper_model_fallbacks",
+    "whisper_word_timestamps",
+    "whisper_vad_filter",
+    "whisper_condition_on_previous_text",
+    "whisper_no_speech_threshold",
+    "whisper_log_prob_threshold",
+    "whisper_drop_unreliable_segments",
+    "faster_whisper_device",
+    "faster_whisper_compute_type",
+    "faster_whisper_batch_size",
+)
+
+
+def unused_transcription_settings(settings: Settings) -> list[str]:
+    """The settings that make no difference with the backend in use, by their names in ``Settings``."""
+    return list(_NOT_SENT_TO_THE_COMMAND) if settings.whisper_backend == "cli" else []
+
+
 def transcribe_audio(
     settings: Settings,
     audio_path: Path,
@@ -158,8 +178,9 @@ def _transcribe_audio_unlocked(
     _copy_text_if_exists(base.with_suffix(".txt"), txt_path, settings)
     _copy_text_if_exists(base.with_suffix(".srt"), srt_path, settings)
     _copy_json_if_exists(base.with_suffix(".json"), json_path, settings)
-    if not valid_json_file(json_path):
-        write_json_atomic(json_path, {"segments": []})
+    transcript = read_json_file(json_path) if valid_json_file(json_path) else {"segments": []}
+    timed = any(isinstance(segment, dict) and segment.get("words") for segment in transcript.get("segments") or [])
+    write_json_atomic(json_path, {**transcript, "backend": "cli", "model": settings.whisper_model, "word_timestamps": timed})
     if not txt_path.exists():
         write_text_atomic(txt_path, "")
     if not srt_path.exists():
@@ -994,6 +1015,8 @@ def _write_transcription_settings_snapshot(settings: Settings, job_dir: Path) ->
         "revision": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         "settings": values,
     }
+    if unused := unused_transcription_settings(settings):
+        payload["unused"] = unused  # not part of the revision: it follows from the backend
     write_json_atomic(job_dir / "transcription_settings.json", payload)
     return payload
 

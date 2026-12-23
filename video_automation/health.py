@@ -17,6 +17,7 @@ from .api_settings import legacy_secret_keys
 from .config import Settings
 from .covers import cover_request_url, cover_route_conflict_message, frame_cover_fallback_available
 from .render import probe_nvenc_encoder
+from .transcribe import unused_transcription_settings
 
 
 logger = logging.getLogger(__name__)
@@ -476,6 +477,7 @@ def _package_version(name: str) -> str:
 
 def _settings_payload(settings: Settings) -> dict[str, Any]:
     return {
+        "unused": [name.upper() for name in unused_transcription_settings(settings)],
         "directories": {
             "project_root": str(settings.root),
             "input_recordings": str(settings.input_recordings_dir),

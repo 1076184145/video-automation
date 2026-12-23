@@ -7,6 +7,7 @@ without segments.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 from dataclasses import replace
@@ -15,9 +16,10 @@ from typing import Any
 
 import pytest
 
-from video_automation import transcribe
+from video_automation import health, transcribe
 
 LINES = [{"start": 0.0, "end": 2.0, "text": "今天我们来看一下新的地图"}]
+WORDS = [{**LINES[0], "words": [{"start": 0.1, "end": 0.4, "word": "今天", "probability": 0.9}]}]
 
 
 class Whisper:
@@ -92,3 +94,59 @@ def test_a_command_that_writes_only_text_is_no_error(run):
     folder = run(Whisper(LINES, files=("txt", "srt")))
     assert saved(folder)["segments"] == []
     assert (folder / "transcript.txt").read_text(encoding="utf-8") == LINES[0]["text"]
+
+
+# --- what was asked for, what was sent, what came back ------------------------------------------------
+
+
+@pytest.mark.parametrize("segments, timed", [(LINES, False), (WORDS, True), ([], False)], ids=["lines", "words", "nothing"])
+def test_the_transcript_names_its_engine_and_whether_words_have_times(run, segments, timed):
+    transcript = saved(run(Whisper(segments), whisper_word_timestamps=True))
+    assert (transcript["backend"], transcript["model"], transcript["word_timestamps"]) == ("cli", "medium", timed)
+    assert [segment["text"] for segment in transcript["segments"]] == [segment["text"] for segment in segments]
+
+
+OTHER = {
+    "whisper_model_fallbacks": ("tiny",), "whisper_no_speech_threshold": 0.1, "whisper_log_prob_threshold": -0.2,
+    "faster_whisper_device": "cpu", "faster_whisper_compute_type": "float32", "faster_whisper_batch_size": 9,
+}
+
+
+def test_the_settings_named_as_unused_do_not_reach_the_command(run, settings):
+    names = transcribe.unused_transcription_settings(replace(settings, whisper_backend="cli"))
+    assert {"whisper_word_timestamps", "whisper_condition_on_previous_text", "whisper_vad_filter"} <= set(names)
+    plain = Whisper(LINES)
+    transcript = saved(run(plain))
+    for name in names:
+        changed = OTHER.get(name, not getattr(settings, name))
+        assert changed != getattr(settings, name), name
+        whisper = Whisper(LINES)
+        assert saved(run(whisper, **{name: changed})) == transcript, name
+        assert whisper.commands == plain.commands, name
+    for name, changed in {"whisper_model": "small", "whisper_language": "en", "whisper_initial_prompt": "names"}.items():
+        whisper = Whisper(LINES)
+        run(whisper, **{name: changed})
+        assert name not in names and changed in whisper.commands[0]
+
+
+def test_the_saved_settings_say_what_was_not_used_and_keep_their_revision(run, settings):
+    record = saved(run(Whisper(LINES)), "transcription_settings.json")
+    assert record["settings"]["whisper_word_timestamps"] is True, "what was asked for"
+    assert "whisper_word_timestamps" in record["unused"]
+    assert set(record["unused"]) <= set(record["settings"])
+    canonical = json.dumps(record["settings"], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    assert record["revision"] == hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def test_faster_whisper_uses_all_of_them(settings, tmp_path):
+    assert settings.whisper_backend == "faster-whisper"
+    assert transcribe.unused_transcription_settings(settings) == []
+    assert "unused" not in transcribe._write_transcription_settings_snapshot(settings, tmp_path)
+
+
+def test_the_settings_page_is_told_by_the_names_it_knows(settings):
+    names = health._settings_payload(replace(settings, whisper_backend="cli"))["unused"]
+    assert {"WHISPER_WORD_TIMESTAMPS", "WHISPER_VAD_FILTER", "WHISPER_MODEL_FALLBACKS", "FASTER_WHISPER_DEVICE"} <= set(names)
+    assert health._settings_payload(settings)["unused"] == []
+    template = (Path(__file__).resolve().parents[2] / ".env.example").read_text(encoding="utf-8")
+    assert all(f"\n{name}=" in template for name in names)

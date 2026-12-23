@@ -1033,6 +1033,7 @@ Object.assign(zh, {
   "settings.option.faster-whisper": "Faster-Whisper",
   "settings.option.funasr": "FunASR",
   "settings.option.cli": "外部命令行工具",
+  "settings.unused_by_cli": "转写后端为“外部命令行工具”时不使用此项。",
   "settings.option.auto": "自动",
   "settings.option.zh": "中文",
   "settings.option.en": "英文",
