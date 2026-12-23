@@ -42,7 +42,7 @@ from .cuts_version import (
 from .job_save_lock import JobSaveLock, job_save_lock
 from .events import deferred_events
 from .io_utils import read_json_file, write_json_atomic
-from .job_options import check_switches, with_changes, with_records
+from .job_options import check_switches, render_choices, with_changes, with_records
 from .jobs import Job, flow_job_payload, list_jobs, load_job, safe_job_dir
 from .library import new_revision_id
 from .library_api import (
@@ -60,10 +60,10 @@ from .library_api import (
 )
 from .llm_tools import call_structured_llm
 from .pipeline_spec import PIPELINE_STAGE_SPECS
-from .profiles import job_encoder_override
+from .profiles import job_encoder_override, job_vertical_mode
 from .provider_errors import ProviderRequestError, provider_error_code
 from .transcript_edits import transcript_version
-from .render import generate_render_preview
+from .render import generate_render_preview, planned_vertical_mode
 from .resources import CrossProcessFileLock, ResourceWaitTimeout
 from .routing import RouteMatch
 from .runtime_config import snapshot_runtime_settings
@@ -622,6 +622,10 @@ class JobRoutes:
         # this job's later reruns too; null clears it. RENDER_VIDEO_ENCODER in .env is never changed.
         try:
             job_encoder_override(payload.get("render_video_encoder"))
+            job_vertical_mode(payload.get("vertical_mode"))
+            if "vertical_mode" in payload and stage != "plan_crop":
+                # The other stages use the framing in crop_plan.json, which this request would not change.
+                raise ValueError("vertical_mode can be changed only with the stage plan_crop")
             with_changes({}, payload)  # what cannot be kept is refused before anything is touched
             if job.flow_id:
                 # A rerun of a 3-stage flow job never becomes a highlights run, whatever the global default says.
@@ -837,6 +841,8 @@ class JobRoutes:
         payload.update(library_fields or job_library_fields(settings, job.job_dir.name))
         if include_runtime:
             payload["runtime"] = self._job_runtime(job)
+            options = self.api_context.queue_repository.process_options(job.job_dir.name)
+            payload["render_choices"] = render_choices(options, job, planned_vertical_mode(job.job_dir))
         return payload
 
     def _job_runtime(self, job: Job) -> dict[str, Any]:
@@ -895,10 +901,10 @@ class JobRoutes:
             "_command_payload": command_payload,
             "_runtime_settings_snapshot": snapshot_runtime_settings(settings),
         }
-        # A job pinned to an encoder ("retry on the CPU") renders with it in its commands too, such as a translated video.
-        encoder = queue_repository.process_options(job.job_dir.name).get("render_video_encoder")
-        if encoder:
-            payload["render_video_encoder"] = encoder
+        # A job pinned to an encoder ("retry on the CPU") or given its own framing renders with it in its commands too,
+        # such as a translated video.
+        options = queue_repository.process_options(job.job_dir.name)
+        payload.update({name: options[name] for name in ("render_video_encoder", "vertical_mode") if options.get(name)})
         return queue_repository.enqueue(job.job_dir.name, payload)
 
     def _queue_job_enhancement(self, job_name: str, command: str) -> None:

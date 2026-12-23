@@ -109,7 +109,7 @@ Included in the local workflow:
 - Suggested cuts, transcript editing (correcting a word keeps the timing of all the others), line-bounded subtitles, and a horizontally scrollable clip editor
 - Bounded local clip-boundary refinement that avoids partial words without increasing invalid-media coverage
 - Browser preview plus full-quality `final.mp4`
-- Vertical `1080x1920` output and subtitle burn-in. New vertical videos show the whole picture over a blurred copy of it (`VERTICAL_MODE=blur`), also in an installation without that setting, which used to crop. The subject is smaller and rendering takes longer than with `crop`, which fills the frame but cuts off the sides; `pad` adds black bars. Set `VERTICAL_MODE=crop` in `.env` to crop again. Videos that were already framed stay as they are
+- Vertical `1080x1920` output and subtitle burn-in. New vertical videos show the whole picture over a blurred copy of it (`VERTICAL_MODE=blur`), also in an installation without that setting, which used to crop. The subject is smaller and rendering takes longer than with `crop`, which fills the frame but cuts off the sides; `pad` adds black bars. Choose the framing of one video under **New Job** (Full Auto) or when you bring your edit back; set `VERTICAL_MODE` in `.env`, for example to `crop`, for all new ones. Videos that were already framed stay as they are
 - Projects, reusable recipes, creator settings, and review revisions
 - Purposeful enter/exit motion for routes, dialogs, lists, and disclosures, with reduced-motion support
 - Premiere Pro XML and a Jianying/CapCut asset pack (media for manual import, not an editable draft); after the clips, transcript or video change, the old files are no longer offered as current and the next export updates them

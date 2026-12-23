@@ -77,7 +77,13 @@ from .library_api import (
 from .llm_tools import generate_highlights, generate_metadata
 from .pipeline_spec import PIPELINE_STAGE_SPECS
 from .publish import generate_publish_package
-from .profiles import PIPELINE_FLAG_NAMES, apply_profile_flags, apply_profile_settings, job_encoder_override
+from .profiles import (
+    PIPELINE_FLAG_NAMES,
+    apply_profile_flags,
+    apply_profile_settings,
+    job_encoder_override,
+    job_vertical_mode,
+)
 from .project_exports import generate_project_exports
 from .render import render_final_video, render_highlight_video
 from .render_timeline_map import final_video_is_vertical
@@ -214,6 +220,7 @@ def _execute_queue_item(settings: Settings, item: dict[str, Any]) -> None:
         "recipe": payload.get("_recipe_snapshot"),
         # A per-job override set by "retry on the CPU": it applies to this job only, never to .env.
         "render_video_encoder_override": payload.get("render_video_encoder") or None,
+        "vertical_mode_override": payload.get("vertical_mode") or None,
         "captured_at": datetime.now().isoformat(timespec="seconds"),
     })
     job_settings, options = _queued_process_config(settings, payload)
@@ -444,6 +451,9 @@ def _queued_process_config(settings: Settings, payload: dict[str, Any]) -> tuple
     encoder_override = job_encoder_override(payload.get("render_video_encoder"))
     if encoder_override:
         job_settings = replace(job_settings, render_video_encoder=encoder_override)
+    vertical_mode = job_vertical_mode(payload.get("vertical_mode"))
+    if vertical_mode:
+        job_settings = replace(job_settings, vertical_mode=vertical_mode)
     options = {
         "force": bool(effective.get("force", False)),
         # A request that names a flag means it, also where the job's profile switches it on.

@@ -1,6 +1,7 @@
 import { API, isAbortError } from "./api.js";
 import { legacyProfilesToRecipes } from "./automation.js";
 import { confirmAction, promptAction } from "./confirm-dialog.js";
+import { supportsJobFraming } from "./framing.js";
 import { t } from "./i18n.js";
 import {
   NEW_JOB_OPTIONS,
@@ -55,9 +56,10 @@ export async function renderNewJob(_match, { signal } = {}) {
     signal: controller.signal,
   };
   const app = document.getElementById("app");
-  const library = await loadLibraryOptions(state.signal);
+  const [library, framingSupported] = await Promise.all([loadLibraryOptions(state.signal), supportsJobFraming(state.signal)]);
   state.signal.throwIfAborted();
   state.serverRecipes = library.recipes || [];
+  state.framingSupported = framingSupported;
   const query = new URLSearchParams(String(location.hash || "").split("?", 2)[1] || "");
   const queryPath = query.get("path") || "";
   state.jobPath = queryPath === "auto" ? "auto" : queryPath ? "stage" : storedJobPath();
@@ -82,6 +84,7 @@ export async function renderNewJob(_match, { signal } = {}) {
   });
   document.getElementById("add-source-to-batch").addEventListener("click", () => addCurrentSourceToBatch(state));
   document.getElementById("whisper-language").addEventListener("change", () => updateWizardSummary(state));
+  document.getElementById("vertical-mode").addEventListener("change", () => updateWizardSummary(state));
   document.getElementById("project-id")?.addEventListener("change", () => applyProjectDefaultKit(state));
   document.querySelectorAll(".options input").forEach((input) => input.addEventListener("change", () => updateWizardSummary(state)));
   bindWizardRail();
@@ -236,6 +239,8 @@ function updateWizardSummary(state) {
   const target = document.getElementById("new-job-summary");
   const form = document.getElementById("new-job-form");
   if (!target || !form) return;
+  // Only a vertical video is framed, and only a server that knows the choice is asked for it.
+  document.getElementById("framing-field").hidden = !(state.framingSupported && form.elements.vertical?.checked);
   const sourcePath = cleanSourcePath(document.getElementById("source-path")?.value || "");
   const sourceText = state.batchPaths.length
     ? `${t("new.wizard_batch_source")} ${state.batchPaths.length} ${t("new.batch_files")}`
@@ -271,7 +276,12 @@ function selectedOptionText(id) {
 function selectedOutputLabels(form) {
   return options
     .filter(([name]) => Boolean(form.elements[name]?.checked))
-    .map(([, key]) => t(key));
+    .map(([name, key]) => (name === "vertical" && chosenFraming() ? `${t(key)} (${t(`framing.${chosenFraming()}`)})` : t(key)));
+}
+
+/** The framing chosen for this video; "" follows the default. */
+function chosenFraming() {
+  return document.getElementById("framing-field")?.hidden ? "" : document.getElementById("vertical-mode")?.value || "";
 }
 
 function bindUploadDropzone(state) {
@@ -1132,7 +1142,7 @@ async function submit(event, state) {
   }
 }
 
-function collectJobOptions(form) {
+export function collectJobOptions(form) {
   const selectedProfile = document.getElementById("workflow-profile").value;
   const payload = {
     profile: selectedProfile.startsWith("custom:") || selectedProfile.startsWith("recipe:") ? "" : selectedProfile,
@@ -1142,6 +1152,8 @@ function collectJobOptions(form) {
     creator_kit_id: document.getElementById("creator-kit-id")?.value || ""
   };
   for (const [name] of options) payload[name] = Boolean(form.elements[name]?.checked);
+  const framing = chosenFraming();
+  if (framing) payload.vertical_mode = framing;
   return payload;
 }
 

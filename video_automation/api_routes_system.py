@@ -32,6 +32,7 @@ from .api_system import (
     tools_install_snapshot,
 )
 from .config import Settings
+from .crop import normalized_vertical_mode
 from .events import publish_event
 from .health import clear_health_cache, health_payload
 from .jobs import (
@@ -43,9 +44,10 @@ from .jobs import (
     normalize_source_path,
 )
 from .job_options import RECIPE_SNAPSHOT, check_switches, makes_what_is_asked, options_of_payload, submitted
-from .profiles import job_encoder_override
+from .profiles import job_encoder_override, job_vertical_mode
 from .library_api import apply_job_context, automation_repository_for, validate_job_context
 from .media import run_command
+from .render import planned_vertical_mode
 from .routing import RouteMatch
 from .runtime_config import snapshot_runtime_settings
 
@@ -419,6 +421,7 @@ class SystemRoutes:
         if payload.get("unattended_highlights", getattr(settings, "unattended_highlights_enabled", False)) and payload.get("skip_transcribe"):
             raise ValueError("Unattended highlights require transcription")
         job_encoder_override(payload.get("render_video_encoder"))
+        job_vertical_mode(payload.get("vertical_mode"))
         new_job = _force_new(payload) or bool(payload.get("force", False))
         raw_priority = payload.get("priority")
         if raw_priority is None or raw_priority == "":
@@ -457,7 +460,8 @@ class SystemRoutes:
             job = create_job(
                 settings, prepared.source, force=prepared.force, **job_args,
                 accept=lambda found: makes_what_is_asked(
-                    queue_repository.process_options(found.job_dir.name), asked, found
+                    queue_repository.process_options(found.job_dir.name), asked, found,
+                    planned_vertical_mode(found.job_dir), normalized_vertical_mode(settings.vertical_mode),
                 ),
             )
         except OSError as exc:

@@ -1348,6 +1348,7 @@ Object.assign(en, {
   "stage.eyebrow": "Step",
   "stage.single_title": "One-step job.",
   "stage.single_note": "This video was made with Full Auto or an older version, so everything for it is on this page.",
+  "stage.single_framing": "Framing: {mode}.",
   "stage.workspace_rough": "Cut review",
   "stage.workspace_rough_note": "Restore removed parts, preview cuts and see every stage file.",
   "stage.workspace_edit": "Rough-cut files",
@@ -1450,6 +1451,7 @@ Object.assign(en, {
   "stage.framing_mode_blur": "Whole frame over a blurred background",
   "stage.framing_mode_pad": "Whole frame with bars above and below",
   "stage.framing_note": "Set with VERTICAL_MODE in .env (crop, blur or pad); it is not editable in the app yet.",
+  "stage.framing_job_note": "Chosen for this video when the edit was brought back. For another framing, bring the edit back again on step ②; this video is kept.",
   "stage.fix_transcript": "Fix transcript and subtitles",
   "stage.extras": "Covers, titles and publishing kit",
   "stage.tune_this_video": "This video only",
@@ -1541,7 +1543,13 @@ Object.assign(en, {
   "new.path_auto": "Full Auto",
   "new.path_auto_note": "Everything in one run, with the profile and options below.",
   "new.rough_options_note": "The rough cut removes pauses only: no transcription and no subtitles yet. Pause thresholds come from Settings › Rough cut.",
-  "new.rough_output": "Rough-cut MP4 (horizontal)"
+  "new.rough_output": "Rough-cut MP4 (horizontal)",
+  "framing.label": "Framing of the vertical video",
+  "framing.default": "Use default",
+  "framing.crop": "Fill / crop",
+  "framing.blur": "Full picture / blur",
+  "framing.pad": "Full picture / black bars",
+  "framing.note": "Fill / crop cuts off the sides of a wide picture, and with them captions that are already in it. The other two show the whole picture, smaller."
 });
 
 Object.assign(en, {

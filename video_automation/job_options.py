@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .io_utils import read_json_file
-from .profiles import PIPELINE_FLAG_NAMES, apply_profile_flags
+from .profiles import PIPELINE_FLAG_NAMES, apply_profile_flags, job_vertical_mode
 from .render_timeline_map import final_video_is_vertical
 
 OPTION_NAMES = (
@@ -26,6 +26,7 @@ OPTION_NAMES = (
     "unattended_highlights",
     "source_integrity_scan",
     "render_video_encoder",
+    "vertical_mode",
 )
 # The recipe as it was when the job was submitted; later changes to it do not change the job.
 RECIPE_SNAPSHOT = "_recipe_snapshot"
@@ -115,11 +116,29 @@ def picture(options: dict[str, Any]) -> dict[str, bool | None]:
     return {name: on[name] if says or options.get(name) is not None else None for name in ("vertical", "burn_subtitles")}
 
 
-def makes_what_is_asked(options: dict[str, Any], asked: dict[str, Any], job: Any) -> bool:
+def makes_what_is_asked(options: dict[str, Any], asked: dict[str, Any], job: Any, planned_mode: str | None, default_mode: str) -> bool:
     """Whether the job with these options can answer a new submission of its file. Not when the submission says another
-    layout or other captions than its video has. What it does not say, or nobody knows of the job, is no difference."""
+    layout or other captions than its video has. What it does not say, or nobody knows of the job, is no difference.
+    Nor when one of them was given its own framing and the other has a different one: the job the one in its crop plan,
+    the submission without a choice the default."""
     has, wanted = picture(with_records(options, job)), picture(asked)
-    return all(None in (has[name], wanted[name]) or has[name] == wanted[name] for name in wanted)
+    if not all(None in (has[name], wanted[name]) or has[name] == wanted[name] for name in wanted):
+        return False
+    own, wanted_mode = job_vertical_mode(options.get("vertical_mode")), job_vertical_mode(asked.get("vertical_mode"))
+    if not has["vertical"] or own is wanted_mode is None:
+        return True
+    return (planned_mode or own or default_mode) == (wanted_mode or default_mode)
+
+
+def render_choices(options: dict[str, Any], job: Any, planned_mode: str | None) -> dict[str, Any]:
+    """For the page: the layout and the captions of the job's video, the framing chosen for it and the one it has."""
+    options = with_records(options, job)
+    made = picture(options)
+    return {
+        **made,
+        "vertical_mode": job_vertical_mode(options.get("vertical_mode")),
+        "framing": planned_mode if made["vertical"] else None,
+    }
 
 
 def with_records(options: dict[str, Any], job: Any) -> dict[str, Any]:

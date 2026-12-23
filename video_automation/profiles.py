@@ -89,6 +89,19 @@ def job_encoder_override(value: Any) -> str | None:
     return value.strip().lower()
 
 
+# The framings one vertical video may be given instead of VERTICAL_MODE. The choice lives with that job's options.
+JOB_VERTICAL_MODES = ("crop", "blur", "pad")
+
+
+def job_vertical_mode(value: Any) -> str | None:
+    """The validated framing of one job: None when absent or cleared, else one of JOB_VERTICAL_MODES."""
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or value.strip().lower() not in JOB_VERTICAL_MODES:
+        raise ValueError(f"vertical_mode must be one of: {', '.join(JOB_VERTICAL_MODES)}")
+    return value.strip().lower()
+
+
 def normalize_profile(profile: str | None) -> str:
     value = (profile or "").strip().lower().replace("-", "_")
     return value if value in PROFILE_PRESETS else ""

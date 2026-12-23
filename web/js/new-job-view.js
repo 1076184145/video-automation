@@ -1,3 +1,4 @@
+import { framingOptionsHtml } from "./framing.js";
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
 import { loadingState } from "./ui-states.js";
@@ -184,6 +185,11 @@ export function renderNewJobForm(disclosures = {}, library = {}, profileOptionsH
                 <option value="auto">${t("new.language_auto")}</option>
               </select>
             </div>
+          </div>
+          <div class="field" id="framing-field" hidden>
+            <label for="vertical-mode">${t("framing.label")}</label>
+            <select id="vertical-mode" aria-describedby="vertical-mode-note">${framingOptionsHtml()}</select>
+            <small class="muted" id="vertical-mode-note">${t("framing.note")}</small>
           </div>
           <details class="new-job-disclosure processing-options" id="new-job-processing-options"${processingOptionsOpen}>
             <summary>
