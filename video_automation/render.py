@@ -1333,10 +1333,24 @@ def _filter_complex(
 
 
 def _render_powershell(command: list[str]) -> str:
-    executable, *args = command
+    """A script that renders like the app: to a name of its own, put in place only when FFmpeg succeeded. A failed or
+    stopped run leaves the earlier video as it was (a file with that name is not listed and is cleaned up). The new video
+    replaces the earlier one without removing it first; another program can hold either for a moment (see replace_file)."""
+    output = Path(command[-1])
+    partial = output.with_name(f".rendering-manual-{output.name}")
+    executable, *args = _writing_to(partial, command)
     lines = [
         "$ErrorActionPreference = 'Stop'",
-        f"& {_ps_quote(executable)} " + " ".join(_ps_quote(arg) for arg in args),
+        f"$partial = {_ps_quote(str(partial))}",
+        f"$output = {_ps_quote(str(output))}",
+        f"& {_ps_quote(executable)} " + " ".join(_ps_quote(arg) for arg in args[:-1]) + " $partial",
+        "if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $partial -ErrorAction SilentlyContinue; exit $LASTEXITCODE }",
+        "foreach ($attempt in 1..12) {",
+        "  try {",
+        "    if (Test-Path -LiteralPath $output) { [System.IO.File]::Replace($partial, $output, [NullString]::Value) } else { [System.IO.File]::Move($partial, $output) }",
+        "    exit 0",
+        "  } catch { if ($attempt -eq 12) { throw } else { Start-Sleep -Milliseconds (50 * $attempt) } }",
+        "}",
         "",
     ]
     return "\n".join(lines)

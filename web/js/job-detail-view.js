@@ -12,6 +12,7 @@ import { t } from "./i18n.js";
 import { icon } from "./icons.js";
 import { animateContentRefresh } from "./motion.js";
 import {
+  renderFailedTask,
   renderJobActions,
   renderJobError,
   renderReviewActions,
@@ -67,6 +68,7 @@ function renderWorkspace(progress) {
     <div id="section-review"></div>
     <div class="review-action-sticky" id="section-review-bar"></div>
     <div id="section-source-warning"></div>
+    <div id="section-failure"></div>
     ${progress}
     ${renderJobDetailTabs()}
     <div class="job-workspace">
@@ -342,16 +344,20 @@ export function updateJobDetailView(
   }
   syncKeptTranscript(document);
 
-  safeRenderHtml("section-covers", () => renderCovers(basename(job.job_dir), files, payload.cover, manifest, cuts, transcript, payload.health));
+  safeRenderHtml("section-covers", () => renderCovers(basename(job.job_dir), files, payload.cover, manifest, cuts, transcript, payload.health, payload.speechRemoved));
   safeRenderHtml("section-enhancements", () => renderEnhancements(basename(job.job_dir), files, { ...payload, job }));
   safeRenderHtml("section-downloads", () => renderDownloadsSection(
     basename(job.job_dir), files, earlierPlanFiles(job),
     earlierFilesNote(job),
   ));
 
+  // Why the job or its last task failed. A one-step job shows it above the tabs, whichever tab is open; a 3-stage
+  // job shows it in its Stage Path card (stage-path.js), so here it stays with the details in Advanced.
+  const failure = job.error ? renderJobError(job) : renderFailedTask(job);
+  safeHtml("section-failure", staged ? "" : failure);
   safeHtml("section-meta", `
     <div class="meta">${t("common.created")}: ${escapeHtml(formatDate(job.created_at))} · ${t("common.duration")}: ${formatTime(manifest.duration_seconds || cuts.duration_seconds || 0)}</div>
-    ${job.error ? renderJobError(job) : ""}
+    ${staged ? failure : ""}
   `);
 
   updateLiveStatus(job);

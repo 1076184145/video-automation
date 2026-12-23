@@ -125,6 +125,14 @@ export function bindJobActions(root, jobName, reload) {
   return () => root.removeEventListener("click", handler);
 }
 
+/** Why the last command of a job (a package, segments, an export, a translated video) failed. It leaves the job as it
+ * was, so nothing else on its page says so. A failed run says it with the job's own error. */
+export function renderFailedTask(job) {
+  const queue = job?.runtime?.queue;
+  if (job?.error || queue?.status !== "failed" || !queue.command || !queue.error) return "";
+  return `<div class="error failed-task" role="alert"><strong>${t("job.task_failed")}</strong>${errorHintHtml(queue.error)}</div>`;
+}
+
 export function renderJobError(job) {
   const advice = job.error_advice;
   if (!advice || typeof advice !== "object") return `<div class="error">${errorHintHtml(job.error)}</div>`;
@@ -151,7 +159,7 @@ export function renderJobError(job) {
         </div>` : ""}
       ${actions.length ? `
         <div class="error-advice-actions">
-          ${actions.map((action) => renderErrorAdviceAction(action, job, own("action"))).join("")}
+          ${actions.map((action) => renderErrorAdviceAction(action, job, own(`action.${action.type}`) || own("action"))).join("")}
         </div>` : ""}
       ${raw ? `<details class="error-advice-raw"><summary>${t("error_advice.raw")}</summary><pre>${escapeHtml(raw)}</pre></details>` : ""}
     </div>`;

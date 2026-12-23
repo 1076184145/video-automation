@@ -11,7 +11,7 @@ from .current_video import require_current_video
 from .io_utils import read_json_file, replace_file, write_json_atomic
 from .job_save_lock import job_save_lock
 from .plans import PLATFORM_PRESETS, file_record, made_from
-from .video_check import unfinished, video_problem
+from .video_check import piece_seconds, unfinished, video_problem
 
 
 MAX_PLATFORM_SEGMENTS = 1000
@@ -24,7 +24,7 @@ def generate_platform_segments(
     platforms: list[str] | None = None,
     force: bool = False,
 ) -> dict[str, Any]:
-    source = require_current_video(job_dir)
+    source = require_current_video(job_dir, settings)
     if source is None:
         raise RuntimeError("final.mp4 or review.mp4 is required before generating segments")
     reusable = set() if force else {
@@ -62,10 +62,13 @@ def generate_platform_segments(
                 "duration": round(end - start, 3),
             }
             listed = (segment["file"], segment["start"], segment["end"]) in reusable
-            if not listed or not output.exists() or video_problem(output):
+            # FFmpeg can finish without an error and leave less picture than the range: when its source ends early or is
+            # cut off, or when writing stopped.
+            seconds = piece_seconds(source, start, end, duration)
+            if not listed or not output.exists() or video_problem(output, seconds=seconds):
                 with unfinished(output) as partial:
                     _copy_segment(settings, source, partial, start, end - start)
-                    if video_problem(partial):
+                    if video_problem(partial, seconds=seconds):
                         raise RuntimeError(f"{output.name} could not be cut from {source.name}. Generate the segments again.")
                     replace_file(partial, output)
             segments.append(segment)

@@ -138,6 +138,17 @@ def read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def put(path: Path, content: bytes, how: str = "replaced") -> None:
+    """Other content of the same size under the same time, in another file (as the app writes) or in the same one."""
+    before = path.stat()
+    target = path.with_name(f".{path.name}.tmp") if how == "replaced" else path
+    target.write_bytes(content)
+    os.utime(target, ns=(before.st_mtime_ns,) * 2)
+    os.replace(target, path)
+    after = path.stat()
+    assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+
+
 def progress_events(captured_stdout: str) -> list[dict[str, Any]]:
     """The JSON lines ProgressReporter printed, in order."""
     return [json.loads(line) for line in captured_stdout.splitlines() if line.startswith("{")]

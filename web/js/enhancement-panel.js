@@ -1,7 +1,7 @@
 import { API } from "./api.js";
 import { renderAiDisclosure } from "./ai-disclosure.js";
 import { fileIcon } from "./download-section.js";
-import { localizedErrorMessage, t } from "./i18n.js";
+import { localizedErrorMessage, t, tCount } from "./i18n.js";
 import { providerErrorMessageKey } from "./provider-errors.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { earlierPlanFiles, escapeHtml, formatTime } from "./utils.js";
@@ -192,11 +192,22 @@ function renderSubtitleTranslationPanel(jobName, files, llmStatus, job) {
       ${outdatedTargets.length
         ? `<div class="notice warning">${t("enhance.subtitle_translation_outdated").replace("{languages}", outdatedTargets.map((language) => t(`enhance.target_${language}`)).join(", "))}</div>`
         : ""}
+      ${renderableTargets.map((language) => translationWarning(language, job?.translation_warnings?.[language])).join("")}
       ${translatedFiles.length
         ? renderCompactMiniList(translatedFiles, (name) => `<a class="mini-row" download href="${API.jobFileUrl(jobName, name, true)}">${escapeHtml(name)}</a>`)
         : `<div class="empty">${t("enhance.no_subtitle_translation")}</div>`}
     </article>
   `;
+}
+
+// A translation has no word times, so a line that was cut through is still shown whole. Says where to look; changes nothing.
+function translationWarning(language, warning) {
+  if (!warning?.count) return "";
+  const times = (warning.lines || []).map((line) => formatTime(line.at));
+  const listed = times.join(", ") + (warning.count > times.length ? ", …" : "");
+  return `<div class="notice" data-translation-warning="${language}"><span>${tCount("enhance.subtitle_translation_cut_lines", warning.count)
+    .replace("{language}", t(`enhance.target_${language}`))
+    .replace("{times}", escapeHtml(listed))}</span></div>`;
 }
 
 function renderLlmDisclosure(llmStatus) {
@@ -278,6 +289,7 @@ function publishPackageFiles(publishPackage, files) {
 
 function renderProjectExportPanel(jobName, files, projectExport) {
   const exportFiles = projectExportFiles(projectExport);
+  const leftOut = Math.max(0, ...Object.values(projectExport?.exports || {}).map((entry) => entry?.subtitles_left_out?.length || 0));
   return `
     <article class="enhancement-card" data-motion-item data-motion-key="enhancement:project-export">
       <h3>${t("enhance.project_export")}</h3>
@@ -289,6 +301,7 @@ function renderProjectExportPanel(jobName, files, projectExport) {
       <label class="check compact-check"><input id="project-export-include-clips" type="checkbox" /> ${t("enhance.project_include_clips")}</label>
       <button class="button" id="generate-project-export" type="button">${t("enhance.generate_project_export")}</button>
       ${projectExport ? `<div class="notice">${t("enhance.project_export_ready")}</div>` : ""}
+      ${leftOut ? `<div class="notice" data-lines-left-out>${tCount("enhance.project_export_lines_left_out", leftOut)}</div>` : ""}
       ${exportFiles.length ? renderCompactMiniList(exportFiles, (file) => {
           const path = file.relative_path || file;
           const exists = files.has(path);

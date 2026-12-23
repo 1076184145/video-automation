@@ -13,6 +13,7 @@ from typing import Any
 from .config import Settings
 from .cuts_version import CutsVersionConflict, cut_write_if_current, read_cuts_snapshot, stamp_cuts_revision
 from .io_utils import read_json_file, write_json_atomic
+from .kept_text import KeptText
 from .llm_output import (
     StructuredOutputError,
     parse_structured_json,
@@ -98,18 +99,15 @@ def _heuristic_metadata_payload(job_dir: Path, error: Exception) -> dict[str, An
     """Rule-based metadata used when every LLM provider is unavailable."""
     highlights = read_json_file(job_dir / "highlights.json") or {}
     cuts = read_json_file(job_dir / "cuts.json") or {}
+    kept = KeptText(cuts)
+    items, summary = kept.written_about(highlights)
 
-    reasons = [
-        str(item.get("reason") or "").strip()
-        for item in (highlights.get("highlights") or [])
-        if isinstance(item, dict) and str(item.get("reason") or "").strip()
-    ][:6]
-    summary = str(highlights.get("summary") or "").strip()
+    reasons = [str(item.get("reason") or "").strip() for item in items if str(item.get("reason") or "").strip()][:6]
     if not reasons and summary:
         reasons = [summary]
 
     top_clips = sorted(
-        [clip for clip in (cuts.get("clips") or []) if isinstance(clip, dict)],
+        kept.exported_clips() or [clip for clip in (cuts.get("clips") or []) if isinstance(clip, dict)],
         key=lambda clip: float(clip.get("final_score") or clip.get("content_score") or 0),
         reverse=True,
     )[:5]
@@ -599,8 +597,14 @@ def _metadata_prompt(job_dir: Path, platform: str) -> str:
     manifest = read_json_file(job_dir / "manifest.json") or {}
     transcript = read_json_file(job_dir / "transcript.json") or {}
     cuts = read_json_file(job_dir / "cuts.json") or {}
-    top_clips = sorted(cuts.get("clips", []), key=lambda item: float(item.get("content_score") or 0), reverse=True)[:8]
-    segments = transcript.get("segments", [])[:80]
+    segments = transcript.get("segments", [])
+    clips = cuts.get("clips", [])
+    # The titles are for the edited video, so they are made from what is still said in it.
+    kept = KeptText(cuts, transcript)
+    if kept.clips:
+        clips = kept.exported_clips()
+        segments = _no_longer_than(segments[:80], kept.segments(segments))
+    top_clips = sorted(clips, key=lambda item: float(item.get("content_score") or 0), reverse=True)[:8]
     return json.dumps({
         "platform": platform,
         "source_name": manifest.get("source_name") or manifest.get("source_path") or job_dir.name,
@@ -616,10 +620,22 @@ def _metadata_prompt(job_dir: Path, platform: str) -> str:
         ],
         "transcript_sample": [
             {"start": item.get("start"), "end": item.get("end"), "text": item.get("text")}
-            for item in segments
+            for item in segments[:80]
         ],
         "requirements": "Generate Chinese title candidates, descriptions, tags, hashtags, and cover title ideas. Avoid clickbait that misrepresents content.",
     }, ensure_ascii=False)
+
+
+def _no_longer_than(before: list[Any], lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """As many of the first lines as have no more text than ``before``, so that a request does not cost more."""
+    left = sum(len(str(line.get("text") or "")) for line in before if isinstance(line, dict))
+    result = []
+    for line in lines:
+        left -= len(str(line.get("text") or ""))
+        if left < 0:
+            break
+        result.append(line)
+    return result
 
 
 def _highlights_prompt(job_dir: Path) -> str:

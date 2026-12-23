@@ -42,7 +42,7 @@ from .jobs import (
     job_creation_lock,
     normalize_source_path,
 )
-from .job_options import submitted
+from .job_options import check_switches, submitted
 from .profiles import job_encoder_override
 from .library_api import apply_job_context, automation_repository_for, validate_job_context
 from .media import run_command
@@ -258,6 +258,11 @@ class SystemRoutes:
         if not script.is_file():
             self._json({"error": "install_desktop_tools.ps1 was not found"}, status=400)
             return
+        try:
+            check_switches(payload, ("install_ffmpeg", "force"))
+        except ValueError as exc:
+            self._json({"error": str(exc)}, status=400)
+            return
         install_ffmpeg = bool(payload.get("install_ffmpeg", True))
         if not install_ffmpeg:
             self._json({"error": "nothing selected to install"}, status=400)
@@ -395,6 +400,7 @@ class SystemRoutes:
     def _prepare_process_payload(self, payload: dict[str, Any]) -> _PreparedProcess:
         settings = self.api_context.settings
         payload = submitted(payload)  # before anything fills in a default: what the request names, and nothing internal
+        check_switches(payload, ("force",))
         source = payload.get("path") or payload.get("source_path")
         if not isinstance(source, str) or not source.strip().strip("\"'").strip():
             raise ValueError("missing path")

@@ -10,7 +10,7 @@ import { bindEnhancementActions } from "./enhancement-panel.js";
 import { eventHub } from "./event-hub.js";
 import { bindTranscriptEditor, setTranscriptSaveLock, showTranscriptSaveState } from "./transcript-editor.js";
 import { errorHintHtml } from "./error-hints.js";
-import { t } from "./i18n.js";
+import { language, t } from "./i18n.js";
 import { bindDownloadActions, bindJobActions, bindReviewActions } from "./job-actions.js";
 import { isIdleFinishedJobEvent, isJobEventForName, isTypingTarget, loadHealthSafe, loadJobFile, shouldApplyLiveJobEvent } from "./job-detail-data.js";
 import { renderJobDetailShell, selectPreviewName, updateJobDetailView } from "./job-detail-view.js";
@@ -448,14 +448,14 @@ export async function renderJobDetail(match, { signal } = {}) {
         return;
       }
       row.dispatchEvent(new CustomEvent("clip-editor:before-mutate", { bubbles: true }));
-      startInput.value = formatClipTimeInput(value);
+      startInput.value = formatClipTimeInput(value, 1, language());
     } else {
       if (Number.isFinite(start) && value <= start) {
         showToast(t("job.shortcut_invalid_range"), "warning");
         return;
       }
       row.dispatchEvent(new CustomEvent("clip-editor:before-mutate", { bubbles: true }));
-      endInput.value = formatClipTimeInput(value);
+      endInput.value = formatClipTimeInput(value, 1, language());
     }
     row.classList.add("active-row");
     setClipEditing(true);
@@ -477,7 +477,7 @@ export async function renderJobDetail(match, { signal } = {}) {
     nextClip.start = split;
     nextClip.end = end;
     nextClip.duration = end - split;
-    endInput.value = formatClipTimeInput(split);
+    endInput.value = formatClipTimeInput(split, 1, language());
     row.insertAdjacentHTML("afterend", renderClipRow(nextClip, 0));
     refreshClipRowNumbers(document);
     setClipEditing(true);
@@ -536,7 +536,7 @@ export async function renderJobDetail(match, { signal } = {}) {
         loadJobFile(name, files, "corrupt.json", { signal }),
         API.getCutsSnapshot(name, { signal }).catch(async (error) => {
           if (isAbortError(error, signal)) throw error;
-          return { cuts: await loadJobFile(name, files, "cuts.json", { signal }), cuts_version: null };
+          return { cuts: await loadJobFile(name, files, "cuts.json", { signal }), cuts_version: null, speech_removed: true };
         }),
         files.has("transcript.json") ? API.getTranscriptSnapshot(name, { signal }).catch(async (error) => {
           if (isAbortError(error, signal)) throw error;
@@ -609,7 +609,7 @@ export async function renderJobDetail(match, { signal } = {}) {
       previewSpans = readPreviewTimeline(timelineMap, previewFile);
       mappedMediaVersion = previewSpans.length ? mediaVersion : "";
       cutRows = matchingCutRows(previewSpans, cuts?.clips);
-      const payload = { manifest, corrupt, cuts, transcript, silence, freeze, scene, waveform, stageTimings, cover, segments, metadata, highlights, highlightCut, highlightRender, publishPackage, projectExport, health, revisions, quality };
+      const payload = { manifest, corrupt, cuts, speechRemoved: cutsSnapshot.speech_removed, transcript, silence, freeze, scene, waveform, stageTimings, cover, segments, metadata, highlights, highlightCut, highlightRender, publishPackage, projectExport, health, revisions, quality };
 
       if (isFirstRender) {
         app.innerHTML = renderJobDetailShell({ staged: Boolean(stageFlow) });
@@ -636,8 +636,9 @@ export async function renderJobDetail(match, { signal } = {}) {
             if (!keepClipEdits) isEditingClips = false;
             return load(true);
           }, setClipEditing, seekSourcePosition, () => cutsEditorVersion, moveCutsBase),
-          bindTranscriptEditor(app, name, () => {
-            isEditingTranscript = false;
+          // keepTranscriptEdits: the rows hold edits made while a save was on its way, so the reload must not replace them.
+          bindTranscriptEditor(app, name, ({ keepTranscriptEdits = false } = {}) => {
+            if (!keepTranscriptEdits) isEditingTranscript = false;
             return load(true);
           }, (editing) => {
             isEditingTranscript = editing;

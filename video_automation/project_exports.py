@@ -30,10 +30,12 @@ from .config import Settings
 from .current_video import RENDER_INVALID_MESSAGE, RENDER_OUTDATED_MESSAGE, damage_of, preferred_video, shows_plan
 from .cuts_version import read_cuts_file_version, require_kept_clips
 from .io_utils import read_json_file, replace_file, write_json_atomic
+from .kept_text import KeptText
 from .profanity import apply_replacements, censor_text
 from .subtitles import segments_from_transcript
 from .timeline_mapping import frame_number, project_frame_spans, timeline_spans
 from .timeline_mapping import kept_clips as _kept_clips
+from .video_check import PROBLEMS, piece_seconds, video_problem
 
 CLIP_EXPORT_LIMIT = 100
 TARGETS = ("premiere", "jianying")
@@ -76,7 +78,7 @@ def generate_project_exports(
     if "premiere" in selected:
         try:
             exports["premiere"] = _export_premiere(
-                settings, job_dir, output_root, media_manifest, clips, _clipped_srt(settings, transcript, cuts, clips), made_from, force=force,
+                settings, job_dir, output_root, media_manifest, clips, *_clipped_srt(settings, transcript, cuts, clips), made_from, force=force,
             )
         except Exception as exc:
             errors.append({"target": "premiere", "error": str(exc)})
@@ -84,8 +86,8 @@ def generate_project_exports(
     if "jianying" in selected:
         try:
             exports["jianying"] = _export_jianying(
-                settings, job_dir, output_root, media_manifest, clips, _clipped_srt(settings, transcript, cuts, clips), made_from,
-                known.get("jianying", {}), include_clips=include_clips, force=force,
+                settings, job_dir, output_root, media_manifest, clips, *_clipped_srt(settings, transcript, cuts, clips), made_from,
+                known.get("jianying", {}), described=KeptText(cuts, transcript).exported_clips(), include_clips=include_clips, force=force,
             )
         except Exception as exc:
             errors.append({"target": "jianying", "error": str(exc)})
@@ -111,12 +113,12 @@ def generate_project_exports(
             "Jianying export is a stable handoff package, not a proprietary draft project.",
         ],
     }
-    if not force and {**cached, "generated_at": payload["generated_at"]} == payload:
-        return cached
-    write_json_atomic(manifest_path, payload)
-    if not exports:
+    unchanged = not force and {**cached, "generated_at": payload["generated_at"]} == payload
+    if not unchanged:
+        write_json_atomic(manifest_path, payload)
+    if not exports:  # also when it failed the same way before
         raise RuntimeError("; ".join(item["error"] for item in errors) or "project export failed")
-    return payload
+    return cached if unchanged else payload
 
 
 def export_is_current(job_dir: Path, target: str) -> bool | None:
@@ -190,6 +192,7 @@ def _export_premiere(
     media_manifest: dict[str, Any],
     clips: list[dict[str, float]],
     subtitles: str,
+    left_out: list[dict[str, float]],
     made_from: dict[str, Any],
     *,
     force: bool,
@@ -208,7 +211,7 @@ def _export_premiere(
             "premiere_timeline.xml": _fcp7_xml(source, timeline_clips, fps=fps, width=width, height=height, duration=duration),
             # The rendered fallback already contains the edits, but the transcript uses original time.
             "premiere_subtitles.srt": subtitles,
-            "README_IMPORT.txt": _premiere_readme(source, source_mode),
+            "README_IMPORT.txt": _premiere_readme(source, source_mode) + _left_out_note(left_out),
         }.items()
     ]
     return {
@@ -218,6 +221,7 @@ def _export_premiere(
         "clip_count": len(timeline_clips),
         "made_from": {**made_from, "videos": videos},
         "files": files,
+        **({"subtitles_left_out": left_out} if left_out else {}),
         "import_note": "Premiere Pro: File > Import, then select premiere_timeline.xml. Import the SRT separately if needed.",
     }
 
@@ -229,9 +233,11 @@ def _export_jianying(
     media_manifest: dict[str, Any],
     clips: list[dict[str, float]],
     subtitles: str,
+    left_out: list[dict[str, float]],
     made_from: dict[str, Any],
     earlier: dict[str, Any],
     *,
+    described: list[dict[str, Any]],
     include_clips: bool,
     force: bool,
 ) -> dict[str, Any]:
@@ -249,7 +255,7 @@ def _export_jianying(
             (target_dir / name).unlink(missing_ok=True)
 
     copied.append(_write_text(job_dir, target_dir / "subtitles.srt", subtitles, force=force))
-    clips_json = json.dumps({"clips": clips, "source": "cuts.json"}, ensure_ascii=False, indent=2)
+    clips_json = json.dumps({"clips": described, "source": "cuts.json"}, ensure_ascii=False, indent=2)
     copied.append(_write_text(job_dir, target_dir / "clips.json", clips_json, force=force))
 
     recording = _original_source(media_manifest)
@@ -260,9 +266,10 @@ def _export_jianying(
     clip_files = _export_clips(
         settings, job_dir, target_dir / "clips", recording, clips[:CLIP_EXPORT_LIMIT],
         earlier.get("clips") if before == recorded else [], wanted=include_clips, force=force,
+        lasts=_duration_for_source(media_manifest, recording, clips) if recording else 0.0,
     )
 
-    readme = _jianying_readme(include_clips=include_clips or bool(clip_files), clip_count=len(clip_files))
+    readme = _jianying_readme(include_clips=include_clips or bool(clip_files), clip_count=len(clip_files)) + _left_out_note(left_out)
     copied.append(_write_text(job_dir, target_dir / "README_IMPORT.txt", readme, force=force))
 
     return {
@@ -274,6 +281,7 @@ def _export_jianying(
         "made_from": {**made_from, "videos": videos, "recording": recorded},
         "files": copied,
         "clips": clip_files,
+        **({"subtitles_left_out": left_out} if left_out else {}),
         "import_note": "Import the video and subtitles.srt into Jianying/CapCut manually. This is not a draft project.",
     }
 
@@ -288,16 +296,23 @@ def _export_clips(
     *,
     wanted: bool,
     force: bool,
+    lasts: float = 0.0,
 ) -> list[dict[str, Any]]:
-    """Cut one file per clip from the recording. ``earlier`` lists the files cut from the same recording before: one that
-    holds the same piece is not cut again, and clips that were not asked for now stay only if all of them are current."""
+    """Cut one file per clip from the recording, which lasts ``lasts`` seconds by its header. ``earlier`` lists the files
+    cut from the same recording before: one that holds the same piece is not cut again, and clips that were not asked for
+    now stay only if all of them are current. A file is used only if it is a whole video with the picture of its piece."""
     names = [f"clip_{index:03d}.mp4" for index in range(1, len(clips) + 1)]
     listed = {entry.get("name"): entry for entry in earlier if isinstance(entry, dict)} if isinstance(earlier, list) else {}
+
+    def problem(path: Path, clip: dict[str, float]) -> str | None:
+        start, end = float(clip["start"]), float(clip["start"]) + float(clip["duration"])
+        return video_problem(path, seconds=piece_seconds(recording, start, end, lasts) if recording else end - start)
 
     def current(name: str, clip: dict[str, float]) -> bool:
         entry = listed.get(name) or {}
         piece = [entry.get("start"), entry.get("duration")] == [clip["start"], clip["duration"]]
-        return piece and _identity(clips_dir / name) == [entry.get("size_bytes"), entry.get("modified_at_ns")]
+        same = piece and _identity(clips_dir / name) == [entry.get("size_bytes"), entry.get("modified_at_ns")]
+        return same and not problem(clips_dir / name, clip)
 
     up_to_date = {name: current(name, clip) for name, clip in zip(names, clips, strict=True)}
     can_cut = wanted and recording is not None and recording.exists()
@@ -316,6 +331,13 @@ def _export_clips(
         if not up_to_date[name] or (can_cut and force):
             with _replaced(clips_dir / name) as partial:
                 _copy_segment(settings, recording, partial, float(clip["start"]), float(clip["duration"]))
+                # FFmpeg can finish without an error and leave less picture than the clip, as from a recording that
+                # ends early or is cut off. The last good file stays.
+                if reason := problem(partial, clip):
+                    raise RuntimeError(
+                        f"clip export failed: {name} is not a whole copy of its clip ({PROBLEMS[reason]}). "
+                        "Check the recording and export again."
+                    )
         files.append({**_entry(job_dir, clips_dir / name), "start": clip["start"], "duration": clip["duration"]})
     return files
 
@@ -447,9 +469,21 @@ def _links(item: ET.Element, item_id: str, linked_id: str, kind: str, index: int
     ET.SubElement(other, "clipindex").text = str(index)
 
 
-def _clipped_srt(settings: Settings, transcript: dict[str, Any], cuts: dict[str, Any], clips: list[dict[str, float]]) -> str:
+def _clipped_srt(
+    settings: Settings, transcript: dict[str, Any], cuts: dict[str, Any], clips: list[dict[str, float]],
+) -> tuple[str, list[dict[str, float]]]:
+    """The subtitles of the kept clips, and the times of the lines that are not among them although a part was kept."""
+    kept_text = KeptText(cuts, transcript)
+    lines = transcript.get("segments")
+    kept: list[dict[str, Any]] = []
+    left_out: list[dict[str, float]] = []
+    for line in lines if isinstance(lines, list) else []:
+        remaining = kept_text.segments([line], only_doubtful=True)
+        kept += remaining
+        if not remaining and kept_text.touches(line):
+            left_out.append({"start": float(line["start"]), "end": float(line["end"])})
     # The same phrases as in the video. A recognised segment is up to 30 s long and can reach over many clips.
-    segments = segments_from_transcript(transcript, as_written=True)
+    segments = segments_from_transcript({**transcript, "segments": kept}, as_written=True)
     # Without a minimum duration every cue keeps its mapped time; only a word the edit left without any is added back.
     remapped = remap_captions(segments, clips, pauses_of(cuts))
     blocks: list[str] = []
@@ -458,7 +492,21 @@ def _clipped_srt(settings: Settings, transcript: dict[str, Any], cuts: dict[str,
         text = censor_text(text, settings.profanity_words, replacement=settings.subtitle_censor_replacement).strip()
         if text:
             blocks.append(f"{len(blocks) + 1}\n{_srt_time(segment['start'])} --> {_srt_time(segment['end'])}\n{text}\n")
-    return "\n".join(blocks)
+    return "\n".join(blocks), left_out
+
+
+def _left_out_note(lines: list[dict[str, float]]) -> str:
+    if not lines:
+        return ""
+    return "\n".join([
+        "",
+        f"Lines left out of the subtitle file: {len(lines)}",
+        "They have no word times, and speech was cut out of them, so nobody can tell which of their words are still said.",
+        "Add them by hand if you need them. In the original recording they are at:",
+        ", ".join(f"{_srt_time(line['start'])} - {_srt_time(line['end'])}" for line in lines),
+        "Burned-in captions may still show these lines in full, including words you cut. Check the video before sharing.",
+        "",
+    ])
 
 
 def _copy_segment(settings: Settings, source: Path, output: Path, start: float, duration: float) -> None:

@@ -16,7 +16,7 @@ globalThis.document = { documentElement: {} };
 
 const i18n = await import("../../web/js/i18n.js");
 const { renderDownloadsSection } = await import("../../web/js/download-section.js");
-const { renderJobError } = await import("../../web/js/job-actions.js");
+const { renderFailedTask, renderJobError } = await import("../../web/js/job-actions.js");
 const { earlierFilesNote } = await import("../../web/js/job-detail-view.js");
 const { readPreviewTimeline } = await import("../../web/js/preview-time-map.js");
 const { renderStageBody, renderStageHeader } = await import("../../web/js/stage-path.js");
@@ -75,8 +75,45 @@ for (const [language, message, line, action, group, note] of [
       }
       assert.ok((html.match(/<li>/g) || []).length >= 2);
     }
-    const other = renderJobError({ ...damaged("failed"), error_advice: { code: "disk_space", title: "server title", summary: "server summary", next_steps: ["server step"] } });
+    const other = renderJobError({ ...damaged("failed"), error_advice: { code: "not_known_here", title: "server title", summary: "server summary", next_steps: ["server step"] } });
     assert.ok(/server title/.test(other) && /server summary/.test(other) && /<li>server step/.test(other), "advice without texts here is shown as it comes");
+  });
+
+  test(`every kind of advice is in the language of the page, each button with its own label (${language})`, () => {
+    i18n.setLanguage(language);
+    for (const [code, types] of [["generic", ["open_health"]], ["empty_transcript", ["rerun_stage", "skip_transcribe"]],
+      ["gpu_memory", ["settings_patch_and_rerun", "open_settings"]], ["missing_ffmpeg", ["open_health"]], ["disk_space", ["open_cleanup"]]]) {
+      const html = renderJobError({ ...damaged("failed"), error: "raw", error_advice: { code, title: "server title", summary: "server summary",
+        next_steps: ["server step"], raw_error: "raw", actions: types.map((type) => ({ type, label: "server label", stage: "transcribe", target: "#/health" })) } });
+      assert.ok(!/server (title|summary|step|label)/.test(html), `${code}: ${html}`);
+      const labels = types.map((type) => i18n.t(`error_advice.${code}.action.${type}`));
+      assert.equal(new Set(labels).size, labels.length, code);
+      for (const label of labels) assert.ok(html.includes(`>${label}</button>`), `${code}: ${label}`);
+      assert.equal(/[\u4e00-\u9fff]/.test(html), language === "zh", code);
+    }
+  });
+}
+
+for (const [language, heading] of [["en", "The last task for this video failed."], ["zh", "这个视频的上一个任务失败了。"]]) {
+  test(`a delivery that was refused says why on the page of its video (${language})`, () => {
+    i18n.setLanguage(language);
+    const reason = "douyin_part_01.mp4 could not be cut from final.mp4. Generate the segments again.";
+    const queue = (status, command = "generate_segments", error = status === "failed" ? reason : "") => ({ id: "q", status, command, error });
+    const job = (status, item, extra = {}) => ({ ...damaged(status), files: [entry("final.mp4"), entry("cuts.json")], runtime: { queue: item }, ...extra });
+
+    const shown = renderFailedTask(job("needs_review", queue("failed")));
+    assert.ok(shown.includes(heading) && shown.includes(reason), shown);
+    for (const [step, status] of [[1, "done"], [3, "needs_review"]]) {
+      const item = job(status, queue("failed", "generate_project_export"));
+      const ctx = { job: item, step, rough: step === 1 ? item : null, finish: step === 3 ? item : null, files: fileMap(item), ui: {}, health: {},
+        manifest: { duration_seconds: 20 }, cuts: { clips: [{ start: 10, end: 14, keep: true }] } };
+      assert.ok(renderStageBody(ctx).includes(heading), `flow step ${step}`);
+    }
+    // Nothing to say while it runs or after it finished, and a run that failed says it with the job's own error.
+    for (const quiet of [job("needs_review", queue("running")), job("done", queue("completed")), job("needs_review", null),
+      job("failed", queue("failed", ""), { error: reason })]) {
+      assert.equal(renderFailedTask(quiet), "");
+    }
   });
 }
 

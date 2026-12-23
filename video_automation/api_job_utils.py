@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from collections.abc import Callable
@@ -8,17 +9,20 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .config import Settings
 from .current_video import damage_of, preferred_video, shows_plan, source_spans
 from .cuts import summarize_words
 from .cuts_version import read_cuts_snapshot
 from .events import publish_event
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .jobs import Job, load_job
+from .kept_text import KeptText
 from .project_exports import MANIFEST_NAME, TARGETS, export_is_current
 from .publish import package_is_of_current_video
 from .queue_worker import process_is_alive
 from .segments import current_segments
 from .subtitle_translation import translation_problem
+from .timeline_mapping import _coerce_seconds
 from .transcript_edits import with_word_times
 from .video_check import is_unfinished
 
@@ -52,12 +56,17 @@ def job_runtime_state(
     stale = not terminal and not active
     queue_summary = None
     if queue_item is not None:
+        payload = queue_item.get("payload") if isinstance(queue_item.get("payload"), dict) else {}
         queue_summary = {
             "id": queue_item.get("id"),
             "status": queue_status,
             "worker_pid": queue_item.get("worker_pid"),
             "heartbeat_at": queue_item.get("heartbeat_at"),
             "cancel_requested": bool(queue_item.get("cancel_requested")),
+            # A command (a package, segments, a translated video) that failed leaves the job as it was: its reason is
+            # shown with the job, and not only in the queue.
+            "command": str(payload.get("_command") or ""),
+            "error": str(queue_item.get("error") or "") if queue_status == "failed" else "",
         }
     return {
         "active": active,
@@ -179,21 +188,42 @@ _CUT_PLAN_OUTPUT = re.compile(
 _OUTPUT_SOURCES = ("cuts.json", "transcript.json", "highlight.mp4")
 _VIDEO_OF_THE_PLAN = re.compile(r"((?:final|review|web_preview|final_translated_\w+|variants/\w+))(?:\.mp4|_timeline_map\.json)")
 _TRANSLATED_FILE = re.compile(r"(final|transcript|subtitles)_translated_(zh|en|ko|ja)(?:_clipped|_timeline_map)?\.\w+")
+_SAVED_TRANSLATION = re.compile(r"transcript_translated_(zh|en|ko|ja)\.json")
+LISTED_WARNINGS = 12  # lines of a translation named in a job; more are only counted
 _EXPORT_FILE = re.compile(r"project_exports/(premiere|jianying)(?:_package)?/.+")
 _SEGMENT_FILE = re.compile(r"segments_manifest\.json|segments/.+")
 _PACKAGE_FILE = re.compile(r"publish_package\.json|publish_extension_manifest\.json|publish_packages/.+")
+FileId = tuple[int, int]  # inode and ctime: when the file was last changed or moved (on Windows: when it was created)
+FileIdentity = tuple[str, int, int, FileId]
+
+
+def _identity(file: dict[str, Any], file_ids: dict[str, FileId]) -> FileIdentity:
+    """What tells one file of ``job_files`` from another: name, time, size and file id. The app replaces these files and
+    does not write into them, so other content has another id, also when its size and time are the same. The inode alone
+    is not enough for an id: Linux soon gives the one of a deleted file to a new file. Its ctime is another one then."""
+    return file["name"], int(file["modified_at_ns"]), file["size_bytes"], file_ids[file["name"]]
+
+
+def _content_hash(path: Path) -> str:
+    """Names the content of a small file; empty if there is none, or if it cannot be read at the moment."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
 
 
 @lru_cache(maxsize=4096)
-def _earlier_output(job_dir: Path, outputs: tuple[tuple[str, int, int], ...]) -> dict[str, str]:
+def _earlier_output(job_dir: Path, outputs: tuple[FileIdentity, ...], _exports: str) -> dict[str, str]:
     """Which output does not belong to the clips the cut plan keeps now, and why: ``cut_plan_empty``, ``render_outdated``,
     or ``export_outdated`` for a project folder of another plan, transcript or video while the job's video is current.
     A video file that is damaged is ``render_invalid``, also when there is no plan.
 
-    ``outputs`` holds the name, time and size of the files in _OUTPUT_SOURCES and of every file made from the plan.
-    Listings ask for every job each time; the files are read again only after one of them changed.
+    ``outputs`` holds the identity of the files in _OUTPUT_SOURCES and of every file made from the plan, and
+    ``_exports`` the hash of the export manifest. Listings ask for every job each time; the files are read again only
+    after one of them changed. Two exports in a row can leave manifests of the same size and time (Linux counts file times
+    in steps of a few milliseconds), and then only the file id or the content tells them apart.
     """
-    written = {name: modified_at_ns for name, modified_at_ns, _ in outputs}
+    written = {name: modified_at_ns for name, modified_at_ns, _, _ in outputs}
     damaged = {name: "render_invalid" for name in written if name.endswith(".mp4") and damage_of(job_dir / name)}
     try:
         cuts = read_cuts_snapshot(job_dir).cuts
@@ -245,10 +275,10 @@ def _earlier_output(job_dir: Path, outputs: tuple[tuple[str, int, int], ...]) ->
 
 
 @lru_cache(maxsize=4096)
-def _outdated_translations(job_dir: Path, files: tuple[tuple[str, int, int], ...]) -> dict[str, str]:
+def _outdated_translations(job_dir: Path, files: tuple[FileIdentity, ...]) -> dict[str, str]:
     """Which translated captions and videos do not belong to the present transcript and translation, and why (a key of
-    TRANSLATION_PROBLEMS). ``files`` holds the name, time and size of those files and of transcript.json."""
-    written = {name: modified_at_ns for name, modified_at_ns, _ in files}
+    TRANSLATION_PROBLEMS). ``files`` holds the identity of those files and of transcript.json."""
+    written = {name: modified_at_ns for name, modified_at_ns, _, _ in files}
     result: dict[str, str] = {}
     for language in ("zh", "en", "ko", "ja"):
         translated = written.get(f"transcript_translated_{language}.json")
@@ -266,13 +296,15 @@ def _outdated_translations(job_dir: Path, files: tuple[tuple[str, int, int], ...
     return result
 
 
-def job_files(job_dir: Path) -> list[dict[str, Any]]:
+def job_files(job_dir: Path, file_ids: dict[str, FileId] | None = None) -> list[dict[str, Any]]:
     """The files of a job, without videos that are still being written. Output that was made from other clips than the plan
     keeps now, or from another text, and damaged videos have ``from_earlier_plan`` set, and ``earlier_reason`` (see
-    ``_earlier_output`` and ``_outdated_translations``)."""
+    ``_earlier_output`` and ``_outdated_translations``). ``file_ids`` is filled with the id of every file, for
+    ``translation_warnings``; the answers of the API do not carry it."""
     if not job_dir.exists():
         return []
     files: list[dict[str, Any]] = []
+    file_ids = {} if file_ids is None else file_ids
     # Jobs change while they are listed: atomic writes rename their temp files into place and renders
     # remove their work folders. os.walk skips a folder that is gone by the time it is read, and an
     # entry that vanished after it was listed is skipped, instead of failing the whole listing.
@@ -294,22 +326,66 @@ def job_files(job_dir: Path) -> list[dict[str, Any]]:
             "modified_at": int(stat.st_mtime),
             "modified_at_ns": str(stat.st_mtime_ns),
         })
+        file_ids[relative_name] = stat.st_ino, stat.st_ctime_ns
     outputs = tuple(
-        (file["name"], int(file["modified_at_ns"]), file["size_bytes"]) for file in files
+        _identity(file, file_ids) for file in files
         if file["name"] in _OUTPUT_SOURCES or _CUT_PLAN_OUTPUT.fullmatch(file["name"])
     )
     translations = tuple(
-        (file["name"], int(file["modified_at_ns"]), file["size_bytes"]) for file in files
+        _identity(file, file_ids) for file in files
         if file["name"] == "transcript.json" or _TRANSLATED_FILE.fullmatch(file["name"])
     )
     try:
-        earlier = {**_outdated_translations(job_dir, translations), **_earlier_output(job_dir, outputs)}
+        earlier = {
+            **_outdated_translations(job_dir, translations),
+            **_earlier_output(job_dir, outputs, _content_hash(job_dir / MANIFEST_NAME)),
+        }
     except OSError:  # an input is being replaced; the next listing tells
         earlier = {}
     for file in files:
         if file["name"] in earlier:
             file.update(from_earlier_plan=True, earlier_reason=earlier[file["name"]])
     return files
+
+
+def translation_warnings(
+    job_dir: Path, files: list[dict[str, Any]], file_ids: dict[str, FileId], settings: Settings,
+) -> dict[str, dict[str, Any]]:
+    """For each language, the lines of the saved translation to check in the video, because nobody can tell which of their
+    words were cut out (see ``kept_text``). ``files`` and ``file_ids`` come from ``job_files``; a translation of an earlier
+    transcript is not used and says nothing."""
+    sources = tuple(
+        _identity(file, file_ids) for file in files
+        if (file["name"] == "cuts.json" or _SAVED_TRANSLATION.fullmatch(file["name"])) and not file.get("from_earlier_plan")
+    )
+    return _translation_warnings(job_dir, sources, settings.subtitle_min_duration_seconds) if len(sources) > 1 else {}
+
+
+@lru_cache(maxsize=1024)
+def _translation_warnings(job_dir: Path, sources: tuple[FileIdentity, ...], min_duration: float) -> dict[str, dict[str, Any]]:
+    kept = KeptText(read_json_file(job_dir / "cuts.json") or {})
+    result = {}
+    for name, *_ in sources:
+        language = _SAVED_TRANSLATION.fullmatch(name)
+        segments = (read_json_file(job_dir / name) or {}).get("segments") if language else None
+        lines = kept.uncertain_lines(segments, min_duration=min_duration) if isinstance(segments, list) else []
+        if language and lines:
+            result[language[1]] = {"count": len(lines), "lines": lines[:LISTED_WARNINGS]}
+    return result
+
+
+def speech_was_removed(job_dir: Path, cuts: dict[str, Any] | None) -> bool:
+    """Whether the edited video leaves out speech. A title written before may tell what was said there, so the page does not
+    offer it. ``covers`` decides the same way which saved texts it uses."""
+    if not cuts:
+        return False
+    # The plan says how long the recording is. Only one that does not needs the end of the transcript.
+    transcript = None if _coerce_seconds(cuts.get("duration_seconds")) else read_json_file(job_dir / "transcript.json")
+    try:
+        kept = KeptText(cuts, transcript)
+        return bool(kept.clips and kept.speech_cut)
+    except (OverflowError, ValueError):  # times that are no times, in a damaged plan: nobody can tell
+        return True
 
 
 def string_list(value: Any) -> list[str] | None:

@@ -35,6 +35,8 @@ def _retarget_rerun(advice: Advice, stage: str | None) -> None:
             action["stage"] = stage
 
 
+# The page has the texts of each advice here in both languages (error_advice.<code>.* in web/js/i18n-*.js, an action by
+# its type): change them together.
 def _gpu_memory_advice() -> Advice:
     return {
         "code": "gpu_memory",
@@ -156,7 +158,6 @@ def _disk_space_advice() -> Advice:
     }
 
 
-# The page has the texts of the next two in both languages (error_advice.<code>.*).
 def _render_again(*, repeat_failed_stage: bool) -> Advice:
     return {"type": "rerun_stage", "label": "重新生成视频", "stage": "render_final", "repeat_failed_stage": repeat_failed_stage}
 

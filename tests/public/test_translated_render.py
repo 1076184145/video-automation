@@ -24,8 +24,9 @@ from typing import Any
 import pytest
 
 from video_automation import render, subtitle_translation
-from video_automation.api import _execute_managed_job_command, create_server
+from video_automation.api import _execute_managed_job_command, _execute_queue_item, create_server
 from video_automation.api_job_utils import job_files, remove_render_outputs, update_transcript_from_editor
+from video_automation.library_api import queue_repository_for
 from video_automation.subtitle_translation import translate_subtitles
 
 from mp4_files import rendered
@@ -369,3 +370,60 @@ def test_a_translation_of_an_earlier_version(settings, job, api, ffmpeg, change,
     render_translated(settings, job, "en")
     assert [cue[2] for cue in cues(ffmpeg[-1]["text"])] == ["english one", "english two", "english end"]
     assert marked(job) == {}
+
+
+# ----- the preview of the job -----
+
+@pytest.mark.parametrize("pieces", ["whole", "segmented"])
+def test_a_translated_video_leaves_the_preview_of_the_final_video(settings, job, ffmpeg, monkeypatch, pieces):
+    """web_preview.mp4 is what the job page plays as its video. Made from the translated video it showed the translation
+    as the job's own video, newer than final.mp4, and a later preview of final.mp4 took it for current."""
+    refreshed: list[str] = []
+    monkeypatch.setattr(render, "_refresh_web_preview", lambda settings, job_dir, *, source_path=None, force: refreshed.append(source_path.name))
+    if pieces == "segmented":
+        settings = replace(settings, render_segment_parallel_enabled=True)
+
+        def segmented(settings, effective, job_dir, source, output, **kwargs):
+            if kwargs["refresh_web_preview"]:
+                refreshed.append(output.name)
+            return output
+
+        monkeypatch.setattr(render, "_render_final_segmented", segmented)
+    render.render_final_video(settings, job.job_dir, job.source_path, force=True, burn_subtitles=True)
+    translate_subtitles(settings, job.job_dir, target_language="en", force=True)
+
+    render_translated(settings, job, "en")
+
+    assert refreshed == ["final.mp4"]
+
+
+# ----- the encoder of the job -----
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_a_job_pinned_to_the_cpu_renders_its_translation_on_the_cpu(settings, job, ffmpeg, monkeypatch, pinned):
+    """"Retry on the CPU" keeps libx264 for the job when the GPU encoder failed it; its commands used the global encoder."""
+    monkeypatch.setattr(render, "probe_nvenc_encoder", lambda path: {"available": True})
+    settings = replace(settings, render_video_encoder="h264_nvenc", api_host="127.0.0.1", api_port=0)
+    queue = queue_repository_for(settings)
+    if pinned:  # as the rerun route keeps it
+        queue.complete(queue.enqueue(job.job_dir.name, {"path": str(job.source_path), "render_video_encoder": "libx264"})["id"])
+    translate_subtitles(settings, job.job_dir, target_language="en", force=True)
+    server = create_server(settings, start_queue_worker=False)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+    thread.start()
+    try:
+        client = HTTPConnection(*server.server_address, timeout=10)
+        client.request("POST", f"/jobs/{job.job_dir.name}/subtitles/render-translated", '{"target_language": "en"}', {"Content-Type": "application/json"})
+        assert client.getresponse().status == 202
+        client.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+    _execute_queue_item(settings, queue.get_by_job(job.job_dir.name))
+
+    assert ffmpeg[-1]["output"] == "final_translated_en.mp4"
+    used = re.search(r"-c:v (\S+)", ffmpeg[-1]["filters"])[1]
+    assert used == ("libx264" if pinned else "h264_nvenc")
+    assert queue.process_options(job.job_dir.name) == ({"render_video_encoder": "libx264"} if pinned else {})

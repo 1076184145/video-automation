@@ -15,6 +15,7 @@ PROVIDER_ERROR_CODES = {
     "rate_limited",
     "network_error",
     "response_invalid",
+    "frame_unavailable",
     "provider_error",
 }
 

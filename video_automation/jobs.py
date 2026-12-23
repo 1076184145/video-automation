@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import threading
+import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -355,12 +356,23 @@ def safe_job_dir(jobs_dir: Path, job_name: str) -> Path | None:
 
 def load_job(state_path: Path) -> Job | None:
     try:
-        data = json.loads(state_path.read_text(encoding="utf-8"))
+        data = json.loads(_read_state(state_path))
     except (OSError, ValueError):
         return None
     if not isinstance(data, dict) or not isinstance(data.get("source_path"), str):
         return None
     return _job_from_state(state_path, data, stored_flow_fields(data))
+
+
+def _read_state(state_path: Path) -> str:
+    """The text of a job.json. On Windows a save that replaces it makes it unreadable for a moment, which the page took for a
+    job that is gone (see io_utils.replace_file for the other side)."""
+    for attempt in range(3):
+        try:
+            return state_path.read_text(encoding="utf-8")
+        except PermissionError:
+            time.sleep(0.01 * (attempt + 1))
+    return state_path.read_text(encoding="utf-8")
 
 
 def _job_from_state(state_path: Path, data: dict[str, Any], flow: dict[str, Any]) -> Job:

@@ -6,7 +6,7 @@ import { formatClipTimeInput, parseClipTime } from "./clip-time.js";
 import { icon } from "./icons.js";
 import { renderAiDisclosure } from "./ai-disclosure.js";
 import { providerErrorMessageKey } from "./provider-errors.js";
-import { localizedErrorMessage, t } from "./i18n.js";
+import { language, localizedErrorMessage, t } from "./i18n.js";
 import { animateContentRefresh, removeWithMotion } from "./motion.js";
 import { clearReviewDraft, createDraftSaver, loadReviewDraft } from "./review-drafts.js";
 import { setButtonLoading, showToast } from "./toast.js";
@@ -81,8 +81,8 @@ export function renderClipRow(clip, index, feedback) {
     <td><input type="checkbox" class="clip-select" data-clip-select aria-label="${t("job.select_clip")}" /></td>
     <td>${index + 1}</td>
     <td><label class="check" style="padding:4px;border:none;background:transparent;box-shadow:none;"><input type="checkbox" data-field="keep" ${clip.keep === false ? "" : "checked"} /></label></td>
-    <td><input class="time-input" type="text" inputmode="text" data-field="start" value="${formatClipTimeInput(clip.start || 0, 3)}" title="${t("job.time_format_hint")}" /></td>
-    <td><input class="time-input" type="text" inputmode="text" data-field="end" value="${formatClipTimeInput(clip.end || 0, 3)}" title="${t("job.time_format_hint")}" /></td>
+    <td><input class="time-input" type="text" inputmode="text" data-field="start" value="${formatClipTimeInput(clip.start || 0, 3, language())}" title="${t("job.time_format_hint")}" /></td>
+    <td><input class="time-input" type="text" inputmode="text" data-field="end" value="${formatClipTimeInput(clip.end || 0, 3, language())}" title="${t("job.time_format_hint")}" /></td>
     <td>${formatTime(clip.duration)}</td>
     <td><span class="badge optional" title="${escapeHtml(scoreTitle)}">${escapeHtml(String(score))}</span></td>
     <td>${clip.scene_count || 0}</td>
@@ -268,6 +268,7 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
       const confirmed = await confirmAction(t("job.cuts_version_discard_confirm"), {
         title: t("job.cuts_version_reload"),
         confirmLabel: t("job.cuts_version_reload"),
+        cancelLabel: t("common.cancel"),
       });
       if (!confirmed) return;
       draftSaver.cancel();

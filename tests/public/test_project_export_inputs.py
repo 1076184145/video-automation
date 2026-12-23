@@ -17,12 +17,12 @@ from typing import Any
 
 import pytest
 
-from video_automation import project_exports
+from video_automation import api_job_utils, project_exports
 from video_automation.api_job_utils import job_files
 from video_automation.project_exports import generate_project_exports
 
 from mp4_files import mp4, mp4_of, text_of
-from pipeline_support import read_json, write_clip_timeline_map
+from pipeline_support import put, read_json, write_clip_timeline_map
 
 A, B = (0.0, 4.0), (10.0, 14.0)
 TEXT = [(0.5, 3.5, "first words"), (10.5, 13.5, "second words")]
@@ -355,6 +355,61 @@ def test_a_timeline_of_the_rendered_video_belongs_to_that_video(settings, job):
     assert set(earlier(job)) == PREMIERE | {"project_export_manifest.json"}
     generate_project_exports(settings, job.job_dir, targets=["premiere"])
     assert earlier(job) == {}
+
+
+# ----- files of the same size and time -----
+# Linux counts file times in steps of a few milliseconds, so what is written twice in a moment can keep its time.
+
+def test_every_export_is_listed_as_current_however_soon_it_follows_the_last_one(settings, job):
+    def written() -> dict[Path, os.stat_result]:
+        paths = [job.job_dir / "project_export_manifest.json", *(exported(job, name) for name in PREMIERE)]
+        return {path: path.stat() for path in paths}
+
+    job.source_path.unlink()
+    generate_project_exports(settings, job.job_dir, targets=["premiere"])
+    for content in (b"rendered 2", b"rendered 3", b"rendered 4"):
+        render_video(job.job_dir, content, A, B)
+        before = written()
+        assert set(earlier(job)) == PREMIERE | {"project_export_manifest.json"}
+        generate_project_exports(settings, job.job_dir, targets=["premiere"])
+        for path, stat in before.items():
+            os.utime(path, ns=(stat.st_mtime_ns,) * 2)
+        assert {path: stat.st_size for path, stat in written().items()} == {path: stat.st_size for path, stat in before.items()}
+        assert earlier(job) == {}, content
+
+
+@pytest.mark.parametrize("how", ["replaced", "in place"])
+def test_an_export_manifest_is_told_from_another_one_of_the_same_size_and_time(settings, job, how):
+    manifest = job.job_dir / "project_export_manifest.json"
+    generate_project_exports(settings, job.job_dir)
+    current = manifest.read_bytes()
+    plan = read_json(manifest)["exports"]["premiere"]["made_from"]["plan"].encode()
+    other = current.replace(plan, plan[::-1])
+    assert other != current and earlier(job) == {}
+    for _ in range(2):
+        put(manifest, other, how)
+        assert set(earlier(job)) == PREMIERE | PACKAGE | {manifest.name}
+        put(manifest, current, how)
+        assert earlier(job) == {}
+
+
+@pytest.mark.parametrize(("name", "old", "new"), [("transcript.json", b"first", b"FIRST"), ("cuts.json", b"14.0", b"13.0")])
+def test_an_input_is_told_from_another_one_of_the_same_size_and_time(settings, job, name, old, new):
+    generate_project_exports(settings, job.job_dir)
+    current = (job.job_dir / name).read_bytes()
+    assert earlier(job) == {}
+    put(job.job_dir / name, current.replace(old, new))
+    assert set(earlier(job)) == PREMIERE | PACKAGE | {"project_export_manifest.json"}
+    put(job.job_dir / name, current)
+    assert earlier(job) == {}
+
+
+def test_a_job_that_did_not_change_is_not_checked_again(settings, job, monkeypatch):
+    generate_project_exports(settings, job.job_dir)
+    write_transcript(job.job_dir, [(0.5, 3.5, "other words")])
+    listed = job_files(job.job_dir)
+    monkeypatch.setattr(api_job_utils, "export_is_current", lambda *_: pytest.fail("checked again"))
+    assert job_files(job.job_dir) == listed and earlier(job)
 
 
 # ----- exports of earlier versions -----

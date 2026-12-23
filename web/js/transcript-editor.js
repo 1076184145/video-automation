@@ -3,7 +3,7 @@ import { parseClipTime } from "./clip-time.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { projectKeptTranscript } from "./kept-transcript.js";
 import { t, tCount } from "./i18n.js";
-import { clearReviewDraft, createDraftSaver, loadReviewDraft } from "./review-drafts.js";
+import { clearReviewDraft, createDraftSaver, loadReviewDraft, saveReviewDraft } from "./review-drafts.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { escapeHtml, formatTime } from "./utils.js";
 export const TRANSCRIPT_PAGE_SIZE = 200;
@@ -89,15 +89,28 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
   initializeTranscriptState(root);
   const binding = { jobName };
   boundTranscriptJobs.set(root, binding);
-  const draftSaver = createDraftSaver(jobName, "transcript", () => collectEditedTranscript(root), undefined, () => versions);
+  // `written` is the text this window last stored as its draft, `sent` the text its last save request carried.
+  let written = null;
+  let sent = null;
+  const readDraft = () => {
+    const segments = collectEditedTranscript(root);
+    written = JSON.stringify(segments);
+    return segments;
+  };
+  const draftSaver = createDraftSaver(jobName, "transcript", readDraft, undefined, () => versions);
+  const send = () => {
+    const segments = collectEditedTranscript(root);
+    sent = JSON.stringify(segments);
+    return API.updateTranscript(jobName, segments, versions.saved);
+  };
   const save = async () => {
     try {
-      return await API.updateTranscript(jobName, collectEditedTranscript(root), versions.saved);
+      return await send();
     } catch (error) {
       // The held edit was applied before the page heard of it: this one was made on top of it.
       if (!isVersionConflict(error) || !versions.held || error.payload.transcript_version !== versions.held) throw error;
       Object.assign(versions, { saved: versions.held, held: null });
-      return API.updateTranscript(jobName, collectEditedTranscript(root), versions.saved);
+      return send();
     }
   };
   const handler = async (e) => {
@@ -148,6 +161,22 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
       // draft built on the earlier one can follow it (it rewrote cuts.json with the same clips).
       try { onTranscriptSaved(result); } catch { /* the transcript itself is saved */ }
       if (result?.transcript_version) Object.assign(versions, { saved: result.transcript_version, held: null });
+      // Edits made while the save was on its way are not in it: they stay, unsaved. They are on the page if it is still
+      // open, else in the draft it stored when it closed. That draft now builds on the transcript just saved, unless
+      // another window wrote it: then it stays as it is, and its save is checked against the transcript it was made in.
+      const open = boundTranscriptJobs.get(root) === binding;
+      const later = open ? JSON.stringify(collectEditedTranscript(root)) : JSON.stringify(loadReviewDraft(jobName, "transcript")?.data ?? null);
+      if (later !== sent && later !== "null") {
+        draftSaver.cancel();
+        if (open || later === written) saveReviewDraft(jobName, "transcript", JSON.parse(later), undefined, versions);
+        if (shownHere()) {
+          const kept = `${t("job.save_transcript_preview")} ${t("job.transcript_unsaved_draft")}`;
+          setTranscriptMessage(kept);
+          showToast(kept, "success");
+        }
+        await reload({ keepTranscriptEdits: true });
+        return;
+      }
       draftSaver.cancel();
       clearReviewDraft(jobName, "transcript");
       if (shownHere()) {

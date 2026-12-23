@@ -359,6 +359,7 @@ def _execute_managed_job_command(
                 burn_subtitles=True,
                 subtitle_filename=translated_clipped_ass_name(target_language),
                 output_filename=output_filename,
+                refresh_web_preview=False,  # web_preview.mp4 stays the preview of final.mp4, as for a video for another platform
                 resource_wait_callback=on_wait,
                 resource_acquired_callback=on_acquired,
                 control_callback=control_callback,

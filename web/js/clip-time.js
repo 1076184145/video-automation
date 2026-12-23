@@ -1,4 +1,6 @@
-export function formatClipTimeInput(value, precision = 1) {
+/** A time for a time field: "1分23.5秒", or with language "en" the way an English page writes it ("1m23.5s", as its hint
+ * shows). parseClipTime reads both. */
+export function formatClipTimeInput(value, precision = 1, language = "zh") {
   const total = Math.max(0, Number(value) || 0);
   const whole = Math.floor(total);
   const hours = Math.floor(whole / 3600);
@@ -6,8 +8,9 @@ export function formatClipTimeInput(value, precision = 1) {
   const seconds = whole % 60;
   const fraction = total - whole;
   const secondsText = fraction > 0.0005 ? (seconds + fraction).toFixed(precision).replace(/\.?0+$/, "") : String(seconds);
-  if (hours > 0) return `${hours}时${minutes}分${secondsText}秒`;
-  return minutes > 0 ? `${minutes}分${secondsText}秒` : `${secondsText}秒`;
+  const [h, m, s] = language === "en" ? ["h", "m", "s"] : ["时", "分", "秒"];
+  if (hours > 0) return `${hours}${h}${minutes}${m}${secondsText}${s}`;
+  return minutes > 0 ? `${minutes}${m}${secondsText}${s}` : `${secondsText}${s}`;
 }
 
 export function parseClipTime(value) {

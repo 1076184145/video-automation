@@ -69,11 +69,47 @@ def picture_seconds(path: Path) -> float | None:
         return None
 
 
+def picture_size(path: Path) -> tuple[int, int] | None:
+    """The width and height at which an MP4 shows its picture (the header of its first video track), or None if that is
+    not told. Read when a video is handed over, not when it is listed."""
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as handle:
+            index = next(((begin, end) for kind, begin, end in _boxes(handle, 0, size) if kind == b"moov"), None)
+            for kind, begin, end in _boxes(handle, *index) if index else ():
+                if kind != b"trak" or _track(handle, begin, end)[0] != b"vide":
+                    continue
+                header = next(((start, stop) for inner, start, stop in _boxes(handle, begin, end) if inner == b"tkhd"), None)
+                if header is None:
+                    return None
+                handle.seek(header[0])
+                content = handle.read(min(header[1] - header[0], 96))
+                at = 88 if content[:1] == b"\x01" else 76  # width and height, 16.16 fixed point
+                if len(content) < at + 8:
+                    return None
+                width, height = (value >> 16 for value in struct.unpack(">II", content[at:at + 8]))
+                return (width, height) if width and height else None
+    except OSError:
+        return None
+    return None
+
+
 def is_too_short(lasts: float, seconds: float, clips: int = 1) -> bool:
     """Whole frames and audio blocks never add up to the plan exactly: up to a frame is lost with every clip, and a recording
     can end a little before the time its header names. A stopped render lacks more than that."""
     allowed = min(seconds / 4, 0.5 + 0.04 * clips) + seconds * 0.01
     return lasts + allowed < seconds
+
+
+def piece_seconds(source: Path, start: float, end: float, lasts: float) -> float:
+    """How long the picture of a piece copied from ``source`` (from ``start`` to ``end``) has to last. A copy holds the
+    picture of its whole range. The picture of a recording can end a little before the length its header names (``lasts``),
+    and the picture of a piece from its end then ends there too. A picture that ends far earlier is not taken as the
+    measure: a copy of it lacks what the range asks for."""
+    picture = picture_seconds(source)
+    if picture and not is_too_short(picture, lasts):
+        end = min(end, picture)
+    return max(0.0, end - start)
 
 
 @lru_cache(maxsize=4096)

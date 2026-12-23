@@ -180,20 +180,99 @@ def test_a_word_split_by_moving_clips_is_not_said_twice(export):
 # --- segments without word times ---------------------------------------------------------------------
 
 
+def between(clips: list[Range], end: float) -> list[Range]:
+    """What the clips leave out, for a recording where that is only pauses."""
+    edges = sorted(set(clips))
+    gaps = zip([0.0, *(stop for _, stop in edges)], [*(start for start, _ in edges), end], strict=True)
+    return [(stop, start) for stop, start in gaps if start > stop]
+
+
 def test_without_word_times_the_text_is_shown_once_for_the_time_that_was_kept(export):
     whole = segment(words_of(ALPHABET), timed=False)
-    assert export([whole], [(0.0, 1.5), (2.0, 4.0), (6.0, 10.0)]) == [(0.0, 7.5, ALPHABET)]
+    clips = [(0.0, 1.5), (2.0, 4.0), (6.0, 10.0)]
+    assert export([whole], clips, between(clips, 10.0)) == [(0.0, 7.5, ALPHABET)]
     assert export([whole], [(0.0, 12.0)]) == [(0.0, 10.0, ALPHABET)]
     # Moved apart: with the longer part, not with both.
-    assert export([whole], [(6.0, 8.0), (0.0, 5.0)]) == [(2.0, 7.0, ALPHABET)]
+    clips = [(6.0, 8.0), (0.0, 5.0)]
+    assert export([whole], clips, between(clips, 10.0)) == [(2.0, 7.0, ALPHABET)]
     # Repeated on purpose: each time.
-    assert export([whole], [(0.0, 5.0), (12.0, 14.0), (0.0, 5.0)]) == [(0.0, 5.0, ALPHABET), (7.0, 12.0, ALPHABET)]
+    clips = [(0.0, 5.0), (12.0, 14.0), (0.0, 5.0)]
+    assert export([whole], clips, between(clips, 14.0)) == [(0.0, 5.0, ALPHABET), (7.0, 12.0, ALPHABET)]
 
 
 def test_without_word_times_every_segment_keeps_its_own_place(export):
     segments = [segment(words_of(text, at), timed=False) for text, at in (("First sentence.", 0.0), ("Second one.", 2.0), ("Third one.", 5.0))]
-    cues = export(segments, [(0.0, 2.5), (2.7, 3.5), (5.0, 6.0)])
+    cues = export(segments, [(0.0, 2.5), (2.7, 3.5), (5.0, 6.0)], [(2.5, 2.7)])
     assert cues == [(0.0, 1.0, "First sentence."), (2.0, 2.8, "Second one."), (3.3, 4.3, "Third one.")]
+
+
+def test_a_click_that_was_cut_out_does_not_take_a_line_without_word_times_with_it(export):
+    whole = segment(words_of(ALPHABET), timed=False)
+    assert said(export([whole], [(0.0, 3.0), (3.1, 10.0)])) == ALPHABET.split()
+
+
+SPOKEN = "We open the hood PIN 4711 ZEBRA and check the oil."
+
+
+def files_of(job_dir: Path) -> str:
+    files = [path for path in (job_dir / "project_exports").rglob("*") if path.is_file() and path.suffix != ".mp4"]
+    assert len(files) == 6, files
+    return "\n".join(path.read_text(encoding="utf-8") for path in [*files, job_dir / "project_export_manifest.json"])
+
+
+@pytest.mark.parametrize("clips", [[(0.0, 2.0), (3.5, 12.0)], [(3.5, 12.0), (0.0, 2.0)], [(3.5, 12.0)]], ids=["cut out", "reordered", "start cut off"])
+def test_a_line_is_left_out_when_nobody_can_tell_which_words_were_cut_out_of_it(export, clips):
+    lines = [segment(words_of(SPOKEN), timed=False), segment(words_of("That is all.", 7.0), timed=False)]
+    assert [text for _, _, text in export(lines, clips)] == ["That is all."]
+    files = files_of(export.job_dir)
+    assert not re.search(r"\b(PIN|4711|ZEBRA)\b", files)  # whole words: a file time in the manifest can contain 4711
+
+    # Both packages say which line it is by its time, and not what it said.
+    records = json.loads((export.job_dir / "project_export_manifest.json").read_text(encoding="utf-8"))["exports"]
+    assert [record["subtitles_left_out"] for record in records.values()] == [[{"start": 0.0, "end": 5.5}]] * 2
+    for folder in ("premiere", "jianying_package"):
+        note = (export.job_dir / "project_exports" / folder / "README_IMPORT.txt").read_text(encoding="utf-8")
+        assert "Lines left out of the subtitle file: 1\n" in note and "00:00:00,000 - 00:00:05,500" in note
+        assert note.count("Burned-in captions may still show these lines in full, including words you cut.") == 1
+
+
+def test_several_lines_are_listed_and_the_next_export_writes_nothing(settings, export):
+    lines = [segment(words_of(SPOKEN, start), timed=False) for start in (0.0, 6.0)]
+    assert export(lines, [(0.0, 2.0), (3.5, 8.0), (9.5, 12.0)]) == []
+    records = json.loads((export.job_dir / "project_export_manifest.json").read_text(encoding="utf-8"))["exports"]
+    assert [[line["start"] for line in record["subtitles_left_out"]] for record in records.values()] == [[0.0, 6.0]] * 2
+    note = (export.job_dir / "project_exports" / "premiere" / "README_IMPORT.txt").read_text(encoding="utf-8")
+    assert "Lines left out of the subtitle file: 2\n" in note and "00:00:06,000 - 00:00:11,500" in note
+
+    def written() -> dict[Path, int]:
+        return {path: path.stat().st_mtime_ns for path in export.job_dir.rglob("*") if path.is_file()}
+
+    before = written()
+    generate_project_exports(settings, export.job_dir)
+    assert written() == before
+
+
+def test_nothing_is_said_about_lines_that_were_cut_out_as_a_whole(export):
+    lines = [segment(words_of(SPOKEN), timed=False), segment(words_of("That is all.", 7.0), timed=False)]
+    assert [text for _, _, text in export(lines, [(6.0, 12.0)])] == ["That is all."]
+    files = files_of(export.job_dir)
+    assert "ZEBRA" not in files and "left out" not in files and "left_out" not in files and "Burned-in" not in files
+
+
+def test_removed_words_without_a_duration_do_not_go_to_the_word_before_them(export):
+    line = segment(words_of(SPOKEN))
+    for word in line["words"]:
+        if word["word"] in ("PIN", "4711", "ZEBRA", "check"):
+            word["end"] = word["start"]
+    assert said(export([line], [(0.0, 1.9), (3.6, 12.0)])) == "We open the hood and check the oil.".split()
+
+
+def test_words_that_share_a_time_are_left_out_when_a_part_of_it_was_cut(export):
+    line = segment(words_of(SPOKEN))
+    # Written anew in the editor: these five words have one time together, see transcript_edits.
+    line["words"][3:8] = [{"start": 1.5, "end": 4.0, "word": "hood PIN 4711 ZEBRA and", "approximate": True}]
+    assert said(export([line], [(0.0, 12.0)])) == SPOKEN.split()
+    assert said(export([line], [(0.0, 2.0), (3.5, 12.0)])) == "We open the check the oil.".split()
 
 
 # --- edited text -------------------------------------------------------------------------------------
@@ -208,7 +287,8 @@ def test_a_corrected_word_keeps_the_place_of_the_word_it_replaces(export):
 
 def test_a_rewritten_segment_is_shown_once(export):
     rewritten = segment(words_of("park the truck by the stop"), "XYZ 123")
-    assert export([rewritten], [(0.0, 1.0), (2.0, 3.0)]) == [(0.0, 2.0, "XYZ 123")]
+    assert export([rewritten], [(0.0, 1.0), (2.0, 3.0)], [(1.0, 2.0)]) == [(0.0, 2.0, "XYZ 123")]
+    assert export([rewritten], [(0.0, 1.0), (2.0, 3.0)]) == [], "nobody can tell whether it still says what was cut out"
 
 
 def test_a_blanked_segment_stays_blank_and_the_numbers_have_no_gap(export, settings):
@@ -241,14 +321,14 @@ def burned_in(settings, job_dir: Path) -> str:
     ids=["uncut", "phrase-removed", "cut-inside-words", "reordered"],
 )
 def test_the_export_and_the_video_say_the_same(export, settings, clips, timed):
-    cues = export([segment(words_of(ALPHABET), timed=timed)], clips)
+    cues = export([segment(words_of(ALPHABET), timed=timed)], clips, () if timed else between(clips, 10.0))
     assert burned_in(settings, export.job_dir).split() == said(cues)
     assert len(said(cues)) == len(set(said(cues))), "nothing twice"
 
 
 def test_a_clip_shorter_than_a_caption_does_not_start_the_text_again(export, settings):
     whole = segment(words_of(ALPHABET), timed=False)
-    cues = export([whole], [(0.0, 3.0), (4.0, 4.2), (6.0, 10.0)])
+    cues = export([whole], [(0.0, 3.0), (4.0, 4.2), (6.0, 10.0)], [(3.0, 4.0), (4.2, 6.0)])
     assert cues == [(0.0, 7.2, ALPHABET)]
     assert burned_in(settings, export.job_dir) == ALPHABET
 
@@ -260,7 +340,7 @@ def test_text_over_several_clips_is_judged_by_the_time_it_was_spoken(export, set
     pauses = [(left[1], right[0]) for left, right in zip(sounds, sounds[1:], strict=False)]
     text = "好对停走左右快慢来去"
     cues = export([{"start": 0.0, "end": 12.0, "text": text}], [(0.0, 3.0), (3.5, 7.0), (7.5, 12.0)], pauses)
-    assert cues == [(0.0, 11.0, text)], "the export filters nothing"
+    assert cues == ([] if sung else [(0.0, 11.0, text)]), "the export leaves out only what speech was cut out of"
     assert burned_in(settings, export.job_dir) == ("" if sung else text)
 
 

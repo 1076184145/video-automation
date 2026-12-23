@@ -11,6 +11,7 @@ from .covers import (
     select_cover,
 )
 from .highlight_cut import generate_highlight_cut
+from .job_options import check_switches
 from .library_api import has_empty_cut_plan, structured_error
 from .llm_tools import save_metadata
 from .routing import RouteMatch
@@ -144,6 +145,7 @@ class EnhancementRoutes:
         if payload is None:
             return
         try:
+            check_switches(payload, ("force",))
             highlight_cut = generate_highlight_cut(
                 job.job_dir,
                 target_seconds=float(payload.get("target_seconds") or 60),
@@ -163,6 +165,7 @@ class EnhancementRoutes:
             return
         target_seconds = float(payload.get("target_seconds") or 60)
         try:
+            check_switches(payload, ("force_cut",))
             highlight_cut = generate_highlight_cut(
                 job.job_dir,
                 target_seconds=target_seconds,

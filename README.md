@@ -105,7 +105,7 @@ Included in the local workflow:
 - Job progress, restart recovery, and a persistent task queue
 - Stage-aware progress, durable retries, and cooperative cancel/delete controls
 - Speech transcription with Whisper-compatible local backends
-- Silence, freeze, scene, and damaged-frame checks
+- Silence, freeze, scene, and damaged-frame checks. Freeze results only narrow the cuts to pauses with a still picture; if none are found (FFmpeg 8 gives none the app can read), cuts follow the sound alone
 - Suggested cuts, transcript editing (correcting a word keeps the timing of all the others), line-bounded subtitles, and a horizontally scrollable clip editor
 - Bounded local clip-boundary refinement that avoids partial words without increasing invalid-media coverage
 - Browser preview plus full-quality `final.mp4`
@@ -117,7 +117,7 @@ Included in the local workflow:
 
 Optional features:
 
-- AI covers, translation, titles, descriptions, and semantic highlights. If both the cover API key and local cover model are absent, **Generate frame covers** uses the existing fallback on your machine when it is enabled and Pillow is installed. OpenRouter covers (selected by provider or by `COVER_BASE_URL`) use only `COVER_API_KEY` or the **Cover API key** in Settings and never send `OPENAI_API_KEY`; [`.env.example`](.env.example) explains how to move an OpenRouter key out of `OPENAI_API_KEY`. With `COVER_PROVIDER=openrouter`, set `COVER_BASE_URL` to `https://openrouter.ai/api/v1` or your compatible endpoint; the default OpenAI address is refused before any request. Metadata can also fall back to local rules. A translated video shows the saved translation; after you correct the transcript, translate the subtitles again before you render it.
+- AI covers, translation, titles, descriptions, and semantic highlights. If both the cover API key and local cover model are absent, **Generate frame covers** uses the existing fallback on your machine when it is enabled and Pillow is installed. OpenRouter covers (selected by provider or by `COVER_BASE_URL`) use only `COVER_API_KEY` or the **Cover API key** in Settings and never send `OPENAI_API_KEY`; [`.env.example`](.env.example) explains how to move an OpenRouter key out of `OPENAI_API_KEY`. With `COVER_PROVIDER=openrouter`, set `COVER_BASE_URL` to `https://openrouter.ai/api/v1` or your compatible endpoint; the default OpenAI address is refused before any request. Metadata can also fall back to local rules. A translated video shows the saved translation; after you correct the transcript, translate the subtitles again before you render it. A translation has no word times, so a translated line stays whole where you cut some of its words, and a line the translation left out stays in the spoken language: check the translated video before you publish it.
 - NVIDIA CUDA/NVENC acceleration, serialized across processes by a kernel file lock
 - Opt-in per-platform aspect variants and segment-parallel final rendering (`PLATFORM_VARIANTS_ENABLED`, `RENDER_SEGMENT_PARALLEL_ENABLED`)
 - Faster-Whisper local transcription (`medium` primary, `small` fallback by default); legacy FunASR configurations remain supported
@@ -129,7 +129,7 @@ External AI features require a provider key; local Hugging Face mode does not. K
 migration deletes the source only after verified readback and preserves it on failure. **Health**
 shows resolved paths; editable directory and tool values are in **Settings**. See [`.env.example`](.env.example).
 
-Semantic highlight analysis samples the full transcript and returns precise intervals; those intervals drive the highlight cut and cover context instead of expanding back to whole structural clips. With OpenRouter image models that support references, cover generation locally extracts one frame from the top-ranked semantic intervals, preferring a clear centered subject over repeated or split-screen layouts, and sends it with the cover prompt only when you explicitly run the external cover feature.
+Semantic highlight analysis samples the full transcript and returns precise intervals; those intervals drive the highlight cut and cover context instead of expanding back to whole structural clips. With OpenRouter image models that support references, cover generation locally extracts one frame from the top-ranked semantic intervals, preferring a clear centered subject over repeated or split-screen layouts, and sends it with the cover prompt only when you explicitly run the external cover feature. Once speech has been cut out, a new cover uses only what the edited video keeps: its pictures, transcript and highlights. Titles and descriptions saved for the job are then not used, and the title field starts empty: enter a title, or the cover shows the file name.
 Failed semantic-provider attempts preserve the last good `highlights.json` and write only provider, model, status, and a stable error code to
 `highlights_attempt.json`; prompts, transcripts, and API keys are not stored there. Structured output is schema-validated with repair retries and an optional fallback provider (`LLM_FALLBACK_PROVIDER`).
 

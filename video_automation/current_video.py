@@ -17,7 +17,7 @@ from typing import Any
 from .cuts_version import read_cuts_snapshot, require_kept_clips
 from .render_timeline_map import read_timeline_map
 from .timeline_mapping import kept_clips, timeline_spans
-from .video_check import video_problem
+from .video_check import is_too_short, picture_seconds, video_problem
 
 RENDER_OUTDATED_MESSAGE = "The video does not match the current clips. Render it again."
 RENDER_INVALID_MESSAGE = "The video file is damaged or incomplete. Render it again."
@@ -77,12 +77,29 @@ def video_is_damaged(job_dir: Path) -> bool:
     return video is not None and damage_of(video) is not None
 
 
-def require_current_video(job_dir: Path) -> Path | None:
+def require_current_video(job_dir: Path, settings: Any = None) -> Path | None:
     """The video to deliver (None if nothing is rendered). Raises when the plan keeps nothing, or when the video is known
-    to be damaged or to show other clips than it keeps."""
+    to be damaged or to show other clips than it keeps.
+
+    Given ``settings``, where a video is handed over, a video whose index does not tell how long its picture lasts (a
+    fragmented MP4) is measured by FFprobe if its record says how long it should last. Without such a record, or when
+    FFprobe cannot tell either, it is used as before."""
     require_kept_clips(job_dir)
     if video_is_damaged(job_dir):
         raise RuntimeError(RENDER_INVALID_MESSAGE)
     if video_is_outdated(job_dir):
         raise RuntimeError(RENDER_OUTDATED_MESSAGE)
-    return preferred_video(job_dir)
+    video = preferred_video(job_dir)
+    if settings is not None and video is not None and _picture_falls_short(settings, video):
+        raise RuntimeError(RENDER_INVALID_MESSAGE)
+    return video
+
+
+def _picture_falls_short(settings: Any, video: Path) -> bool:
+    spans = (read_timeline_map(video) or {}).get("spans") or []
+    if not spans or picture_seconds(video) is not None:
+        return False  # nothing to compare it with, or damage_of has compared it already
+    from . import render  # it uses this module
+
+    lasts = render._probed_picture_seconds(settings, video)
+    return lasts is not None and is_too_short(lasts, spans[-1]["output_end"], len(spans))

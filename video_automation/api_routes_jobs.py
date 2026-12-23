@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from .api_job_utils import (
+    FileId,
     job_feedback,
     job_files,
     job_is_terminal,
@@ -22,7 +23,9 @@ from .api_job_utils import (
     record_transcript_preferences,
     remove_render_outputs,
     save_clip_feedback,
+    speech_was_removed,
     transcript_summary,
+    translation_warnings,
     update_transcript_from_editor,
     validate_transcript_segments,
 )
@@ -39,7 +42,7 @@ from .cuts_version import (
 from .job_save_lock import JobSaveLock, job_save_lock
 from .events import deferred_events
 from .io_utils import read_json_file, write_json_atomic
-from .job_options import with_changes, with_records
+from .job_options import check_switches, with_changes, with_records
 from .jobs import Job, flow_job_payload, list_jobs, load_job, safe_job_dir
 from .library import new_revision_id
 from .library_api import (
@@ -74,6 +77,8 @@ COMMANDS_USING_THE_VIDEO = frozenset({"generate_publish_package", "generate_segm
 # These work from the recording and the clips. The other commands work from the recording, its transcript or a plan of
 # their own (highlights).
 COMMANDS_USING_KEPT_CLIPS = frozenset({"generate_project_export", "render_translated_subtitles"})
+# Switches of a queued command: true, false or null (not given). The text "false" would do the work it switches off.
+COMMAND_SWITCHES = ("force", "include_clips")
 
 # A rough-cut draft is one bounded text request. It may only drop whole kept occurrences; the remainder keeps
 # its saved order, times and keep flags, so no edited clip content is sent or changed.
@@ -241,7 +246,10 @@ class JobRoutes:
         except (OSError, ValueError):
             self._json(_cuts_snapshot_unavailable(), status=503)
             return
-        self._json({"cuts": snapshot.cuts, "cuts_version": snapshot.version})
+        self._json({
+            "cuts": snapshot.cuts, "cuts_version": snapshot.version,
+            "speech_removed": speech_was_removed(job_dir, snapshot.cuts),
+        })
 
     def _route_update_job_cuts(self, matched: RouteMatch, _query: str) -> None:
         settings = self.api_context.settings
@@ -821,7 +829,10 @@ class JobRoutes:
     ) -> dict[str, Any]:
         settings = self.api_context.settings
         payload = job.to_dict()
-        payload["files"] = job_files(job.job_dir)
+        file_ids: dict[str, FileId] = {}
+        payload["files"] = job_files(job.job_dir, file_ids)
+        if warnings := translation_warnings(job.job_dir, payload["files"], file_ids, settings):
+            payload["translation_warnings"] = warnings
         payload["feedback"] = job_feedback(job.job_dir)
         payload.update(library_fields or job_library_fields(settings, job.job_dir.name))
         if include_runtime:
@@ -884,6 +895,10 @@ class JobRoutes:
             "_command_payload": command_payload,
             "_runtime_settings_snapshot": snapshot_runtime_settings(settings),
         }
+        # A job pinned to an encoder ("retry on the CPU") renders with it in its commands too, such as a translated video.
+        encoder = queue_repository.process_options(job.job_dir.name).get("render_video_encoder")
+        if encoder:
+            payload["render_video_encoder"] = encoder
         return queue_repository.enqueue(job.job_dir.name, payload)
 
     def _queue_job_enhancement(self, job_name: str, command: str) -> None:
@@ -892,6 +907,11 @@ class JobRoutes:
             return
         payload = self._read_json()
         if payload is None:
+            return
+        try:
+            check_switches(payload, COMMAND_SWITCHES)
+        except ValueError as exc:
+            self._json({"error": str(exc)}, status=400)
             return
         queue_item = self._enqueue_job_command(job, command, payload)
         if queue_item is None:

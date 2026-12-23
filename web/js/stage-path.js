@@ -20,7 +20,7 @@ import {
 } from "./flow.js";
 import { localizedErrorMessage, t } from "./i18n.js";
 import { icon } from "./icons.js";
-import { renderJobError } from "./job-actions.js";
+import { renderFailedTask, renderJobError } from "./job-actions.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import {
   basename,
@@ -231,7 +231,7 @@ export function renderStageBody(ctx) {
   const state = stateOf(job);
   if (state === "failed") return renderFailureCard(ctx);
   if (state === "queued" || state === "running") return renderRunningCard(ctx);
-  return step === FLOW_FINISH ? renderFinishStep(ctx) : renderRoughStep(ctx);
+  return renderFailedTask(job) + (step === FLOW_FINISH ? renderFinishStep(ctx) : renderRoughStep(ctx));
 }
 
 function pipelineList(job, stages, files) {
@@ -381,7 +381,7 @@ function renderTechnicalDetails(ctx) {
     return entry ? formatTime(Number(entry.duration_seconds)) : "";
   };
   const counts = [
-    Array.isArray(freeze?.freezes) ? `${t("stage.tech_freezes")}: ${freeze.freezes.length}` : "",
+    Array.isArray(freeze?.freezes) ? `${t("stage.tech_freezes")}: ${freeze.freezes.length || t("stage.tech_no_freezes")}` : "",
     Array.isArray(scene?.scenes) ? `${t("stage.tech_scenes")}: ${scene.scenes.length}` : "",
   ].filter(Boolean);
   const values = TUNE_FIELDS
@@ -689,6 +689,7 @@ function tuneDrawerHtml(detection) {
             <label class="check"><input type="checkbox" data-tune-freeze checked /> ${t("new.detect_freeze")}</label>
             <label class="check"><input type="checkbox" data-tune-scenes checked /> ${t("new.detect_scenes")}</label>
             <label class="check"><input type="checkbox" data-tune-scan checked /> ${t("new.source_integrity_scan")}</label>
+            <p class="stage-fine">${t("new.detect_freeze_note")}</p>
             <button class="button" type="button" data-tune-rerun>${t("stage.rerun_rough")}</button>
             <p class="stage-fine">${t("stage.rerun_rough_note")}</p>
           </section>
