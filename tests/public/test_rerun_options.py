@@ -44,6 +44,7 @@ def work(monkeypatch) -> list[dict[str, Any]]:
             "job": job.job_dir.name, "stages": options["selected_stages"], "encoder": settings.render_video_encoder, "framing": settings.vertical_mode, "highlights": settings.unattended_highlights_enabled,
             **{name: options[keyword] for name, keyword in app.PIPELINE_FLAG_NAMES.items()},
             "skip_transcribe": options["skip_transcribe"], "whisper_language": options["whisper_language"],
+            "caption_look": settings.ass_preset, "platforms": settings.export_platforms,
         })
         job.set_status("needs_review")
         return job
