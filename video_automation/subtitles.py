@@ -18,7 +18,7 @@ from .caption_text import may_be_spaced
 from .clipped_captions import pauses_of, remap_captions
 from .config import Settings
 from .io_utils import read_json_file, write_text_atomic
-from .profanity import apply_replacements, censor_text
+from .profanity import apply_replacements, censor_parts, censor_text
 from .render_timeline_map import final_video_is_vertical
 from .timeline_mapping import kept_clips as _kept_clips
 from .timeline_mapping import remap_segments
@@ -154,12 +154,11 @@ def write_highlight_ass(
             continue
         group: list[dict[str, Any]] = []
         width = 0.
-        for word in words:
+        # Never expand/filter individual word durations; that would change alignment.
+        texts = [apply_replacements(str(word["text"]).strip(), settings.subtitle_replacements) for word in words]
+        texts = censor_parts(texts, settings.profanity_words, replacement=settings.subtitle_censor_replacement)
+        for word, text in zip(words, texts, strict=True):
             for start, end in map_interval(word["start"], word["end"], spans):
-                text = str(word["text"]).strip()
-                # Never expand/filter individual word durations; that would change alignment.
-                text = apply_replacements(text, settings.subtitle_replacements)
-                text = censor_text(text, settings.profanity_words, replacement=settings.subtitle_censor_replacement)
                 if not text:
                     continue
                 if group and (end - group[0]["start"] > 5 or width + _visual_width(text) > 28

@@ -28,7 +28,7 @@ _ENV_SNAPSHOT: ContextVar[dict[str, str] | None] = ContextVar(
 
 DEFAULT_WHISPER_INITIAL_PROMPT = ""
 DEFAULT_PROFANITY_WORDS = (
-    "\u64cd,\u8279,\u5367\u69fd,\u6211\u64cd,\u9000,\u50bb\u903c,"
+    "\u64cd,\u8279,\u5367\u69fd,\u6211\u64cd,\u50bb\u903c,"
     "\u725b\u903c,\u88c5\u903c,\u5988\u7684,\u4ed6\u5988\u7684,\u8349\u6ce5\u9a6c"
 )
 DEFAULT_SUBTITLE_CENSOR_REPLACEMENT = "[\u54d4]"
