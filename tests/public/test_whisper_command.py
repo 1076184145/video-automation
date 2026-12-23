@@ -96,6 +96,42 @@ def test_a_command_that_writes_only_text_is_no_error(run):
     assert (folder / "transcript.txt").read_text(encoding="utf-8") == LINES[0]["text"]
 
 
+# --- word times -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_word_times_are_asked_for_only_when_they_are_wanted(run, asked):
+    whisper = Whisper(WORDS if asked else LINES)
+    transcript = saved(run(whisper, whisper_word_timestamps=asked))
+    assert [command[-2:] == ["--word_timestamps", "True"] for command in whisper.commands] == [asked]
+    assert transcript["word_timestamps"] is asked
+
+
+def test_a_command_without_the_option_is_run_again_without_it(run):
+    whisper = Whisper(LINES)
+    usage = "usage: whisper [-h] ...\nwhisper: error: unrecognized arguments: --word_timestamps True"
+
+    def older(command, **kwargs):
+        if "--word_timestamps" in command:
+            whisper.commands.append(command)
+            return subprocess.CompletedProcess(command, 2, "", usage)
+        return whisper(command, **kwargs)
+
+    transcript = saved(run(older, whisper_word_timestamps=True))
+    assert ["--word_timestamps" in command for command in whisper.commands] == [True, False]
+    assert transcript["word_timestamps"] is False and transcript["segments"][0]["text"] == LINES[0]["text"]
+
+
+@pytest.mark.parametrize("code, err", [
+    (2, "whisper: error: unrecognized arguments: --initial_prompt x"), (1, "CUDA out of memory"), (2, "invalid --word_timestamps"),
+])
+def test_no_other_failure_is_run_again(run, code, err):
+    whisper = Whisper(None, code=code, err=err)
+    with pytest.raises(RuntimeError, match="whisper failed"):
+        run(whisper, whisper_word_timestamps=True)
+    assert len(whisper.commands) == 1
+
+
 # --- what was asked for, what was sent, what came back ------------------------------------------------
 
 
@@ -114,7 +150,7 @@ OTHER = {
 
 def test_the_settings_named_as_unused_do_not_reach_the_command(run, settings):
     names = transcribe.unused_transcription_settings(replace(settings, whisper_backend="cli"))
-    assert {"whisper_word_timestamps", "whisper_condition_on_previous_text", "whisper_vad_filter"} <= set(names)
+    assert {"whisper_condition_on_previous_text", "whisper_vad_filter"} <= set(names)
     plain = Whisper(LINES)
     transcript = saved(run(plain))
     for name in names:
@@ -132,7 +168,7 @@ def test_the_settings_named_as_unused_do_not_reach_the_command(run, settings):
 def test_the_saved_settings_say_what_was_not_used_and_keep_their_revision(run, settings):
     record = saved(run(Whisper(LINES)), "transcription_settings.json")
     assert record["settings"]["whisper_word_timestamps"] is True, "what was asked for"
-    assert "whisper_word_timestamps" in record["unused"]
+    assert "whisper_vad_filter" in record["unused"]
     assert set(record["unused"]) <= set(record["settings"])
     canonical = json.dumps(record["settings"], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     assert record["revision"] == hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -146,7 +182,8 @@ def test_faster_whisper_uses_all_of_them(settings, tmp_path):
 
 def test_the_settings_page_is_told_by_the_names_it_knows(settings):
     names = health._settings_payload(replace(settings, whisper_backend="cli"))["unused"]
-    assert {"WHISPER_WORD_TIMESTAMPS", "WHISPER_VAD_FILTER", "WHISPER_MODEL_FALLBACKS", "FASTER_WHISPER_DEVICE"} <= set(names)
+    assert "WHISPER_WORD_TIMESTAMPS" not in names
+    assert {"WHISPER_VAD_FILTER", "WHISPER_MODEL_FALLBACKS", "FASTER_WHISPER_DEVICE"} <= set(names)
     assert health._settings_payload(settings)["unused"] == []
     template = (Path(__file__).resolve().parents[2] / ".env.example").read_text(encoding="utf-8")
     assert all(f"\n{name}=" in template for name in names)

@@ -45,10 +45,11 @@ _MAX_ASR_CHARACTER_RUN = 4
 _SPACED_ASR_CHARACTER_RUN = re.compile(r"(?P<char>[^\s\d])(?:\s+(?P=char)){4,}")
 
 
-# The whisper command (WHISPER_BACKEND=cli) is given the model, the language and the first prompt; these only reach Faster-Whisper.
+# The whisper command (WHISPER_BACKEND=cli) is given the model, the language, the first prompt and whether to time words; these
+# only reach Faster-Whisper. The command has no voice activity filter: without the previous text it writes down the words of
+# background songs, so WHISPER_CONDITION_ON_PREVIOUS_TEXT is not passed on to it.
 _NOT_SENT_TO_THE_COMMAND = (
     "whisper_model_fallbacks",
-    "whisper_word_timestamps",
     "whisper_vad_filter",
     "whisper_condition_on_previous_text",
     "whisper_no_speech_threshold",
@@ -159,14 +160,10 @@ def _transcribe_audio_unlocked(
         command.extend(["--language", language])
     if settings.whisper_initial_prompt:
         command.extend(["--initial_prompt", settings.whisper_initial_prompt])
-    result = subprocess.run(
-        command,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=_transcribe_timeout(settings, audio_path),
-    )
+    timing = ["--word_timestamps", "True"] if settings.whisper_word_timestamps else []
+    result = _run_whisper_command(settings, audio_path, [*command, *timing])
+    if timing and result.returncode == 2 and re.search(r"unrecognized arguments:.*--word_timestamps", result.stderr):
+        result = _run_whisper_command(settings, audio_path, command)  # older than March 2023: it refused before doing any work
     if result.returncode != 0:
         raise RuntimeError(f"whisper failed: {result.stderr.strip() or result.stdout.strip()}")
 
@@ -185,6 +182,17 @@ def _transcribe_audio_unlocked(
         write_text_atomic(txt_path, "")
     if not srt_path.exists():
         write_text_atomic(srt_path, "")
+
+
+def _run_whisper_command(settings: Settings, audio_path: Path, command: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=_transcribe_timeout(settings, audio_path),
+    )
 
 
 def _run_funasr_with_whisper_fallback(
