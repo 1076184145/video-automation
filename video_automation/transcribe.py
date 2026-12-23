@@ -140,11 +140,26 @@ def _transcribe_audio_unlocked(
     if settings.whisper_backend != "cli":
         raise RuntimeError(f"unsupported WHISPER_BACKEND: {settings.whisper_backend}")
 
-    work_dir = job_dir / "_whisper"
-    if force and work_dir.exists():
-        shutil.rmtree(work_dir)
-    work_dir.mkdir(parents=True, exist_ok=True)
+    # Each run writes into a folder of its own. What an earlier one left behind is never taken for its result, also when the
+    # command of a run that was given up is still writing.
+    for left in job_dir.glob("_whisper-*"):
+        shutil.rmtree(left, ignore_errors=True)
+    work_dir = job_dir / f"_whisper-{uuid.uuid4().hex[:8]}"
+    work_dir.mkdir(parents=True)
+    try:
+        _transcribe_with_command(settings, audio_path, work_dir, txt_path, srt_path, json_path)
+        shutil.rmtree(job_dir / "_whisper", ignore_errors=True)
+        try:
+            work_dir.rename(job_dir / "_whisper")  # kept to look at; nothing reads it
+        except OSError:
+            pass
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
+
+def _transcribe_with_command(
+    settings: Settings, audio_path: Path, work_dir: Path, txt_path: Path, srt_path: Path, json_path: Path
+) -> None:
     command = [
         str(settings.whisper_bin),
         str(audio_path),

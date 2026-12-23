@@ -37,6 +37,11 @@ class Whisper:
             (Path(command[command.index("--output_dir") + 1]) / f"audio.{kind}").write_text(content, encoding="utf-8")
         return subprocess.CompletedProcess(command, self.code, self.out, self.err)
 
+    def asked(self) -> list[list[str]]:
+        """The commands without the folder the files go to, which is a new one each time."""
+        places = [command.index("--output_dir") + 1 for command in self.commands]
+        return [command[:place] + command[place + 1:] for command, place in zip(self.commands, places, strict=True)]
+
 
 @pytest.fixture
 def run(settings, tmp_path, monkeypatch):
@@ -46,10 +51,10 @@ def run(settings, tmp_path, monkeypatch):
     (folder / "audio.wav").write_bytes(b"")
     monkeypatch.setattr(transcribe, "_transcribe_timeout", lambda *_: 60.0)
 
-    def transcribe_with(whisper: Whisper, **changes: Any) -> Path:
+    def transcribe_with(whisper: Whisper, *, force: bool = True, **changes: Any) -> Path:
         monkeypatch.setattr(transcribe.subprocess, "run", whisper)
         used = replace(settings, whisper_backend="cli", **changes)
-        transcribe.transcribe_audio(used, folder / "audio.wav", folder, force=True)
+        transcribe.transcribe_audio(used, folder / "audio.wav", folder, force=force)
         return folder
 
     return transcribe_with
@@ -94,6 +99,57 @@ def test_a_command_that_writes_only_text_is_no_error(run):
     folder = run(Whisper(LINES, files=("txt", "srt")))
     assert saved(folder)["segments"] == []
     assert (folder / "transcript.txt").read_text(encoding="utf-8") == LINES[0]["text"]
+
+
+# --- what an earlier run left behind ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("left", ["_whisper", "_whisper-0123abcd"])
+@pytest.mark.parametrize("force", [False, True], ids=["resumed", "forced"])
+def test_the_files_of_an_earlier_run_are_not_the_result_of_this_one(run, tmp_path, left, force):
+    """A run that was interrupted leaves files, but no complete transcript, so the job is transcribed again."""
+    raw = tmp_path / "job" / left
+    raw.mkdir()
+    for kind, content in {"txt": "words of the last run", "srt": "", "json": json.dumps({"segments": LINES})}.items():
+        (raw / f"audio.{kind}").write_text(content, encoding="utf-8")
+    with pytest.raises(RuntimeError, match="whisper failed: Skipping audio.wav due to OutOfMemoryError"):
+        run(Whisper(None, out="Skipping audio.wav due to OutOfMemoryError: CUDA out of memory.\n"), force=force)
+    assert not list((tmp_path / "job").glob("transcript.*"))
+    new = [{"start": 0.0, "end": 1.0, "text": "a new line"}]
+    assert saved(run(Whisper(new), force=force))["segments"] == new
+
+
+def test_a_command_of_a_run_that_was_given_up_cannot_write_into_the_next(run):
+    """Ending a command after its time is up can leave the program it started behind (on Windows it is a launcher)."""
+    folders: list[Path] = []
+
+    def too_slow(command, **kwargs):
+        folders.append(Path(command[command.index("--output_dir") + 1]))
+        raise subprocess.TimeoutExpired(command, 60)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        run(too_slow)
+    late, new = [{"start": 0.0, "end": 9.0, "text": "late"}], Whisper(LINES)
+
+    def next_one(command, **kwargs):
+        result = new(command, **kwargs)
+        folders[0].mkdir(exist_ok=True)
+        (folders[0] / "audio.json").write_text(json.dumps({"segments": late}), encoding="utf-8")
+        return result
+
+    assert saved(run(next_one))["segments"] == LINES
+
+
+def test_the_raw_files_of_the_last_good_run_are_kept_and_no_others(run, tmp_path):
+    folder = run(Whisper(LINES))
+    for failing in (Whisper(None), Whisper(None, code=1, err="no memory")):
+        with pytest.raises(RuntimeError):
+            run(failing)
+    assert [path.name for path in folder.glob("_whisper*")] == ["_whisper"]
+    assert saved(folder / "_whisper", "audio.json")["segments"] == LINES
+    run(Whisper(WORDS))
+    assert [path.name for path in folder.glob("_whisper*")] == ["_whisper"]
+    assert saved(folder / "_whisper", "audio.json")["segments"] == WORDS
 
 
 # --- word times -----------------------------------------------------------------------------------------
@@ -158,7 +214,7 @@ def test_the_settings_named_as_unused_do_not_reach_the_command(run, settings):
         assert changed != getattr(settings, name), name
         whisper = Whisper(LINES)
         assert saved(run(whisper, **{name: changed})) == transcript, name
-        assert whisper.commands == plain.commands, name
+        assert whisper.asked() == plain.asked(), name
     for name, changed in {"whisper_model": "small", "whisper_language": "en", "whisper_initial_prompt": "names"}.items():
         whisper = Whisper(LINES)
         run(whisper, **{name: changed})
