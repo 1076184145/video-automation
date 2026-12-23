@@ -83,7 +83,7 @@ Browse [text-generation models](https://huggingface.co/models?pipeline_tag=text-
 **3 steps (recommended).** Each video gets a page with a ①②③ stepper:
 1. **Rough cut:** pick a recording on **New Job**. The app removes pauses (no transcription yet) and renders a horizontal MP4; then export the **Jianying / CapCut asset pack**: the rough-cut video, its cut list, and optional per-segment clips for manual import. It is not an editable draft or timeline.
 2. **Your edit:** import those files into Jianying / CapCut by hand, edit, export an MP4, and bring it back on step ②.
-3. **Vertical finish:** the app transcribes your edit, frames it 9:16, burns in subtitles, and renders the vertical video. Subtitle look and pause tuning are global defaults that change only through **Save as default for future videos**; **Rerun this stage** reruns one stage, then returns the video to review.
+3. **Vertical finish:** the app transcribes your edit, fits it into 9:16, burns in subtitles, and renders the vertical video. Subtitle look and pause tuning are global defaults that change only through **Save as default for future videos**; **Rerun this stage** reruns one stage, then returns the video to review.
 
 **Full Auto** runs the whole pipeline in one pass with a profile below, and the profile decides whether it stops for review: **Fast**, **Douyin**, **Bilibili** and **YouTube Shorts** render the final video directly; **Analysis**, or a run with **Render Final Video** off, stops for review without one. A very short clip stops the job for review only when no speech was confirmed in it; **Approve** then asks about that clip and keeps the video as it is. If a new plan keeps no clips, packages, segments, project exports and translated renders are refused until you change the cuts; files from the earlier plan stay under Downloads → **From an earlier cut plan**. The activity bar at the bottom shows the queue and any video's log. In both paths, **New Job** takes a dragged-in local video or one from `input/recordings`, and every video's page keeps the review tools: preview clips, edit cuts or transcript text, and download the final video, subtitles, cover, or manual publish package.
 
@@ -109,7 +109,7 @@ Included in the local workflow:
 - Suggested cuts, transcript editing (correcting a word keeps the timing of all the others), line-bounded subtitles, and a horizontally scrollable clip editor
 - Bounded local clip-boundary refinement that avoids partial words without increasing invalid-media coverage
 - Browser preview plus full-quality `final.mp4`
-- Vertical `1080x1920` output and subtitle burn-in
+- Vertical `1080x1920` output and subtitle burn-in. New vertical videos show the whole picture over a blurred copy of it (`VERTICAL_MODE=blur`), also in an installation without that setting, which used to crop. The subject is smaller and rendering takes longer than with `crop`, which fills the frame but cuts off the sides; `pad` adds black bars. Set `VERTICAL_MODE=crop` in `.env` to crop again. Videos that were already framed stay as they are
 - Projects, reusable recipes, creator settings, and review revisions
 - Purposeful enter/exit motion for routes, dialogs, lists, and disclosures, with reduced-motion support
 - Premiere Pro XML and a Jianying/CapCut asset pack (media for manual import, not an editable draft); after the clips, transcript or video change, the old files are no longer offered as current and the next export updates them

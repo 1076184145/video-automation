@@ -511,7 +511,7 @@ class Settings:
             bgm_path=_optional_path("BGM_PATH"),
             bgm_volume=_float_env("BGM_VOLUME", 0.16),
             source_audio_volume=_float_env("SOURCE_AUDIO_VOLUME", 1.0),
-            vertical_mode=_env("VERTICAL_MODE", "crop"),
+            vertical_mode=_env("VERTICAL_MODE", "blur"),
             crop_anchor_x=_float_env("CROP_ANCHOR_X", 0.5),
             crop_anchor_y=_float_env("CROP_ANCHOR_Y", 0.5),
             webhook_url=_env("WEBHOOK_URL", ""),
