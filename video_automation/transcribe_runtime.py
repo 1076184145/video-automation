@@ -181,4 +181,6 @@ def _language_code(language: str) -> str | None:
         return None
     if value in {"chinese", "zh", "zh-cn", "cn"}:
         return "zh"
+    if value in {"english", "en", "en-us", "en-gb"}:
+        return "en"  # the page sends "English"; the whisper command knows "en" and "English", but not "english"
     return value
