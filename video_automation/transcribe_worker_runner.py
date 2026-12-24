@@ -11,6 +11,7 @@ from typing import Any
 from .config import Settings
 from .io_utils import write_json_atomic
 from .transcribe import create_funasr_model, transcribe_audio_funasr_with_model
+from .transcribe_runtime import _remove_partial_transcripts
 
 
 def _write_heartbeat(request: dict[str, Any], phase: str, **details: Any) -> None:
@@ -42,6 +43,7 @@ def process_request(
         audio_path = Path(str(request["audio_path"]))
         job_dir = Path(str(request["job_dir"]))
         job_dir.mkdir(parents=True, exist_ok=True)
+        _remove_partial_transcripts(job_dir)  # a request whose process breaks off is sent again, to a new one
         _write_heartbeat(request, "transcribing", audio_path=str(audio_path))
         transcribe(
             settings,

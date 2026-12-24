@@ -114,8 +114,9 @@ class PersistentTranscriptionWorker:
         )
         job_dir = Path(str(request["job_dir"]))
         job_dir.mkdir(parents=True, exist_ok=True)
-        response_path = job_dir / f".transcribe-response-{uuid.uuid4().hex}.json"
-        heartbeat_path = job_dir / f".transcribe-heartbeat-{uuid.uuid4().hex}.json"
+        # Short names: a run has a folder within that of its job, and Windows takes no path of more than 259 characters.
+        response_path = job_dir / f".transcribe-response-{uuid.uuid4().hex[:12]}.json"
+        heartbeat_path = job_dir / f".transcribe-heartbeat-{uuid.uuid4().hex[:12]}.json"
         payload = dict(request)
         payload["response_path"] = str(response_path)
         payload["heartbeat_path"] = str(heartbeat_path)

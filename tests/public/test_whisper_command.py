@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import subprocess
+import threading
 import time
 from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import replace
@@ -24,7 +25,8 @@ from video_automation import health, transcribe
 from video_automation.io_utils import write_text_atomic
 from video_automation.resources import ExecutionGate
 from video_automation.task_queue import QueueControlRequested
-from video_automation.transcribe_worker import TranscriptionTaskError, WorkerInfrastructureError
+from video_automation.transcribe_worker import PersistentTranscriptionWorker, TranscriptionTaskError, WorkerInfrastructureError
+from video_automation.transcribe_worker_runner import process_request
 
 LINES = [{"start": 0.0, "end": 2.0, "text": "今天我们来看一下新的地图"}]
 WORDS = [{**LINES[0], "words": [{"start": 0.1, "end": 0.4, "word": "今天", "probability": 0.9}]}]
@@ -208,6 +210,10 @@ def files_of(folder: Path) -> dict[str, bytes]:
     return {name: (folder / name).read_bytes() for name in PUT if (folder / name).exists()}
 
 
+def folders_of_runs(folder: Path) -> list[Path]:
+    return sorted(path for path in folder.glob("_whisper*") if path.name not in {name.split("/")[0] for name in NOT_OURS})
+
+
 def test_text_alone_does_not_leave_the_earlier_lines(run):
     run(Whisper(WORDS))
     folder = run(Whisper(NEW, files=("txt", "srt")))
@@ -311,7 +317,21 @@ def failure(code: int) -> OSError:
     return OSError(code, os.strerror(code))
 
 
-def test_a_backup_that_is_refused_loses_nothing(run, before_each_move):
+@pytest.fixture(params=["command", "faster-whisper"])
+def make_new(request, run, run_faster):
+    """Transcribe with the small model, which hears other lines, and return how often it was called."""
+
+    def transcribe_with(force: bool = True) -> int:
+        if request.param == "command":
+            run(whisper := Whisper(NEW), force=force, **SMALL)
+            return len(whisper.commands)
+        run_faster(child := Child(segments=NEW), force=force, **SMALL)
+        return len(child.models)
+
+    return transcribe_with
+
+
+def test_a_backup_that_is_refused_loses_nothing(run, make_new, before_each_move):
     """The earlier SRT is moved away first. Here only the place it goes to is refused: the file itself could be deleted."""
     before, tries = files_of(run(Whisper(WORDS))), []
     times = times_of(run.folder)
@@ -322,7 +342,7 @@ def test_a_backup_that_is_refused_loses_nothing(run, before_each_move):
             raise failure(errno.EACCES)
 
     with before_each_move(refused), pytest.raises(PermissionError):
-        run(Whisper(NEW), **SMALL)
+        make_new()
     assert tries == ["transcript.srt"] * 12, "it is tried for some time"
     assert len(before) == 4 and (files_of(run.folder), times_of(run.folder)) == (before, times)
     assert [path.name for path in run.folder.glob("_whisper*")] == ["_whisper"]
@@ -334,7 +354,7 @@ def test_a_backup_that_is_refused_loses_nothing(run, before_each_move):
 )
 @pytest.mark.parametrize("failing", PUT)
 @pytest.mark.parametrize("code", [errno.EACCES, errno.ENOSPC], ids=["in-use", "disk-full"])
-def test_a_file_that_cannot_be_put_in_place_leaves_the_earlier_ones(run, before_each_move, had, failing, code):
+def test_a_file_that_cannot_be_put_in_place_leaves_the_earlier_ones(run, make_new, before_each_move, had, failing, code):
     run(Whisper(WORDS))
     for name in set(PUT) - set(had):
         (run.folder / name).unlink()
@@ -345,15 +365,15 @@ def test_a_file_that_cannot_be_put_in_place_leaves_the_earlier_ones(run, before_
             raise failure(code)
 
     with before_each_move(refused), pytest.raises(OSError, match=os.strerror(code)):
-        run(Whisper(NEW), **SMALL)
+        make_new()
     assert sorted(before) == sorted(had) and files_of(run.folder) == before
     assert times_of(run.folder) == times, "a translation is not outdated by it"
     assert [path.name for path in run.folder.glob("_whisper*")] == ["_whisper"]
-    assert is_new(run(Whisper(NEW), **SMALL))
+    assert make_new() == 1 and is_new(run.folder)
 
 
 @pytest.mark.parametrize(("failing", "stuck"), [(PUT[n], name) for n in range(len(PUT)) for name in (*PUT[:n], PUT[-1])])
-def test_what_cannot_be_put_back_is_kept(run, before_each_move, failing, stuck):
+def test_what_cannot_be_put_back_is_kept(run, make_new, before_each_move, failing, stuck):
     """What went wrong with a new file can go wrong with the earlier ones too."""
     before = files_of(run(Whisper(WORDS)))
 
@@ -362,19 +382,19 @@ def test_what_cannot_be_put_back_is_kept(run, before_each_move, failing, stuck):
             raise failure(errno.EACCES)
 
     with before_each_move(refused), pytest.raises(RuntimeError, match="could not be put back") as error:
-        run(Whisper(NEW), **SMALL)
+        make_new()
     earlier, = run.folder.glob("_whisper-*/earlier")
     kept, live = files_of(earlier), files_of(run.folder)
     assert str(earlier) in str(error.value) and os.strerror(errno.EACCES) in str(error.value)
     assert all(content in (kept.get(name), live.get(name)) for name, content in before.items())
     assert "transcript.srt" not in live
-    again = Whisper(NEW)
-    assert is_new(run(again, force=False, **SMALL)) and len(again.commands) == 1, "files of two runs are not taken as complete"
+    assert str(earlier) in saved(run.folder, "transcription_attempts.json")["attempts"][-1]["error"]
+    assert make_new(force=False) == 1 and is_new(run.folder), "files of two runs are not taken as complete"
     assert files_of(earlier) == kept
 
 
 @pytest.mark.parametrize("stopped_after", range(5))
-def test_a_job_stopped_while_the_files_are_put_in_place_is_transcribed_again(run, before_each_move, stopped_after):
+def test_a_job_stopped_while_the_files_are_put_in_place_is_transcribed_again(run, make_new, before_each_move, stopped_after):
     """The app can be ended at any moment. What is there afterwards is all from one run, or not taken as complete."""
     before, moves = files_of(run(Whisper(WORDS))), []
 
@@ -384,22 +404,20 @@ def test_a_job_stopped_while_the_files_are_put_in_place_is_transcribed_again(run
         moves.append(target)
 
     with before_each_move(stopped), pytest.raises(KeyboardInterrupt):
-        run(Whisper(NEW), **SMALL)
+        make_new()
     assert saved(run.folder)["segments"] in (WORDS, NEW), "never without its lines"
     kept = [files_of(folder) for folder in (run.folder, *run.folder.glob("_whisper-*/earlier"))]
     assert all(content in [files.get(name) for files in kept] for name, content in before.items())
-    again = Whisper(NEW)
-    run(again, force=False, **SMALL)
-    assert len(again.commands) == (stopped_after > 0)
+    assert make_new(force=False) == (stopped_after > 0)
     assert is_new(run.folder) if stopped_after else files_of(run.folder) == before
 
 
 @pytest.mark.parametrize("held", PUT)
-def test_a_file_that_another_program_has_open(run, before_each_move, held):
+def test_a_file_that_another_program_has_open(run, make_new, before_each_move, held):
     """Windows neither replaces nor moves a file that is open. Other systems do."""
     before = files_of(run(Whisper(WORDS)))
     with before_each_move(lambda *_: None), (run.folder / held).open("rb"), suppress(PermissionError):
-        run(Whisper(NEW), **SMALL)
+        make_new()
     assert files_of(run.folder) == before if os.name == "nt" else is_new(run.folder)
     assert [path.name for path in run.folder.glob("_whisper*")] == ["_whisper"]
 
@@ -542,7 +560,11 @@ class Child:
         folder, fails = Path(command[command.index("--job-dir") + 1]), model in self.failing
         self.models.append(model)
         self.found.append(len(list(folder.glob("transcript.*"))))
-        files = {"txt": "text", "srt": "", "json": json.dumps({"segments": self.segments, "model": model})}
+        lines = self.segments or []
+        files = {
+            "txt": "\n".join(line["text"].strip() for line in lines), "srt": transcribe._segments_to_srt(lines),
+            "json": json.dumps({"segments": self.segments, "backend": "funasr" if model == "funasr" else "faster-whisper", "model": model}),
+        }
         for name in list(files)[:self.wrote if fails else 3]:
             write_text_atomic(folder / f"transcript.{name}", files[name])
         if fails and self.error:
@@ -550,14 +572,50 @@ class Child:
         return subprocess.CompletedProcess(command, int(fails), "", "CUDA out of memory" if fails else "")
 
 
+class Worker:
+    """Stands in for the process that keeps FunASR loaded. Only the model is replaced, by the last of the ``children``: what
+    is sent to it and how it answers is the code of the real one."""
+
+    def __init__(self, children: list[Child]):
+        self.children, self.stdin, self.returncode = children, self, None
+
+    def write(self, line: str) -> None:
+        child = self.children[-1]
+
+        def transcribe_with(_settings, _model, _audio_path, txt_path, *_paths):
+            if (result := child(["--job-dir", str(txt_path.parent)])).returncode:
+                raise RuntimeError(result.stderr)
+
+        process_request(None, None, json.loads(line), transcribe=transcribe_with)
+        if child.error:  # its answer does not come
+            raise child.error
+
+    def flush(self) -> None: ...
+
+    def close(self) -> None: ...
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+    def terminate(self) -> None:
+        self.returncode = 1
+
+    def wait(self, timeout: float | None = None) -> int | None:
+        return self.returncode
+
+
 @pytest.fixture
 def run_faster(run, settings, monkeypatch):
-    """Transcribe with a stand-in for the Faster-Whisper process and return the folder of the job."""
+    """Transcribe with a stand-in for the process of Faster-Whisper or FunASR and return the folder of the job."""
+    children: list[Child] = []
+    worker = PersistentTranscriptionWorker(process_factory=lambda *_, **__: Worker(children), poll_interval=0)
+    monkeypatch.setattr(transcribe, "_FUNASR_PERSISTENT_WORKER", worker)
     monkeypatch.setattr(transcribe, "GPU_EXECUTION_GATE", ExecutionGate())
     monkeypatch.setattr(transcribe, "_BACKEND_UNHEALTHY_UNTIL", {})
     monkeypatch.setattr(transcribe, "_backend_attempt_timeout", lambda *_: 60.0)
 
     def transcribe_with(child: Child, *, control=None, force: bool = True, **changes: Any) -> Path:
+        children.append(child)
         monkeypatch.setattr(transcribe, "_run_transcription_process", child)
         used = replace(settings, **{"whisper_backend": "faster-whisper", "faster_whisper_device": "cuda", **changes})
         transcribe.transcribe_audio(used, run.folder / "audio.wav", run.folder, force=force, control_callback=control)
@@ -611,46 +669,201 @@ def test_a_failed_retry_is_an_error_and_leaves_the_earlier_transcript(run_faster
         assert child.models[-1] == "small" and saved(folder, "transcription_attempts.json")["attempts"][-1]["status"] == "failed"
 
 
-@pytest.mark.parametrize("backend", ["faster-whisper", "funasr", "funasr-whisper"])
+def is_new_text(folder: Path) -> bool:
+    return (saved(folder)["segments"], (folder / "transcript.txt").read_text(encoding="utf-8")) == (NEW, "new text\nand more") and (
+        (folder / "transcript.srt").read_text(encoding="utf-8")
+        == "1\n00:00:00,000 --> 00:00:01,000\n new text\n\n2\n00:00:01,000 --> 00:00:02,500\n and more\n"
+    )
+
+
+# The ways to transcribe with a model, and the models that are called if FunASR fails wherever there is another one to go on with.
+MODELS = {
+    "faster-whisper": ({"whisper_backend": "faster-whisper"}, ["small"]),
+    "funasr": ({"whisper_backend": "funasr", "funasr_persistent_worker": False}, ["funasr"]),
+    "funasr-worker": ({"whisper_backend": "funasr", "funasr_persistent_worker": True}, ["funasr"]),
+    "funasr-then-whisper": ({"whisper_backend": "funasr-whisper", "funasr_persistent_worker": False}, ["funasr", "small"]),
+    "funasr-worker-then-whisper": ({"whisper_backend": "funasr-whisper", "funasr_persistent_worker": True}, ["funasr", "small"]),
+}
+every_model = pytest.mark.parametrize(("backend", "called"), MODELS.values(), ids=MODELS)
+ONE_TRY = {"whisper_model_fallbacks": (), "transcribe_backend_cooldown_seconds": 0}  # and FunASR is tried again each time
+
+
+@every_model
 @pytest.mark.parametrize("error", [
     None, WorkerInfrastructureError("no progress"), subprocess.TimeoutExpired("whisper", 60), QueueControlRequested("canceled"),
 ], ids=["breaks-off", "hangs", "takes-too-long", "canceled"])
 @pytest.mark.parametrize("wrote", [1, 2, 3])
-def test_a_retry_that_ends_while_it_writes(run_faster, backend, error, wrote):
+def test_a_retry_that_ends_while_it_writes(run_faster, backend, called, error, wrote):
     """Files of two runs are never taken for one transcript, and the saved settings are always those of the one that is there."""
     folder = run_faster(Child())
     before = files_of(folder)
-    for name in before:  # that run was a while ago: on Linux, files written within a few milliseconds can look the same
-        os.utime(folder / name, (1, 1))
-    child = Child("small", "medium", "funasr", wrote=wrote, error=error)
-    options = {"whisper_backend": backend, "funasr_persistent_worker": False, "whisper_model_fallbacks": ("medium",), **SMALL}
-    # A process can fail or stand still on its way out, when its work is done.
-    done = wrote == 3 and (error is None or (isinstance(error, WorkerInfrastructureError) and backend != "funasr"))
+    child = Child("small", "medium", "funasr", wrote=wrote, error=error, segments=NEW)
+    options = {**backend, "whisper_model_fallbacks": ("medium",), **SMALL}
+    # A process can fail or stand still on its way out, when its work is done. The one that keeps FunASR loaded says when it failed.
+    says_so = error is None and called == ["funasr"] and backend["funasr_persistent_worker"]
+    done = wrote == 3 and not says_so and (error is None or (isinstance(error, WorkerInfrastructureError) and called != ["funasr"]))
     with nullcontext() if done else pytest.raises((RuntimeError, subprocess.TimeoutExpired)):
         run_faster(child, **options)
-    if wrote < 3:
-        written = ["transcript.txt", "transcript.srt"][:wrote]
-        assert files_of(folder) == {name: content for name, content in before.items() if name not in written}
-    assert all(number < 3 for number in child.found[1:]), "an app that is ended while the next model runs"
+    assert not any(child.found), "each of them begins without the files of the one before"
+    assert not any("not saved" in attempt.get("error", "") for attempt in attempts_of(folder)), "nobody tries to save half of one"
+    if wrote < 3 or says_so:
+        assert files_of(folder) == before
+    else:
+        assert "medium" not in child.models and models_of(folder) == (child.models[-1], "small") and is_new_text(folder)
+    assert folders_of_runs(folder) == []
+    found = files_of(folder)
     resumed = Child()
     run_faster(resumed, force=False, **options)
-    if wrote < 3:
-        assert len(resumed.models) == 1
-    else:
-        assert not resumed.models and "medium" not in child.models
-    assert len(files_of(folder)) == 4 and models_of(folder) == ((resumed.models or child.models)[-1], "small")
+    assert not resumed.models and len(found) == 4 and files_of(folder) == found
 
 
-def test_a_file_without_the_lines_is_no_transcript(run, run_faster):
+@every_model
+@pytest.mark.parametrize("again", [False, True], ids=["first-time", "made-again"])
+def test_a_file_without_the_lines_is_no_transcript(run, run_faster, backend, called, again):
+    """A process that says it is done is not enough, and an earlier transcript is not its result."""
+    if again:
+        run_faster(Child())
+    before = files_of(run.folder)
     with pytest.raises(RuntimeError, match="without complete output files"):
-        run_faster(Child(segments=None), whisper_model_fallbacks=())
-    assert files_of(run.folder) == {}
+        run_faster(Child(segments=None), whisper_model_fallbacks=(), **backend)
+    assert len(before) == 4 * again and files_of(run.folder) == before
 
 
 def test_a_first_run_of_faster_whisper_that_fails_saves_no_settings(run, run_faster):
     with pytest.raises(RuntimeError, match="CUDA out of memory"):
         run_faster(Child("medium"), whisper_model_fallbacks=())
     assert files_of(run.folder) == {}
+
+
+# --- a transcript that was made, but cannot be saved ----------------------------------------------------
+
+
+def everything(folder: Path) -> dict[str, tuple[bytes, int]]:
+    """All files of a job with their times, but for the report of the attempts."""
+    files = (path for path in folder.rglob("*") if path.is_file() and path.name != "transcription_attempts.json")
+    return {path.relative_to(folder).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns) for path in files}
+
+
+def full_disk(folder: Path, failing: str, refused: list[Path]):
+    """For ``before_each_move``: the new file cannot take its place. The earlier ones can be put back."""
+
+    def call(source: Path, target: Path) -> None:
+        if target == folder / failing and source.parent.name != "earlier":
+            refused.append(source)
+            raise failure(errno.ENOSPC)
+
+    return call
+
+
+def attempts_of(folder: Path) -> list[dict[str, Any]]:
+    return saved(folder, "transcription_attempts.json")["attempts"]
+
+
+@every_model
+@pytest.mark.parametrize("failing", PUT)
+def test_a_retry_that_cannot_be_saved(run_faster, before_each_move, backend, called, failing):
+    """The retry has failed, and the job goes on with the transcript it had, with the edits. Nothing is transcribed for that."""
+    folder = run_faster(Child())
+    for name, content in {**NOT_OURS, "transcript.txt": "edited text", "transcript.srt": "edited cues", "final.mp4": "video"}.items():
+        (folder / name).parent.mkdir(exist_ok=True)
+        (folder / name).write_text(content, encoding="utf-8")
+    edited = {**saved(folder), "segments": [{**LINES[0], "text": "edited line"}]}
+    (folder / "transcript.json").write_text(json.dumps(edited), encoding="utf-8")
+    before, refused, options = everything(folder), [], {**backend, **ONE_TRY, **SMALL}
+
+    child = Child(*called[:-1], wrote=2, segments=NEW)
+    with before_each_move(full_disk(folder, failing, refused)), pytest.raises(OSError, match=os.strerror(errno.ENOSPC)):
+        run_faster(child, **options)
+    assert [(path.name, path.parent.parent) for path in refused] == [(failing, folder)] and child.models == called
+    assert set(before) >= {*PUT, *NOT_OURS, "final.mp4"} and everything(folder) == before and not folders_of_runs(folder)
+    report = attempts_of(folder)
+    assert (report[-1]["status"], report[-1]["model"]) == ("failed", called[-1])
+    assert "not saved" in report[-1]["error"] and os.strerror(errno.ENOSPC) in report[-1]["error"]
+
+    resumed = Child(segments=NEW)
+    run_faster(resumed, force=False, **options)
+    assert resumed.models == [] and everything(folder) == before and attempts_of(folder) == report
+
+    child = Child(*called[:-1], wrote=2, segments=NEW)
+    run_faster(child, **options)
+    made, asked = saved(folder), saved(folder, "transcription_settings.json")["settings"]
+    assert child.models == called and is_new_text(folder)
+    assert (made["model"], asked["whisper_model"], asked["whisper_backend"]) == (called[-1], "small", options["whisper_backend"])
+    assert (made["backend"], made.get("fallback_from")) == (
+        ("faster-whisper (fallback)", "funasr") if len(called) == 2 else (options["whisper_backend"], None)
+    )
+    new, resumed = everything(folder), Child()
+    run_faster(resumed, force=False, **options)
+    assert resumed.models == [] and everything(folder) == new and {name: new[name] for name in new if name not in PUT} == {
+        name: before[name] for name in before if name not in PUT
+    }
+
+
+@every_model
+@pytest.mark.parametrize("failing", PUT)
+def test_a_first_transcript_that_cannot_be_saved(run, run_faster, before_each_move, backend, called, failing):
+    options = {**backend, **ONE_TRY, **SMALL}
+    with before_each_move(full_disk(run.folder, failing, [])), pytest.raises(OSError, match=os.strerror(errno.ENOSPC)):
+        run_faster(Child(*called[:-1], segments=NEW), **options)
+    assert files_of(run.folder) == {} and not folders_of_runs(run.folder)
+    later = Child(*called[:-1], segments=NEW)
+    run_faster(later, force=False, **options)
+    assert later.models == called and is_new_text(run.folder) and len(files_of(run.folder)) == 4
+
+
+@pytest.mark.parametrize("stuck", [False, True], ids=["put-back", "not-put-back"])
+def test_a_canceled_run_whose_transcript_cannot_be_saved(run_faster, before_each_move, stuck):
+    """It is canceled, not failed, unless the user has to know where the earlier transcript is."""
+    folder = run_faster(Child())
+    before, full = files_of(folder), full_disk(folder, "transcription_settings.json", [])
+
+    def refused(source, target):
+        full(source, target)
+        if stuck and target == folder / "transcript.srt":
+            raise failure(errno.ENOSPC)
+
+    child = Child("small", wrote=3, error=QueueControlRequested("canceled"), segments=NEW)
+    with before_each_move(refused), pytest.raises(RuntimeError) as error:
+        run_faster(child, **SMALL)
+    assert error.type is (RuntimeError if stuck else QueueControlRequested)
+    kept = [path / "earlier" for path in folders_of_runs(folder)]
+    assert files_of(folder) == {name: content for name, content in before.items() if not stuck or name != "transcript.srt"}
+    assert [(files_of(path)["transcript.srt"], str(path) in str(error.value)) for path in kept] == [(before["transcript.srt"], True)] * stuck
+    assert attempts_of(folder)[-1]["status"] == "failed" and "not saved" in attempts_of(folder)[-1]["error"]
+
+
+def test_a_process_that_was_given_up_cannot_write_into_the_job(run_faster):
+    """It is ended, but what it was about to write can still come, also when the next one is done."""
+    folder = run_faster(Child())
+    before, places = everything(folder), []
+
+    class Hangs(Child):
+        def __call__(self, command, **kwargs):
+            places.append(Path(command[command.index("--job-dir") + 1]))
+            return super().__call__(command, **kwargs)
+
+    with pytest.raises(RuntimeError, match="no progress"):
+        run_faster(Hangs("small", wrote=1, error=WorkerInfrastructureError("no progress")), **ONE_TRY, **SMALL)
+    for name in ("transcript.txt", "transcript.srt", "transcript.json"):
+        write_text_atomic(places[0] / name, "late")
+    assert {name: content for name, content in everything(folder).items() if name in before} == before
+    run_faster(Child(segments=NEW), **SMALL)
+    assert is_new_text(folder) and models_of(folder) == ("small", "small")
+
+
+@every_model
+def test_the_paths_of_a_run_are_no_longer_than_they_were(run_faster, monkeypatch, backend, called):
+    """Windows takes no path of more than 259 characters, and the folder of a job with a long name can have more than 170."""
+    folder, move, written = run_faster(Child()), os.replace, []
+
+    def watched(source, target):
+        written.extend(len(str(Path(path).relative_to(folder))) for path in (source, target) if Path(path).is_relative_to(folder))
+        move(source, target)
+
+    monkeypatch.setattr(os, "replace", watched)
+    run_faster(Child(*called[:-1], segments=NEW), **backend, **ONE_TRY, **SMALL)
+    limit = len(f"..transcribe-heartbeat-{'0' * 32}.json.{os.getpid()}.{threading.get_ident()}.tmp")
+    assert is_new_text(folder) and 40 < max(written) <= limit
 
 
 def test_faster_whisper_uses_all_of_them(settings, tmp_path):

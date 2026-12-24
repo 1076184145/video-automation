@@ -94,31 +94,10 @@ def _read_transcription_output(handle: Any) -> str:
     return handle.read().decode("utf-8", errors="replace")
 
 
-def _file_identity(path: Path) -> tuple[int, int] | None:
-    """Changes whenever the file is written: a complete new file takes the place of the last one."""
-    try:
-        stat = path.stat()
-    except FileNotFoundError:
-        return None
-    return stat.st_ino, stat.st_mtime_ns
-
-
-def _transcript_files(job_dir: Path) -> list[tuple[int, int] | None]:
-    """The files of a transcript as they are now, to tell afterwards what a run has written."""
-    return [_file_identity(job_dir / name) for name in TRANSCRIPT_FILES]
-
-
-def _transcript_is_new(job_dir: Path, earlier: list[tuple[int, int] | None]) -> bool:
-    """Whether a run has given a transcript, however its process ended. Complete files alone can be those of an ``earlier`` one."""
-    return _transcript_files(job_dir)[-1] != earlier[-1] and _transcript_outputs_complete(job_dir)
-
-
-def _remove_partial_transcripts(job_dir: Path, earlier: list[tuple[int, int] | None]) -> None:
-    """Remove what a failed run has written. The other files are of an ``earlier`` one, which without these is not complete."""
-    for name, before in zip(TRANSCRIPT_FILES, earlier, strict=True):
+def _remove_partial_transcripts(job_dir: Path) -> None:
+    for name in TRANSCRIPT_FILES:
         try:
-            if _file_identity(job_dir / name) != before:
-                (job_dir / name).unlink()
+            (job_dir / name).unlink()
         except FileNotFoundError:
             pass
         except OSError:
