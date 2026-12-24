@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -148,9 +149,39 @@ def test_the_raw_files_of_the_last_good_run_are_kept_and_no_others(run, tmp_path
             run(failing)
     assert [path.name for path in folder.glob("_whisper*")] == ["_whisper"]
     assert saved(folder / "_whisper", "audio.json")["segments"] == LINES
-    run(Whisper(WORDS))
+    run(Whisper(WORDS, files=("json",)))
     assert [path.name for path in folder.glob("_whisper*")] == ["_whisper"]
     assert saved(folder / "_whisper", "audio.json")["segments"] == WORDS
+    assert [path.name for path in (folder / "_whisper").iterdir()] == ["audio.json"], "not beside the text of the run before"
+
+
+def too_slow(command, **_kwargs):
+    raise subprocess.TimeoutExpired(command, 60)
+
+
+NOT_OURS = {
+    "_whisper-backup/user-note.txt": "keep",
+    "_whisper-0123abcd/audio.json": '{"segments": [{"start": 0, "end": 1, "text": "still written by another program"}]}',
+    "_whisper-0123abcd/earlier/transcript.srt": "the only copy",
+    "_whisper/user-note.txt": "keep this too",
+}
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["resumed", "forced"])
+@pytest.mark.parametrize(
+    "command", [Whisper(LINES), Whisper(None, code=1, err="no memory"), Whisper(None), too_slow],
+    ids=["good", "failed", "skipped", "too-slow"],
+)
+def test_a_run_removes_no_folder_but_its_own(run, command, force):
+    """A name does not tell whose a folder is, or whether something is still written there."""
+    for name, content in NOT_OURS.items():
+        (run.folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (run.folder / name).write_text(content, encoding="utf-8")
+    for attempt in (command, Whisper(NEW)):
+        with suppress(RuntimeError, subprocess.TimeoutExpired):
+            run(attempt, force=force)
+        assert {name: (run.folder / name).read_text(encoding="utf-8") for name in NOT_OURS} == NOT_OURS
+        assert {path.name for path in run.folder.glob("_whisper*")} == {"_whisper", "_whisper-backup", "_whisper-0123abcd"}
 
 
 # --- one transcript from one run ----------------------------------------------------------------------

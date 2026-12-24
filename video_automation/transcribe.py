@@ -140,21 +140,30 @@ def _transcribe_audio_unlocked(
     if settings.whisper_backend != "cli":
         raise RuntimeError(f"unsupported WHISPER_BACKEND: {settings.whisper_backend}")
 
-    # Each run writes into a folder of its own. What an earlier one left behind is never taken for its result, also when the
-    # command of a run that was given up is still writing.
-    for left in job_dir.glob("_whisper-*"):
-        shutil.rmtree(left, ignore_errors=True)
+    # Each run writes into a folder of its own, and removes no other: a name like it does not tell whose a folder is, or
+    # whether something is still written there. What another run left behind is never taken for the result of this one.
     work_dir = job_dir / f"_whisper-{uuid.uuid4().hex[:8]}"
     work_dir.mkdir(parents=True)
     try:
         _transcribe_with_command(settings, audio_path, work_dir, txt_path, srt_path, json_path)
-        shutil.rmtree(job_dir / "_whisper", ignore_errors=True)
-        try:
-            work_dir.rename(job_dir / "_whisper")  # kept to look at; nothing reads it
-        except OSError:
-            pass
+        _keep_raw_files(work_dir / audio_path.stem, job_dir / "_whisper")
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def _keep_raw_files(base: Path, kept: Path) -> None:
+    """What the command wrote takes the place of the raw files of the last good run, to look at; nothing reads them. Any other
+    file in that folder stays."""
+    for suffix in (".txt", ".vtt", ".srt", ".tsv", ".json"):
+        raw, last = base.with_suffix(suffix), kept / f"{base.name}{suffix}"
+        try:
+            if raw.exists():
+                kept.mkdir(exist_ok=True)
+                os.replace(raw, last)
+            else:
+                last.unlink(missing_ok=True)
+        except OSError:  # another program has the last one open
+            pass
 
 
 def _transcribe_with_command(
