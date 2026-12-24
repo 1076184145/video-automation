@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
-from .io_utils import read_json_file, replace_file, valid_json_file, write_json_atomic, write_text_atomic
+from .io_utils import move_file, read_json_file, replace_file, valid_json_file, write_json_atomic, write_text_atomic
 from .profanity import apply_replacements, censor_text, censor_transcript_payload
 from .resources import GPU_EXECUTION_GATE, transcription_uses_gpu
 from .task_queue import QueueControlRequested
@@ -273,7 +273,7 @@ def _put_in_place(work_dir: Path, paths: list[Path]) -> None:
             if path != srt_path:
                 shutil.copy2(path, earlier / path.name)  # with its time: some translations and exports go by it
         if srt_path in had:
-            _move_file(srt_path, earlier / srt_path.name)
+            move_file(srt_path, earlier / srt_path.name)
         changed.append(srt_path)
         for path in paths:
             replace_file(work_dir / path.name, path)
@@ -282,7 +282,7 @@ def _put_in_place(work_dir: Path, paths: list[Path]) -> None:
         try:
             for path in reversed(changed):  # the SRT last again
                 if path in had:
-                    _move_file(earlier / path.name, path)
+                    move_file(earlier / path.name, path)
                 else:
                     path.unlink(missing_ok=True)
         except OSError:
@@ -294,18 +294,6 @@ def _put_in_place(work_dir: Path, paths: list[Path]) -> None:
         shutil.rmtree(earlier, ignore_errors=True)
         raise
     shutil.rmtree(earlier, ignore_errors=True)
-
-
-def _move_file(source: Path, target: Path) -> None:
-    """Like ``replace_file``, but for a file that may be the only copy: if it cannot be moved, it stays where it is."""
-    for attempt in range(12):
-        try:
-            os.replace(source, target)
-            return
-        except PermissionError:
-            if attempt == 11:
-                raise
-            time.sleep(0.05 * (attempt + 1))
 
 
 def _read_command_transcript(base: Path, output: str) -> dict[str, Any]:

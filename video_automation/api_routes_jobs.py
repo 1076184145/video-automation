@@ -41,7 +41,7 @@ from .cuts_version import (
 )
 from .job_save_lock import JobSaveLock, job_save_lock
 from .events import deferred_events
-from .io_utils import read_json_file, write_json_atomic
+from .io_utils import move_file, read_json_file, write_json_atomic
 from .job_options import check_switches, render_choices, with_changes, with_records
 from .jobs import Job, flow_job_payload, list_jobs, load_job, safe_job_dir
 from .library import new_revision_id
@@ -1279,7 +1279,8 @@ class _TranscriptFilesBackup:
                 "job": job_dir.name, "revision_id": revision_id, "files": self.files, "videos": self.videos,
             })
             for name in self.videos:
-                (job_dir / name).replace(self.folder / name)
+                # Windows moves no file that is open, and the page opens a new video to check it when a render ends.
+                move_file(job_dir / name, self.folder / name)
         except BaseException:
             if self._owner is not None:
                 self._abandon()

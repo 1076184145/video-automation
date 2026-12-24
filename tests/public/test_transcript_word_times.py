@@ -15,11 +15,12 @@ import threading
 import time
 from dataclasses import replace
 from http.client import HTTPConnection
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from video_automation import api_routes_jobs
+from video_automation import api_routes_jobs, io_utils, video_check
 from video_automation.api import create_server
 from video_automation.api_job_utils import record_transcript_preferences, update_transcript_from_editor
 from video_automation.library_api import repository_for
@@ -603,3 +604,173 @@ def test_a_job_without_a_transcript_has_a_version_too(api, make_job):
     status, body = api.call("GET", f"/jobs/{job.job_dir.name}/transcript")
     assert (status, body) == (200, {"transcript": None, "transcript_version": transcript_version(None)})
     assert api.call("GET", "/jobs/no-such-job/transcript")[0] == 404
+
+
+# ----- a video that is read at the moment an edit is applied -----
+
+
+class InUse:
+    """A file that cannot be moved. On Windows that is so while any program reads it; a refused move (``by_hand``) stands in
+    for it on other systems. It is free again after ``refusals`` of them, or with ``release``. ``tries`` counts the moves."""
+
+    def __init__(self, monkeypatch, path, *, by_hand: bool = True, refusals: int | None = None) -> None:
+        self.tries, self.refused, self.done = 0, threading.Event(), threading.Event()
+        self.handle = None if by_hand else path.open("rb")
+        plain = os.replace
+
+        def move(source, target, **options):
+            if os.fspath(source) != os.fspath(path):
+                return plain(source, target, **options)
+            self.tries += 1
+            try:
+                if by_hand and not self.done.is_set():
+                    raise PermissionError(13, "The process cannot access the file because it is being used by another process", str(path))
+                return plain(source, target, **options)
+            except PermissionError:
+                self.refused.set()
+                if self.tries == refusals:
+                    self.release()
+                raise
+
+        monkeypatch.setattr(os, "replace", move)
+
+    def release(self) -> None:
+        self.done.set()
+        if self.handle:
+            self.handle.close()
+
+
+def backups(job) -> list[str]:
+    return [item.name for item in job.job_dir.parent.iterdir() if item.name.startswith(".")]
+
+
+def videos(job) -> dict[str, bytes]:
+    return {item.name: item.read_bytes() for item in job.job_dir.glob("*.mp4")}
+
+
+def revisions(settings, job) -> list[dict[str, Any]]:
+    repository = repository_for(settings)
+    return [repository.get_revision(item["id"])["payload"]["segments"] for item in repository.list_revisions(job.job_dir.name)]
+
+
+def hold(api, job, rows=TYRE) -> None:
+    assert api.call("POST", f"/jobs/{job.job_dir.name}/transcript", {"segments": rows})[0] == 202
+
+
+def test_an_edit_is_applied_although_the_page_looks_at_the_new_video(api, settings, job, monkeypatch):
+    """A render ends: the page asks for the job, whose new video is checked for the first time, and the held edit is
+    applied. It moves the video away, which Windows refuses while the check has it open."""
+    task = Task(api, job)
+    hold(api, job)
+    (job.job_dir / "final.mp4").write_bytes(mp4(text="the new video"))
+    reading, go_on, boxes = threading.Event(), threading.Event(), video_check._boxes
+
+    def slowly(handle, begin, end):
+        if not reading.is_set():
+            assert handle.name.endswith("final.mp4")
+            reading.set()
+            assert go_on.wait(10)
+        yield from boxes(handle, begin, end)
+
+    def move(source, target, *, plain=os.replace):
+        try:
+            return plain(source, target)
+        finally:
+            if os.fspath(source).endswith("final.mp4"):
+                go_on.set()
+
+    monkeypatch.setattr(video_check, "_boxes", slowly)
+    monkeypatch.setattr(os, "replace", move)
+    page = threading.Thread(target=api.call, args=("GET", f"/jobs/{job.job_dir.name}"))
+    page.start()
+    assert reading.wait(10)
+    state = task.end()
+    page.join()
+    assert state["state"] == "applied", state
+    assert times(saved(job)[0])[8] == ("tyre", 5.0, 5.4)
+    assert len(revisions(settings, job)) == 1 and videos(job) == {} and backups(job) == []
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["", "restarted"])
+@pytest.mark.parametrize("canceled", [False, True], ids=["completed", "canceled"])
+@pytest.mark.parametrize("by_hand", [False, True], ids=["open", "refused"])
+def test_an_edit_is_applied_once_when_the_video_is_free_again(api, settings, job, monkeypatch, by_hand, canceled, restart):
+    task = Task(api, job)
+    hold(api, job, sent(*ROWS, _2="an edit that a newer one replaces"))
+    hold(api, job)
+    (job.job_dir / "review.mp4").write_bytes(mp4(text="review"))
+    if restart:
+        api.restart()
+    if canceled:
+        api.queue.cancel(task.item["id"])
+    video = InUse(monkeypatch, job.job_dir / "final.mp4", by_hand=by_hand, refusals=2)
+    assert task.end()["state"] == "applied"
+    assert api.queue.get(task.item["id"])["status"] == ("canceled" if canceled else "completed")
+    assert revisions(settings, job) == [saved(job)]
+    assert times(saved(job)[0])[8] == ("tyre", 5.0, 5.4) and saved(job)[1:] == ROWS[1:]
+    assert videos(job) == {} and backups(job) == [], "they show the captions from before the edit"
+    assert video.tries == (3 if by_hand or os.name == "nt" else 1)
+
+
+def test_a_video_that_stays_in_use_costs_neither_the_edit_nor_a_file(api, settings, job, monkeypatch):
+    path = f"/jobs/{job.job_dir.name}/transcript"
+    monkeypatch.setattr(io_utils, "time", SimpleNamespace(sleep=lambda _seconds: None))
+    (job.job_dir / "review.mp4").write_bytes(mp4(text="review"))
+    before = {item.name: item.read_bytes() for item in job.job_dir.iterdir()}
+    task = Task(api, job)
+    hold(api, job)
+    version = api.call("GET", path)[1]["transcript_version"]
+    video = InUse(monkeypatch, job.job_dir / "final.mp4")
+    state = task.end()
+    assert state["state"] == "failed" and "used by another process" in state["error"] and "final.mp4" in state["error"]
+    assert 1 < video.tries < 20
+    assert {item.name: item.read_bytes() for item in job.job_dir.iterdir()} == before
+    assert revisions(settings, job) == [] and backups(job) == []
+    api.restart()
+    state = api.call("GET", f"/jobs/{job.job_dir.name}")[1]["transcript_save"]
+    assert state["state"] == "failed" and "final.mp4" in state["error"], "it is told, and not tried again by itself"
+    video.release()
+    # The page still has the edit, and it was made in the transcript that is still there.
+    status, body = api.call("POST", path, {"segments": TYRE, "expected_version": version})
+    assert status == 200 and body["transcript"]["segments"] == saved(job)
+    assert api.call("GET", path)[1]["transcript_version"] == body["transcript_version"] != version
+    assert revisions(settings, job) == [saved(job)] and videos(job) == {} and backups(job) == []
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_other_saves_while_an_edit_waits_for_the_video(api, settings, job, make_job, monkeypatch, named):
+    """A newer edit of the same job comes after it. One of another job does not wait."""
+    path, other = f"/jobs/{job.job_dir.name}/transcript", make_job(status="needs_review")
+    write_job(other.job_dir)
+    version = api.call("GET", path)[1]["transcript_version"]
+    task, newer = Task(api, job), sent(*ROWS, _2="north east south best")
+    hold(api, job)
+    video, answers = InUse(monkeypatch, job.job_dir / "final.mp4"), []
+    monkeypatch.setattr(io_utils, "time", SimpleNamespace(sleep=lambda _seconds: video.done.wait(5)))
+    api.queue.complete(task.item["id"])
+    assert video.refused.wait(10)
+    page = threading.Thread(target=lambda: answers.append(api.call("POST", path, {"segments": newer, **({"expected_version": version} if named else {})})))
+    page.start()
+    assert api.call("POST", f"/jobs/{other.job_dir.name}/transcript", {"segments": TYRE})[0] == 200
+    assert not video.done.is_set() and saved(job) == ROWS and not answers
+    video.release()
+    page.join()
+    [(status, body)] = answers
+    first, *second = reversed(revisions(settings, job))
+    assert times(first[0])[8] == ("tyre", 5.0, 5.4)
+    if named:
+        assert (status, body["error"]["code"], second) == (409, "transcript_version_conflict", [])
+        assert saved(job) == first
+    else:
+        assert status == 200 and second == [saved(job)]
+        assert saved(job)[2]["text"].endswith("best")
+
+
+def test_an_edit_of_a_replaced_transcript_does_not_touch_a_video_in_use(api, job, monkeypatch):
+    task = Task(api, job)
+    hold(api, job)
+    write_job(job.job_dir, [segment("a new and better transcript", start=1.0), *ROWS[1:]])
+    video = InUse(monkeypatch, job.job_dir / "final.mp4")
+    state = task.end()
+    assert state["state"] == "failed" and "replaced" in state["error"]
+    assert video.tries == 0 and "final.mp4" in videos(job)
