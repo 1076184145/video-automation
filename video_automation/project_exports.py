@@ -32,7 +32,7 @@ from .cuts_version import read_cuts_file_version, require_kept_clips
 from .io_utils import read_json_file, replace_file, write_json_atomic
 from .kept_text import KeptText
 from .profanity import apply_replacements, censor_text
-from .subtitles import segments_from_transcript
+from .subtitles import censor_across_captions, segments_from_transcript
 from .timeline_mapping import frame_number, project_frame_spans, timeline_spans
 from .timeline_mapping import kept_clips as _kept_clips
 from .video_check import PROBLEMS, piece_seconds, video_problem
@@ -486,12 +486,16 @@ def _clipped_srt(
     segments = segments_from_transcript({**transcript, "segments": kept}, as_written=True, whole=settings.profanity_words)
     # Without a minimum duration every cue keeps its mapped time; only a word the edit left without any is added back.
     remapped = remap_captions(segments, clips, pauses_of(cuts))
-    blocks: list[str] = []
+    captions: list[dict[str, Any]] = []
     for segment in remapped:
         text = apply_replacements(str(segment["text"]), settings.subtitle_replacements)
         text = censor_text(text, settings.profanity_words, replacement=settings.subtitle_censor_replacement).strip()
         if text:
-            blocks.append(f"{len(blocks) + 1}\n{_srt_time(segment['start'])} --> {_srt_time(segment['end'])}\n{text}\n")
+            captions.append({**segment, "text": text})
+    blocks = [
+        f"{number}\n{_srt_time(caption['start'])} --> {_srt_time(caption['end'])}\n{caption['text']}\n"
+        for number, caption in enumerate(censor_across_captions(settings, captions, clips), 1)
+    ]
     return "\n".join(blocks), left_out
 
 

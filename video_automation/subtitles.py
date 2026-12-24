@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_left, bisect_right
 from itertools import accumulate
 from pathlib import Path
 from typing import Any
@@ -21,8 +22,10 @@ from .config import Settings
 from .io_utils import read_json_file, write_text_atomic
 from .profanity import apply_replacements, blocked_spans, censor_parts, censor_text
 from .render_timeline_map import final_video_is_vertical
+from .timeline_mapping import CUE_NOTES, remap_segments, timeline_spans
 from .timeline_mapping import kept_clips as _kept_clips
-from .timeline_mapping import remap_segments
+
+MAX_GAP_SECONDS = 0.55  # a longer pause between two words ends the caption
 
 
 def generate_ass_subtitles(
@@ -78,7 +81,7 @@ def segments_from_transcript(
     separate words. Without it the text has no space after a punctuation mark. Saved translations are recognised by
     exactly that text, so only the captions of the video put the spaces back (``spaced``, below).
 
-    No caption ends within one of the words of ``whole``: the word filter looks at one caption at a time.
+    No caption ends within one of the words of ``whole``, so the word filter finds them in one piece.
     """
     return _segments_from_transcript(transcript, as_written=as_written, whole=whole)
 
@@ -117,7 +120,7 @@ def _shown_captions(
     cuts: dict[str, Any],
     video_end: float | None = None,
 ) -> list[dict[str, Any]]:
-    return _prepare_subtitle_segments(settings, remap_captions(
+    shown = _prepare_subtitle_segments(settings, remap_captions(
         segments,
         clips,
         pauses_of(cuts),
@@ -125,6 +128,49 @@ def _shown_captions(
         video_end=video_end,
         is_shown=lambda cue: bool(_prepare_subtitle_segments(settings, [cue])),
     ))
+    return censor_across_captions(settings, shown, clips)
+
+
+def censor_across_captions(
+    settings: Settings, captions: list[dict[str, Any]], clips: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Hide the listed words that begin in one caption and go on in the next, as 牛 | 逼 at the border of two segments.
+
+    ``captions`` are those that are shown, each censored already. Their times stay, and nothing that is hidden is shown
+    again: 操 | 作 can be 操作, but also the end of one sentence and the beginning of the next. Captions are read together
+    only if they follow each other as they were spoken: without a pause that ends a caption, with nothing cut out in
+    between, and by one speaker as far as that is known.
+    """
+    spans = timeline_spans(clips)
+    cuts = [after.output_start for before, after in zip(spans, spans[1:], strict=False) if before.source_end != after.source_start]
+    groups: list[list[dict[str, Any]]] = []
+    for caption in captions:
+        before = groups[-1][-1] if groups else caption
+        start, end = sorted((float(before["end"]), float(caption["start"])))
+        speakers = before.get("speaker"), caption.get("speaker")
+        follows = (
+            end - start < MAX_GAP_SECONDS
+            and (None in speakers or speakers[0] == speakers[1])
+            and bisect_left(cuts, start) == bisect_right(cuts, end)
+        )
+        if groups and follows:
+            groups[-1].append(caption)
+        else:
+            groups.append([caption])
+
+    result = []
+    for group in groups:
+        texts = [str(caption["text"]).strip() for caption in group]
+        parts = [
+            " " + text if index and may_be_spaced(texts[index - 1][-1], text[0]) else text for index, text in enumerate(texts)
+        ]
+        censored = censor_parts(parts, settings.profanity_words, replacement=settings.subtitle_censor_replacement, across=True)
+        for caption, part, text in zip(group, parts, censored, strict=True):
+            if text == part:
+                result.append(caption)
+            elif text and text.strip():
+                result.append({**caption, "text": text.strip()})
+    return result
 
 
 def remap_segments_to_clips(segments: list[dict[str, Any]], clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -255,9 +301,10 @@ def _segments_from_transcript(
     for raw in transcript.get("segments", []):
         if not isinstance(raw, dict):
             continue
+        known = {} if raw.get("speaker") in (None, "") else {"speaker": raw["speaker"]}
         word_segments = _segments_from_words(raw, as_written=as_written, spaced=spaced, whole=whole)
         if word_segments:
-            segments.extend(word_segments)
+            segments.extend({**segment, **known} for segment in word_segments)
             continue
         try:
             start = float(raw["start"])
@@ -267,7 +314,7 @@ def _segments_from_transcript(
         text = str(raw.get("text", "")).strip()
         if end <= start or not text:
             continue
-        segment = {"start": start, "end": end, "text": text}
+        segment = {"start": start, "end": end, "text": text, **known}
         if "source_probability" in raw:  # a translation, see subtitle_translation
             segment["source_probability"] = raw["source_probability"]
         segments.append(segment)
@@ -334,7 +381,6 @@ def _segments_from_words(
     current: list[dict[str, Any]] = []
     current_start = 0.0
     current_end = 0.0
-    max_gap = 0.55
     max_duration = 5.5
     max_width = 34
 
@@ -376,7 +422,7 @@ def _segments_from_words(
             gap = start - current_end
             next_text = join([str(item["text"]) for item in current] + [text])
             should_split = (
-                gap >= max_gap
+                gap >= MAX_GAP_SECONDS
                 or end - current_start > max_duration
                 or _visual_width(next_text) > max_width
                 or (_ends_sentence(str(current[-1]["text"])) and _visual_width(next_text) >= 16)
@@ -429,7 +475,7 @@ def _prepare_subtitle_segments(settings: Settings, segments: list[dict[str, Any]
         text = censor_text(text, settings.profanity_words, replacement=settings.subtitle_censor_replacement)
         if text.strip() and not _looks_like_background_vocal(settings, start, start + duration, text, segment):
             prepared_segment: dict[str, Any] = {"start": start, "end": end, "text": text}
-            for key in ("avg_probability", "word_count"):
+            for key in CUE_NOTES:
                 if key in segment:
                     prepared_segment[key] = segment[key]
             prepared.append(prepared_segment)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from itertools import accumulate
 from typing import Any, Iterable
 
 from .config import DEFAULT_PROFANITY_WORDS
@@ -38,10 +39,16 @@ def censor_text(text: str, words: Iterable[str], *, replacement: str = "[哔]") 
     return shown + text[rest:]
 
 
-def censor_parts(parts: list[str], words: Iterable[str], *, replacement: str = "[哔]") -> list[str | None]:
+def censor_parts(
+    parts: list[str], words: Iterable[str], *, replacement: str = "[哔]", across: bool = False
+) -> list[str | None]:
     """Censor a text that is divided into parts, such as words with times. A listed word can go over several of them: its
-    replacement is in the part it begins in, and a part that has nothing else is ``None``."""
+    replacement is in the part it begins in, and a part that has nothing else is ``None``. With ``across`` only those that
+    go over several parts are hidden, for parts that have been censored one by one."""
     spans = blocked_spans("".join(parts), words)
+    if across:
+        borders = set(accumulate(map(len, parts)))
+        spans = [span for span in spans if borders.intersection(range(span[0] + 1, span[1]))]
     result: list[str | None] = []
     start = 0
     for part in parts:

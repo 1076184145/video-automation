@@ -30,7 +30,7 @@ from typing import Any
 from .caption_text import TIMING_NOISE_MS, Range, covered, cues_for_clips, joined, overlap, sounds_between, to_ms, total
 from .clip_evaluator import excluded_windows_from_payload
 from .speech_evidence import is_confident_speech
-from .timeline_mapping import Cue, TimelineSpan, map_cues, timeline_spans, valid_cues
+from .timeline_mapping import CUE_NOTES, Cue, TimelineSpan, map_cues, timeline_spans, valid_cues
 
 REACH_MS = 1500  # how far from its sound a short word may have been timed (Whisper: rarely 0.2-0.4 s, once 1.3 s)
 FLASH_MS = 100  # a caption that could only be shown for less than this is left out
@@ -153,7 +153,7 @@ def _restorable(
             if not kept or 2 * total(kept) < total(sound):
                 continue
             item = {"text": cue["text"], "cue_seconds": (end - start) / 1000, "short_speech": short[index]}
-            item.update({key: cue[key] for key in ("avg_probability", "word_count") if key in cue})
+            item.update({key: cue[key] for key in CUE_NOTES if key in cue})
             # Shown with another part of the recording (a sentence across a cut) is shown; a repeated clip is not.
             if any(overlap((kept[0][0], kept[-1][1]), bounds[other]) == 0 for other in shown):
                 continue

@@ -27,6 +27,7 @@ from video_automation.project_exports import generate_project_exports
 from video_automation.subtitles import (
     generate_ass_subtitles,
     generate_clipped_ass_subtitles,
+    prepare_subtitle_segments,
     segments_from_transcript,
     write_highlight_ass,
 )
@@ -240,7 +241,7 @@ FULL = "今天我们一起来看看这一张新的地图"  # one more character 
     (evenly(*f"{FULL}的操作"), [f"{FULL}的", "操作"]),
 ], ids=["at-a-full-line", "around-a-pause", "ordinary"])
 def test_no_caption_ends_within_a_listed_word(settings, tmp_path, parts, shown, edited):
-    """With word times a long line becomes several captions, and the filter looks at each of them."""
+    """With word times a long line becomes several captions."""
     text, length = "".join(word for word, _, _ in parts), parts[-1][2]
     words = [{"word": word, "start": start, "end": end} for word, start, end in parts]
     for name, content in {
@@ -256,6 +257,127 @@ def test_no_caption_ends_within_a_listed_word(settings, tmp_path, parts, shown, 
         assert (captions[0][0], captions[-1][1]) == (0.0, pytest.approx(length))
     generate_project_exports(quiet, tmp_path)
     assert [text for _, _, text in read_srt(next(tmp_path.glob("project_exports/**/*.srt")), length)] == shown
+
+
+# --- words at the border of two recognised segments --------------------------------------------------
+
+
+def lines(*texts: str, gap: float = 0.0, timed: bool = True) -> list[dict[str, Any]]:
+    """Recognised segments of 1 s each, one after the other."""
+    segments = []
+    for number, text in enumerate(texts):
+        start, parts = number * (1.0 + gap), text.split() if " " in text else list(text)
+        times = [round(start + index / len(parts), 3) for index in range(len(parts) + 1)]
+        words = [{"word": part, "start": begin, "end": end} for part, begin, end in zip(parts, times, times[1:], strict=False)]
+        segments.append({"start": times[0], "end": times[-1], "text": text, **({"words": words} if timed else {})})
+    return segments
+
+
+@pytest.fixture
+def shown(settings, tmp_path):
+    """Make the captions of the recording, those of the edit and the exported SRT, and return the captions of each."""
+
+    def made(segments: list[dict[str, Any]], clips: list[Any] | None = None, **changes: Any) -> list[list[tuple[float, float, str]]]:
+        length = segments[-1]["end"]
+        clips = [clip if isinstance(clip, dict) else {"start": clip[0], "end": clip[1]} for clip in clips or [(0.0, length)]]
+        for name, content in {
+            "transcript.json": {"segments": segments},
+            "cuts.json": {"duration_seconds": length, "invalid_segments": [], "clips": [{"keep": True, **clip} for clip in clips]},
+        }.items():
+            (tmp_path / name).write_text(json.dumps(content), encoding="utf-8")
+        (tmp_path / "final.mp4").write_bytes(mp4())
+        used = replace(settings, subtitle_music_vocal_filter_enabled=False, **changes)
+        generate_project_exports(used, tmp_path, force=True)
+        return [
+            read_ass(generate_ass_subtitles(used, tmp_path, force=True)),
+            read_ass(generate_clipped_ass_subtitles(used, tmp_path, force=True)),
+            read_srt(next(tmp_path.glob("project_exports/**/*.srt")), sum(clip["end"] - clip["start"] for clip in clips)),
+        ]
+
+    return made
+
+
+def at_their_times(*texts: str, gap: float = 0.0) -> list[tuple[float, float, str]]:
+    """The captions of ``lines``, without those that have no text left."""
+    starts = [round(number * (1.0 + gap), 2) for number in range(len(texts))]
+    return [(start, round(start + 1.0, 2), text) for start, text in zip(starts, texts, strict=True) if text]
+
+
+@pytest.mark.parametrize("timed", [True, False], ids=["with-word-times", "without"])
+@pytest.mark.parametrize(("spoken", "expected"), [
+    (["真牛", "逼啊"], ["真[哔]", "啊"]),
+    (["真牛", "逼不牛", "逼啊"], ["真[哔]", "不[哔]", "啊"]),
+    (["这只草", "泥", "马呢"], ["这只[哔]", "", "呢"]),
+    (["真牛", "逼"], ["真[哔]", ""]),
+    (["真牛，", "逼啊"], ["真牛，", "逼啊"]),
+    (["今天很好", "我们走吧"], ["今天很好", "我们走吧"]),
+    (["我", "操作一下"], ["我", "操作一下"]),
+    (["去做体操", "作业写完了"], ["去做体操", "作业写完了"]),
+    (["我操", "心态崩了"], ["[哔]", "心态崩了"]),
+    (["注意身体", "操这都行"], ["注意身体", "[哔]这都行"]),
+], ids=["two", "twice", "three", "nothing-else", "a-comma-within", "unrelated", "操作", "体操", "我操-心", "身体-操"])
+def test_a_listed_word_that_goes_over_a_border_is_hidden_once(shown, spoken, expected, timed):
+    """Its replacement is where it begins, and every caption that is left keeps its time. What one segment on its own hides
+    stays hidden: 操心 and 体操 are ordinary words, but here they are made of two sentences."""
+    assert shown(lines(*spoken, timed=timed)) == [at_their_times(*expected)] * 3
+
+
+@pytest.mark.parametrize(("listed", "spoken", "expected"), [
+    (("我操",), ["我", "操作一下"], ["[哔]", "作一下"]),
+    (("good boy",), ["you are a good", "boy indeed"], ["you are a [哔]", "indeed"]),
+    (("ass",), ["it was", "so good"], ["it was", "so good"]),
+    (("哔", "牛逼"), ["哔真牛", "逼啊"], ["[哔]真[哔]", "啊"]),
+    ((), ["真牛", "逼啊"], ["真牛", "逼啊"]),
+], ids=["to-the-letter", "with-a-space", "no-word-of-two-others", "also-in-the-replacement", "no-words"])
+def test_a_list_of_the_users_own_counts_at_a_border_too(shown, listed, spoken, expected):
+    assert shown(lines(*spoken), profanity_words=listed) == [at_their_times(*expected)] * 3
+
+
+@pytest.mark.parametrize(("gap", "expected"), [(0.5, ["真[哔]", "啊"]), (0.6, ["真牛", "逼啊"])], ids=["short", "long"])
+def test_a_pause_that_ends_a_caption_ends_the_word_too(shown, gap, expected):
+    assert shown(lines("真牛", "逼啊", gap=gap)) == [at_their_times(*expected, gap=gap)] * 3
+
+
+@pytest.mark.parametrize("timed", [True, False], ids=["with-word-times", "without"])
+@pytest.mark.parametrize(("speakers", "hidden"), [
+    (("A", "B"), False), ((0, 1), False), (("A", "A"), True), ((0, None), True), (("", "B"), True),
+], ids=["two", "two-numbers", "one", "the-second-is-not-known", "the-first-is-not-known"])
+def test_two_speakers_do_not_say_one_word(shown, speakers, hidden, timed):
+    segments = [{**line, "speaker": speaker} for line, speaker in zip(lines("真牛", "逼啊", timed=timed), speakers, strict=True)]
+    assert shown(segments) == [at_their_times(*(["真[哔]", "啊"] if hidden else ["真牛", "逼啊"]))] * 3
+
+
+SHORT = {"start": 0.8, "end": 1.0, "text": "牛", "words": [{"word": "牛", "start": 0.8, "end": 1.0, "probability": 0.99}]}
+
+
+@pytest.mark.parametrize(("segments", "clips", "texts"), [
+    (lines("我说真牛", "逼啊"), [(0.5, 2.0)], ["真牛", "逼啊"]),
+    ([SHORT, lines("啊", "逼啊")[1]], None, ["牛", "逼啊"]),
+], ids=["a-part-is-cut-out", "short-and-given-more-time"])
+def test_a_caption_that_was_changed_still_has_its_speaker(shown, segments, clips, texts):
+    for hidden, speakers in ((False, "AB"), (True, "AA")):
+        _, *edited = shown([{**line, "speaker": speaker} for line, speaker in zip(segments, speakers, strict=True)], clips)
+        for captions in edited:
+            assert ("牛逼" not in "".join(text for _, _, text in captions)) is hidden
+            assert hidden or [text for _, _, text in captions] == texts
+
+
+@pytest.mark.parametrize(("spoken", "clips", "hidden"), [
+    (["真牛", "逼啊"], [(0, 1), (1, 2)], True),
+    (["真牛", "逼啊"], [{"start": 0, "end": 1, "subtitle_override": True, "subtitle_text": "真牛"}, (1, 2)], True),
+    (["真牛", "我说", "逼啊"], [(0, 1), (2, 3)], False),
+    (["逼啊", "真牛"], [(1, 2), (0, 1)], False),
+], ids=["divided-only", "own-caption", "cut-out-in-between", "in-another-order"])
+def test_what_was_not_said_together_is_not_read_together(shown, spoken, clips, hidden):
+    _, clipped, exported = shown(lines(*spoken), clips)
+    assert clipped == exported == at_their_times(*(["真[哔]", "啊"] if hidden else ["真牛", "逼啊"]))
+
+
+def test_a_translation_is_made_from_the_same_text_and_shown_filtered(settings):
+    source = segments_from_transcript({"segments": lines("真牛", "逼啊")})
+    assert [line["text"] for line in source] == ["真牛", "逼啊"]
+    quiet = replace(settings, subtitle_music_vocal_filter_enabled=False)
+    assert [caption["text"] for caption in prepare_subtitle_segments(quiet, source)] == ["真[哔]", "啊"]
 
 
 def test_the_text_a_translation_is_made_from_is_divided_as_before():
