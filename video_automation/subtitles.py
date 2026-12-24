@@ -11,7 +11,8 @@ from __future__ import annotations
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
-from itertools import accumulate
+from heapq import merge
+from itertools import accumulate, groupby
 from pathlib import Path
 from typing import Any
 
@@ -142,7 +143,13 @@ def censor_across_captions(
     between, and by one speaker as far as that is known.
     """
     spans = timeline_spans(clips)
-    cuts = [after.output_start for before, after in zip(spans, spans[1:], strict=False) if before.source_end != after.source_start]
+    return _censor_across(settings, captions, [
+        after.output_start for before, after in zip(spans, spans[1:], strict=False) if before.source_end != after.source_start
+    ])
+
+
+def _censor_across(settings: Settings, captions: list[dict[str, Any]], cuts: list[float]) -> list[dict[str, Any]]:
+    """``cuts``: the times, on the clock of the captions, at which something was cut out."""
     groups: list[list[dict[str, Any]]] = []
     for caption in captions:
         before = groups[-1][-1] if groups else caption
@@ -151,7 +158,7 @@ def censor_across_captions(
         follows = (
             end - start < MAX_GAP_SECONDS
             and (None in speakers or speakers[0] == speakers[1])
-            and bisect_left(cuts, start) == bisect_right(cuts, end)
+            and bisect_left(cuts, start - 1e-6) == bisect_right(cuts, end + 1e-6)
         )
         if groups and follows:
             groups[-1].append(caption)
@@ -188,7 +195,7 @@ def write_highlight_ass(
     transcript: dict[str, Any] | None = None,
 ) -> str:
     """Word-timed ASS karaoke, using the exact media EDL. No invented word times. The transcript the sentences are from
-    tells where its text has spaces."""
+    tells where its text has spaces, and who speaks."""
     from .highlight_edits import map_interval
 
     spaced = {
@@ -196,12 +203,19 @@ def write_highlight_ass(
         for segment in (transcript or {}).get("segments") or [] if isinstance(segment, dict)
         for word, space in _words_with_spaces(segment) if space
     }
+    speakers = {
+        (part.get("start"), part.get("end")): segment["speaker"]
+        for segment in (transcript or {}).get("segments") or []
+        if isinstance(segment, dict) and segment.get("speaker") not in (None, "")
+        for part in [segment, *(word for word, _ in _words_with_spaces(segment))]
+    }
     plain, groups = [], []
     for sentence in sentences:
         words = sentence.get("words") or []
         if not words:
+            speaker = speakers.get((sentence["start"], sentence["end"]))
             for start, end in map_interval(sentence["start"], sentence["end"], spans):
-                plain.append({"start": start, "end": end, "text": sentence["text"]})
+                plain.append({"start": start, "end": end, "text": sentence["text"], "speaker": speaker})
             continue
         group: list[dict[str, Any]] = []
         width = 0.
@@ -228,14 +242,21 @@ def write_highlight_ass(
                 if group and (apart or width + _visual_width(text) > 28):
                     groups.append(group)
                     group, width = [], 0.
-                beginning = {"start": start, "end": end, "text": text, "spaced": (word["start"], word["end"]) in spaced}
+                time = word["start"], word["end"]
+                beginning = {"start": start, "end": end, "text": text, "spaced": time in spaced, "speaker": speakers.get(time)}
                 group.append(beginning)
                 width += _visual_width(text)
         if group:
             groups.append(group)
-    lines = [_ass_document(settings, _prepare_subtitle_segments(settings, plain), (1080, 1920)).rstrip()]
-    for group in groups:
-        begin, finish = round(group[0]["start"] * 100), round(group[-1]["end"] * 100)
+    # A listed word can also go over from one sentence into the next. What is left of a caption keeps its times.
+    timed = ({**word, "group": number} for number, group in enumerate(groups) for word in group)
+    shown = _censor_across(
+        settings, list(merge(_prepare_subtitle_segments(settings, plain), timed, key=lambda item: item["start"])),
+        [after["output_start"] for before, after in zip(spans, spans[1:], strict=False) if before["end"] != after["start"]],
+    )
+    lines = [_ass_document(settings, [item for item in shown if "group" not in item], (1080, 1920)).rstrip()]
+    for number, group in groupby((item for item in shown if "group" in item), key=lambda item: item["group"]):
+        begin, finish = round(groups[number][0]["start"] * 100), round(groups[number][-1]["end"] * 100)
         if finish <= begin:
             continue
         cursor = begin

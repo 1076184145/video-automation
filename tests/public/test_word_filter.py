@@ -297,6 +297,22 @@ def shown(settings, tmp_path):
     return made
 
 
+@pytest.fixture
+def highlight(settings, tmp_path):
+    """Make the captions of a highlight clip of some parts of the recording."""
+
+    def made(segments: list[dict[str, Any]], *parts: tuple[float, float], **changes: Any) -> list[tuple[float, float, str]]:
+        spans, now = [], 0.0
+        for start, end in parts or [(0.0, 60.0)]:
+            spans.append({"start": start, "end": end, "output_start": now})
+            now += end - start
+        used = replace(settings, subtitle_music_vocal_filter_enabled=False, **changes)
+        write_highlight_ass(used, normalize_sentences(segments), spans, tmp_path / "h.ass", {"segments": segments})
+        return sorted((start, end, re.sub(r"\{.*?\}", "", text)) for start, end, text in read_ass(tmp_path / "h.ass"))
+
+    return made
+
+
 def at_their_times(*texts: str, gap: float = 0.0) -> list[tuple[float, float, str]]:
     """The captions of ``lines``, without those that have no text left."""
     starts = [round(number * (1.0 + gap), 2) for number in range(len(texts))]
@@ -316,10 +332,12 @@ def at_their_times(*texts: str, gap: float = 0.0) -> list[tuple[float, float, st
     (["我操", "心态崩了"], ["[哔]", "心态崩了"]),
     (["注意身体", "操这都行"], ["注意身体", "[哔]这都行"]),
 ], ids=["two", "twice", "three", "nothing-else", "a-comma-within", "unrelated", "操作", "体操", "我操-心", "身体-操"])
-def test_a_listed_word_that_goes_over_a_border_is_hidden_once(shown, spoken, expected, timed):
+def test_a_listed_word_that_goes_over_a_border_is_hidden_once(shown, highlight, spoken, expected, timed):
     """Its replacement is where it begins, and every caption that is left keeps its time. What one segment on its own hides
     stays hidden: 操心 and 体操 are ordinary words, but here they are made of two sentences."""
-    assert shown(lines(*spoken, timed=timed)) == [at_their_times(*expected)] * 3
+    segments = lines(*spoken, timed=timed)
+    assert shown(segments) == [at_their_times(*expected)] * 3
+    assert highlight(segments) == at_their_times(*expected)
 
 
 @pytest.mark.parametrize(("listed", "spoken", "expected"), [
@@ -329,22 +347,26 @@ def test_a_listed_word_that_goes_over_a_border_is_hidden_once(shown, spoken, exp
     (("哔", "牛逼"), ["哔真牛", "逼啊"], ["[哔]真[哔]", "啊"]),
     ((), ["真牛", "逼啊"], ["真牛", "逼啊"]),
 ], ids=["to-the-letter", "with-a-space", "no-word-of-two-others", "also-in-the-replacement", "no-words"])
-def test_a_list_of_the_users_own_counts_at_a_border_too(shown, listed, spoken, expected):
+def test_a_list_of_the_users_own_counts_at_a_border_too(shown, highlight, listed, spoken, expected):
     assert shown(lines(*spoken), profanity_words=listed) == [at_their_times(*expected)] * 3
+    assert highlight(lines(*spoken), profanity_words=listed) == at_their_times(*expected)
 
 
 @pytest.mark.parametrize(("gap", "expected"), [(0.5, ["真[哔]", "啊"]), (0.6, ["真牛", "逼啊"])], ids=["short", "long"])
-def test_a_pause_that_ends_a_caption_ends_the_word_too(shown, gap, expected):
+def test_a_pause_that_ends_a_caption_ends_the_word_too(shown, highlight, gap, expected):
     assert shown(lines("真牛", "逼啊", gap=gap)) == [at_their_times(*expected, gap=gap)] * 3
+    assert highlight(lines("真牛", "逼啊", gap=gap)) == at_their_times(*expected, gap=gap)
 
 
 @pytest.mark.parametrize("timed", [True, False], ids=["with-word-times", "without"])
 @pytest.mark.parametrize(("speakers", "hidden"), [
     (("A", "B"), False), ((0, 1), False), (("A", "A"), True), ((0, None), True), (("", "B"), True),
 ], ids=["two", "two-numbers", "one", "the-second-is-not-known", "the-first-is-not-known"])
-def test_two_speakers_do_not_say_one_word(shown, speakers, hidden, timed):
+def test_two_speakers_do_not_say_one_word(shown, highlight, speakers, hidden, timed):
     segments = [{**line, "speaker": speaker} for line, speaker in zip(lines("真牛", "逼啊", timed=timed), speakers, strict=True)]
-    assert shown(segments) == [at_their_times(*(["真[哔]", "啊"] if hidden else ["真牛", "逼啊"]))] * 3
+    expected = at_their_times(*(["真[哔]", "啊"] if hidden else ["真牛", "逼啊"]))
+    assert shown(segments) == [expected] * 3
+    assert highlight(segments) == expected
 
 
 SHORT = {"start": 0.8, "end": 1.0, "text": "牛", "words": [{"word": "牛", "start": 0.8, "end": 1.0, "probability": 0.99}]}
@@ -371,6 +393,32 @@ def test_a_caption_that_was_changed_still_has_its_speaker(shown, segments, clips
 def test_what_was_not_said_together_is_not_read_together(shown, spoken, clips, hidden):
     _, clipped, exported = shown(lines(*spoken), clips)
     assert clipped == exported == at_their_times(*(["真[哔]", "啊"] if hidden else ["真牛", "逼啊"]))
+
+
+@pytest.mark.parametrize("timed", ["first", "second"])
+def test_a_highlight_of_words_and_sentences_is_read_as_one(highlight, tmp_path, timed):
+    """A segment that has not a time for each of its words is shown as a sentence. Other words are lit up when they are said."""
+    first, second = lines("真牛", "逼啊")
+    del (second if timed == "first" else first)["words"]
+    assert highlight([first, second]) == at_their_times("真[哔]", "啊")
+    left = "}真{\\kf50}[哔]" if timed == "first" else "}{\\k50}{\\kf50}啊"
+    assert f"{left}\n" in (tmp_path / "h.ass").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("spoken", "frames", "hidden"), [
+    ([(0, 1), (1, 2)], [(0, 30), (30, 900)], True),
+    ([(0, 1), (2, 3)], [(0, 30), (60, 900)], False),
+    ([(0, 1.2), (2, 3)], [(0, 31), (61, 900)], False),
+    ([(3.333, 4.5), (6.8, 7.8)], [(0, 12), (70, 130), (207, 900)], False),
+], ids=["divided-only", "cut-out-in-between", "between-two-milliseconds", "times-that-do-not-add-up-exactly"])
+def test_a_highlight_reads_together_what_was_said_together(highlight, spoken, frames, hidden):
+    """It is cut at frames, 30 to the second."""
+    segments = [{**line, "start": start, "end": end, "words": [
+        {**word, "start": round(start + index * (end - start) / 2, 3), "end": round(start + (index + 1) * (end - start) / 2, 3)}
+        for index, word in enumerate(line["words"])
+    ]} for line, (start, end) in zip(lines("真牛", "逼啊"), spoken, strict=True)]
+    captions = highlight(segments, *((first / 30, last / 30) for first, last in frames))
+    assert [text for _, _, text in captions] == (["真[哔]", "啊"] if hidden else ["真牛", "逼啊"])
 
 
 def test_a_translation_is_made_from_the_same_text_and_shown_filtered(settings):
