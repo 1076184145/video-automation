@@ -1,6 +1,6 @@
 export const API = {
-  async getCapabilities() {
-    return requestJson("/api/v1/capabilities");
+  async getCapabilities(options) {
+    return requestJson("/api/v1/capabilities", options);
   },
   async getProjects(options) {
     return requestJson("/api/v1/projects", options);

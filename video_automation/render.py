@@ -1395,6 +1395,14 @@ def _vertical_filters(job_dir: Path) -> list[str]:
     return ["scale=1080:1920:force_original_aspect_ratio=increase", "crop=1080:1920"]
 
 
+def planned_vertical_mode(job_dir: Path) -> str | None:
+    """How a vertical render of the job frames the picture: crop, blur or pad. None before that was planned."""
+    if not (job_dir / "crop_plan.json").exists():
+        return None
+    used = _vertical_filters(job_dir)[0]
+    return "blur" if "gblur=" in used else "pad" if ",pad=" in used else "crop"
+
+
 def render_resolution(job_dir: Path, *, vertical: bool) -> tuple[int, int]:
     """The size of the picture a final render makes. A vertical crop plan stays in the job when it is rendered as recorded
     again, so it counts only for a vertical render; each of its filters scales to the size of the whole picture first."""

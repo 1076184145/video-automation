@@ -18,6 +18,7 @@ import {
   jobFlow,
   roughCutPayload,
 } from "./flow.js";
+import { framingOptionsHtml } from "./framing.js";
 import { localizedErrorMessage, t } from "./i18n.js";
 import { icon } from "./icons.js";
 import { renderFailedTask, renderJobError } from "./job-actions.js";
@@ -78,7 +79,7 @@ const TUNE_FIELDS = [
 export function createStageUiState() {
   return {
     includeClips: false,
-    bring: { path: "", label: "", language: "", uploading: false, progress: 0, error: "" },
+    bring: { path: "", label: "", language: "", framing: "", burn: true, uploading: false, progress: 0, error: "" },
     recordings: null,
     look: null,
     busy: "",
@@ -215,11 +216,12 @@ export function renderStageHeader(ctx) {
 }
 
 /** A small note for jobs without a flow link: everything for them stays on this one page. */
-export function renderSingleStepNote() {
+export function renderSingleStepNote(job) {
+  const framing = job?.render_choices?.framing;  // of a vertical video; older servers do not say
   return `
     <div class="stage-single-note" role="note">
       ${icon("sparkle")}
-      <span><strong>${t("stage.single_title")}</strong> ${t("stage.single_note")}</span>
+      <span><strong>${t("stage.single_title")}</strong> ${t("stage.single_note")}${framing ? ` ${t("stage.single_framing").replace("{mode}", t(`stage.framing_mode_${verticalModeKey(framing)}`))}` : ""}</span>
     </div>`;
 }
 
@@ -545,9 +547,18 @@ function renderBringBackCard(ctx) {
       <ul class="stage-plan">
         <li class="yes">${icon("check")}${t("stage.plan_transcribe")}</li>
         <li class="yes">${icon("check")}${t("stage.plan_frame")}</li>
-        <li class="yes">${icon("check")}${t("stage.plan_subtitles")}</li>
+        ${bring.burn ? `<li class="yes">${icon("check")}${t("stage.plan_subtitles")}</li>` : `<li class="no">${icon("x")}${t("stage.plan_no_subtitles")}</li>`}
         <li class="no">${icon("lock")}${t("stage.plan_keep")}</li>
       </ul>
+      ${ctx.job.render_choices ? `<div class="stage-finish-choices">
+        <label class="stage-field">
+          <span>${t("framing.label")}</span>
+          <select data-stage-framing aria-describedby="stage-framing-note">${framingOptionsHtml(bring.framing)}</select>
+        </label>
+        <p class="stage-fine" id="stage-framing-note">${t("framing.note")}</p>
+        <label class="check"><input type="checkbox" data-stage-burn aria-describedby="stage-burn-note" ${bring.burn ? "checked" : ""} /> ${t("stage.burn_label")}</label>
+        <p class="stage-fine" id="stage-burn-note">${t("stage.burn_note")}</p>
+      </div>` : ""}
       <div class="stage-start-row">
         <label class="stage-field inline">
           <span>${t("new.whisper_language")}</span>
@@ -587,10 +598,12 @@ function renderFinishStep(ctx) {
   const state = stateOf(job);
   const { saved, value } = currentLook(ctx);
   const dirty = Object.keys(lookChanges(saved, value)).length > 0;
-  const crop = health?.settings?.crop || {};
+  const plain = job.render_choices?.burn_subtitles === false;  // no subtitles in the picture: the look is not in it either
+  const framed = job.render_choices?.framing;  // the framing of this video; older servers know only the default
+  const framing = framed || health?.settings?.crop?.vertical_mode;
   const finalUrl = files.has("final.mp4") ? API.jobFileUrl(name, "final.mp4", true) : "";
   const primary = withoutVideo(ctx) ? renderWithoutVideo(ctx) : state === "needs"
-    ? `<div class="stage-primary-copy"><b>${t("stage.finish_check_title")}</b><span class="muted">${t("stage.finish_check_note")}</span></div>
+    ? `<div class="stage-primary-copy"><b>${t("stage.finish_check_title")}</b><span class="muted">${t(plain ? "stage.finish_check_plain_note" : "stage.finish_check_note")}</span></div>
        <button class="button primary stage-cta" type="button" data-stage-approve>${icon("check")}${t("stage.approve")}</button>`
     : `<div class="stage-primary-copy"><b>${t("stage.finish_ready_title")}</b><span class="muted">${t("stage.finish_ready_note")}</span></div>
        ${finalUrl ? `<a class="button primary stage-cta" href="${finalUrl}" download>${icon("download")}${t("stage.download_final")}</a>` : ""}`;
@@ -617,18 +630,18 @@ function renderFinishStep(ctx) {
             <span>${t("stage.look_position")}</span>
             <span class="stage-range"><input type="range" min="${LOOK_LIMITS.margin[0]}" max="${LOOK_LIMITS.margin[1]}" step="10" value="${value.margin}" data-look-margin /><output>${value.margin}</output></span>
           </label>
-          <p class="stage-fine">${t("stage.look_scope_note")}</p>
+          <p class="stage-fine">${t(plain ? "stage.look_plain_note" : "stage.look_scope_note")}</p>
           <div class="stage-actions">
             <button class="button ${dirty ? "primary" : ""}" type="button" data-look-save ${dirty ? "" : "disabled"}>${t("defaults.save")}</button>
             ${dirty ? `<button class="button" type="button" data-look-reset>${t("common.cancel")}</button>` : ""}
-            <button class="button" type="button" data-stage-rerender ${dirty || exportBusy(job) ? "disabled" : ""}>${t("stage.rerender")}</button>
+            ${plain ? "" : `<button class="button" type="button" data-stage-rerender ${dirty || exportBusy(job) ? "disabled" : ""}>${t("stage.rerender")}</button>`}
           </div>
           ${dirty ? `<p class="stage-fine warn">${t("stage.look_unsaved")}</p>` : ""}
         </article>
         <article class="stage-card stage-framing">
           <h3>${t("stage.framing_title")}</h3>
-          <p class="muted">${t("stage.framing_value").replace("{mode}", escapeHtml(t(`stage.framing_mode_${verticalModeKey(crop.vertical_mode)}`)))}</p>
-          <p class="stage-fine">${t("stage.framing_note")}</p>
+          <p class="muted">${t("stage.framing_value").replace("{mode}", escapeHtml(t(`stage.framing_mode_${verticalModeKey(framing)}`)))}</p>
+          <p class="stage-fine">${t(framed ? "stage.framing_job_note" : "stage.framing_note")}</p>
         </article>
         <article class="stage-card stage-extras">
           <div class="stage-actions">
@@ -640,7 +653,7 @@ function renderFinishStep(ctx) {
     </section>`;
 }
 
-/** The framing mode the renderer will use; mirrors `_vertical_mode` in crop.py (blur / pad aliases, else crop). */
+/** The framing mode the renderer will use; mirrors `normalized_vertical_mode` in crop.py (blur / pad aliases, else crop). */
 export function verticalModeKey(value) {
   const mode = String(value || "").trim().toLowerCase().replace(/-/g, "_");
   if (["blur", "fit_blur", "contain_blur", "background_blur"].includes(mode)) return "blur";
@@ -790,7 +803,10 @@ export function bindStagePath(root, { getContext, reload, rerender: repaintStage
     if (button?.isConnected) setButtonLoading(button, true, t("common.loading"));
     try {
       const payload = flow.stage === FLOW_FINISH
-        ? finishPayload(String(job.source_path || ""), { flowId: flow.id, parentJob: flow.parent, language: ctx().ui?.bring?.language || "" })
+        ? finishPayload(String(job.source_path || ""), {
+          flowId: flow.id, parentJob: flow.parent, language: ctx().ui?.bring?.language || "", framing: job.render_choices?.vertical_mode || "",
+          burnSubtitles: job.render_choices?.burn_subtitles !== false,
+        })
         : roughCutPayload(String(job.source_path || ""), { flowId: flow.id, ...options });
       const next = await API.submitJob({ ...payload, force: true });
       closeDrawer();
@@ -812,7 +828,8 @@ export function bindStagePath(root, { getContext, reload, rerender: repaintStage
     try {
       // After "Bring back another edit" this is a new version, even if it overwrote the finished edit's MP4.
       const next = await API.submitJob(finishPayload(path, {
-        flowId: flow.id, parentJob: jobName(job), language: ui.bring.language, newVersion: Boolean(ui.forceBring),
+        flowId: flow.id, parentJob: jobName(job), language: ui.bring.language, framing: ui.bring.framing,
+        burnSubtitles: ui.bring.burn, newVersion: Boolean(ui.forceBring),
       }));
       ui.bring = createStageUiState().bring;
       location.hash = `#/jobs/${encodeURIComponent(jobName(next))}`;
@@ -1068,6 +1085,11 @@ export function bindStagePath(root, { getContext, reload, rerender: repaintStage
       repaint();
     }
     if (target.matches?.("[data-stage-language]")) ui.bring.language = target.value;
+    if (target.matches?.("[data-stage-framing]")) ui.bring.framing = target.value;
+    if (target.matches?.("[data-stage-burn]")) {
+      ui.bring.burn = target.checked;
+      repaint();
+    }
     if (target.matches?.("[data-stage-file]") && target.files?.[0]) takeFile(target.files[0]);
     // No repaint for [data-stage-path]: its change fires when the field loses focus, which is in the middle of the
     // click on "Make the vertical video"; replacing or moving that button then would lose the click.

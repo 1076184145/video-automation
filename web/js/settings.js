@@ -429,6 +429,7 @@ function renderEditableField(field, settings, checks) {
     key: recommendationKey,
     value: field.secret ? configured : value,
     checks,
+    unused: settings.unused,
   });
   const original = field.type === "checkbox" ? String(Boolean(value)) : String(value ?? "");
   const recommended = recommendation.recommended;
@@ -714,6 +715,7 @@ export function recommendedSettingsUpdates(fieldGroups, settings, checks) {
         key: field.path?.[1] || field.env.toLowerCase(),
         value,
         checks,
+        unused: settings.unused,
       });
       if (recommendation.recommended != null && !recommendation.matches) {
         updates[field.env] = recommendation.recommended;
@@ -723,12 +725,12 @@ export function recommendedSettingsUpdates(fieldGroups, settings, checks) {
   return updates;
 }
 
-function renderGroup(titleKey, values, checks) {
+function renderGroup(titleKey, values, checks, unused) {
   const group = groups.find(([, key]) => key === titleKey)?.[0] || "";
   return `<section class="panel">
     <h2>${t(titleKey)}</h2>
     ${Object.entries(values).map(([key, value]) => {
-      const recommendation = settingRecommendation({ group, key, value, checks });
+      const recommendation = settingRecommendation({ group, key, value, checks, unused });
       return `
         <div class="kv">
           <span>${escapeHtml(settingKeyLabel(group, key))}</span>
@@ -755,7 +757,7 @@ export function renderSettingsSnapshot(settings, checks) {
       <span class="settings-disclosure" aria-hidden="true"></span>
     </summary>
     <div class="settings-grid">
-      ${groups.map(([name, key]) => renderGroup(key, settings[name] || {}, checks)).join("")}
+      ${groups.map(([name, key]) => renderGroup(key, settings[name] || {}, checks, settings.unused)).join("")}
     </div>
   </details>`;
 }

@@ -1222,6 +1222,8 @@ canvas.timeline.is-panning { cursor: grabbing; }
 /* ---------- 7. New Job form ---------- */
 .form { display: grid; gap: var(--space-4); max-width: 980px; }
 .form-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.field[hidden] { display: none; }
+#framing-field { margin: var(--space-4) 0; }
 .field > label { display: block; margin-bottom: 6px; color: var(--text-primary); font-size: var(--text-sm); font-weight: 500; }
 .field input[type="text"], .field input[type="url"], .field input[type="number"], .field select { width: 100%; }
 .options { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--space-2); }
@@ -2108,6 +2110,7 @@ details[data-motion-busy="1"] > :not(summary) { will-change: opacity, translate;
 .stage-plan svg { flex: none; width: 14px; height: 14px; }
 .stage-plan .yes svg { color: var(--ok); }
 .stage-plan .no { color: var(--text-muted); }
+.stage-finish-choices { display: grid; gap: 6px; }
 .stage-start-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
 
 /* Step ③: 9:16 preview beside the controls, sized to the window height. */

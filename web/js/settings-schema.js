@@ -241,8 +241,13 @@ export function settingRecommendation({
   key = "",
   value = "",
   checks = [],
+  unused = [],
 } = {}) {
   const id = `${group}.${key}`;
+  // Advice on a setting the server says it does not use would be wrong. An older server does not say.
+  if (group === "whisper" && unused.some((name) => name === env || (!env && ENV_KEY_MAP[name] === key))) {
+    return { recommended: null, reason: "", text: t("settings.unused_by_cli"), matches: false };
+  }
   const capabilities = capabilityMap(checks);
   const rule = dynamicRecommendation(id, value, capabilities)
     || staticRecommendation(id)

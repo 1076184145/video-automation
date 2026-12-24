@@ -24,7 +24,7 @@ def plan(settings, job_dir, width, height, *, side_data=None, tags=None, **optio
         stream["tags"] = tags
     job_dir.mkdir(parents=True, exist_ok=True)
     (job_dir / "manifest.json").write_text(json.dumps({"streams": [stream]}), encoding="utf-8")  # no recording: no cropdetect
-    return generate_vertical_crop_plan(replace(settings, **options), job_dir, force=True)
+    return generate_vertical_crop_plan(replace(settings, **{"vertical_mode": "crop", **options}), job_dir, force=True)
 
 
 @pytest.mark.parametrize("turned", [

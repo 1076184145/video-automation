@@ -48,7 +48,7 @@ def generate_vertical_crop_plan(
     source_ratio = content_width / content_height
     anchor_x = _clamp(float(settings.crop_anchor_x), 0.0, 1.0)
     anchor_y = _clamp(float(settings.crop_anchor_y), 0.0, 1.0)
-    vertical_mode = _vertical_mode(settings.vertical_mode)
+    vertical_mode = normalized_vertical_mode(settings.vertical_mode)
 
     if vertical_mode == "blur":
         payload = {
@@ -277,7 +277,7 @@ def _float_value(value: Any) -> float:
         return 0.0
 
 
-def _vertical_mode(value: str) -> str:
+def normalized_vertical_mode(value: str) -> str:
     mode = str(value or "").strip().lower().replace("-", "_")
     if mode in {"blur", "fit_blur", "contain_blur", "background_blur"}:
         return "blur"

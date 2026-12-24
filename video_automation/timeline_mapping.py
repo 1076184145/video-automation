@@ -9,6 +9,7 @@ from fractions import Fraction
 from typing import Any
 
 Cue = tuple[float, float, dict[str, Any]]  # start and end in seconds, and the caption itself
+CUE_NOTES = ("avg_probability", "word_count", "speaker")  # what is known of a caption besides its time and text
 
 
 def _coerce_seconds(value: Any) -> float | None:
@@ -157,7 +158,7 @@ def map_cues(cues: list[Cue], spans: list[TimelineSpan]) -> Iterator[tuple[int, 
                 "end": out_end / 1000,
                 "text": cue["text"],
             }
-            for key in ("avg_probability", "word_count"):
+            for key in CUE_NOTES:
                 if key in cue:
                     item[key] = cue[key]
             yield span_index, cue_index, item

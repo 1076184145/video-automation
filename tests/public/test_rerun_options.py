@@ -41,9 +41,10 @@ def work(monkeypatch) -> list[dict[str, Any]]:
 
     def run(settings, job, **options: Any):
         done.append({
-            "job": job.job_dir.name, "stages": options["selected_stages"], "encoder": settings.render_video_encoder, "highlights": settings.unattended_highlights_enabled,
+            "job": job.job_dir.name, "stages": options["selected_stages"], "encoder": settings.render_video_encoder, "framing": settings.vertical_mode, "highlights": settings.unattended_highlights_enabled,
             **{name: options[keyword] for name, keyword in app.PIPELINE_FLAG_NAMES.items()},
             "skip_transcribe": options["skip_transcribe"], "whisper_language": options["whisper_language"],
+            "caption_look": settings.ass_preset, "platforms": settings.export_platforms,
         })
         job.set_status("needs_review")
         return job
@@ -227,6 +228,19 @@ def test_the_jobs_of_the_three_steps_keep_their_layout(client, work, recording, 
     assert work[-1]["highlights"] is False
 
 
+@pytest.mark.parametrize("captions", [True, False], ids=["with-captions", "without"])
+def test_a_vertical_finish_keeps_its_choice_of_captions(client, work, recording, captions):
+    """With a rerun the page names the layout of the step, and not the captions: those were chosen for this video."""
+    job = client.submit(recording, flow_id="flow-a", flow_stage=3, plan_crop=True, render_final=True, vertical=True, burn_subtitles=captions)
+    page = {"profile": "", "skip_transcribe": False, "plan_crop": True, "render_final": True, "vertical": True, "unattended_highlights": False}
+    client.command(job, "export")
+    client.restart()
+    for asked in (page, {**page, "render_video_encoder": "libx264"}, page):
+        client.rerun(job, **asked)
+        assert shown(work, **TALL) == {"vertical": True, "burn_subtitles": captions}
+    assert work[-1]["encoder"] == "libx264"
+
+
 def test_a_recipe_stays_as_it_was(client, work, recording):
     status, recipe = client.post("/api/v1/recipes", {"name": "Mine", "options": {"vertical": True, "burn_subtitles": True, "detect_silence": True}})
     assert status in (200, 201), recipe
@@ -406,7 +420,7 @@ def test_an_older_database_is_extended_and_its_rows_are_used(settings):
     assert second.process_options("run") == {"profile": "douyin"}
 
 
-@pytest.mark.parametrize("records", ["render-preview", "video-record", "step", "none"])
+@pytest.mark.parametrize("records", ["render-preview", "video-record", "step", "step-without-captions", "none"])
 def test_what_an_older_version_lost_is_taken_from_the_records_of_the_job(settings, make_job, work, records):
     job = make_job("needs_review", "old")
     (job.job_dir / "crop_plan.json").write_text('{"status": "ready"}', encoding="utf-8")  # says nothing about the last video
@@ -417,14 +431,18 @@ def test_what_an_older_version_lost_is_taken_from_the_records_of_the_job(setting
         preview = {"output_path": "/jobs/old/variants/bilibili.mp4", "vertical": False, "burn_subtitles": True}
         (job.job_dir / "final_render_preview.json").write_text(json.dumps(preview), encoding="utf-8")
         (job.job_dir / "final_timeline_map.json").write_text('{"vertical": true}', encoding="utf-8")
-    elif records == "step":
+    elif records.startswith("step"):
         job.flow_id, job.flow_stage = "flow-old", 3
         job.save()
+        if records == "step-without-captions":
+            preview = {"output_path": "/jobs/old/final.mp4", "vertical": True, "burn_subtitles": False}
+            (job.job_dir / "final_render_preview.json").write_text(json.dumps(preview), encoding="utf-8")
     old_database(settings, old=COMMAND_PAYLOAD)
     client = Client(replace(settings, api_host="127.0.0.1", api_port=0, min_free_disk_bytes=0))
     try:
         client.rerun("old")
-        expected = {"render-preview": TALL, "video-record": {"vertical": True, "burn_subtitles": False}, "step": TALL, "none": WIDE}[records]
+        plain = {"vertical": True, "burn_subtitles": False}
+        expected = {"render-preview": TALL, "video-record": plain, "step": TALL, "step-without-captions": plain, "none": WIDE}[records]
         assert shown(work, **TALL) == expected
         client.rerun("old", **WIDE)
         assert shown(work, **TALL) == WIDE

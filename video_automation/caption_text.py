@@ -97,6 +97,8 @@ def _divided(
         probabilities = [word["probability"] for word in chosen if "probability" in word]
         if probabilities:
             payload["avg_probability"] = round(sum(probabilities) / len(probabilities), 4)
+        if "speaker" in cue[2]:
+            payload["speaker"] = cue[2]["speaker"]
         result.append(((start / 1000, end / 1000, payload), frozenset(index for run in same for index in runs[run])))
     return result
 

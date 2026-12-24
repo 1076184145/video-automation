@@ -6,7 +6,7 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 from dataclasses import dataclass, field
@@ -253,8 +253,9 @@ def find_existing_job(
     flow_id: str | None = None,
     flow_stage: int | None = None,
     parent_job: str | None = None,
+    accept: Callable[[Job], bool] | None = None,
 ) -> Job | None:
-    """The newest job for this source file in the same mode.
+    """The newest job for this source file in the same mode that ``accept`` takes.
 
     A 3-stage flow job matches only the same stage of the same flow with the same parent (a finish of the rough cut
     it came from); a request without a flow link (Full Auto, the CLI, older clients) matches only jobs without one.
@@ -277,7 +278,9 @@ def find_existing_job(
             continue
         stored = stored_flow_fields(data)
         if (stored["flow_id"], stored["flow_stage"], stored["parent_job"]) == wanted:
-            return _job_from_state(state_path, data, stored)
+            job = _job_from_state(state_path, data, stored)
+            if accept is None or accept(job):
+                return job
     return None
 
 
@@ -468,11 +471,14 @@ def create_job(
     flow_id: str | None = None,
     flow_stage: int | None = None,
     parent_job: str | None = None,
+    accept: Callable[[Job], bool] | None = None,
 ) -> Job:
     resolved = normalize_source_path(source_path).resolve()
     with job_creation_lock(settings.jobs_dir):
         if not force:
-            existing = find_existing_job(settings, resolved, flow_id=flow_id, flow_stage=flow_stage, parent_job=parent_job)
+            existing = find_existing_job(
+                settings, resolved, flow_id=flow_id, flow_stage=flow_stage, parent_job=parent_job, accept=accept,
+            )
             if existing:
                 return existing
         job_dir = settings.jobs_dir / f"{utc_stamp()}-{safe_stem(resolved)}-{uuid.uuid4().hex}"

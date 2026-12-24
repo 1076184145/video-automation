@@ -28,7 +28,7 @@ _ENV_SNAPSHOT: ContextVar[dict[str, str] | None] = ContextVar(
 
 DEFAULT_WHISPER_INITIAL_PROMPT = ""
 DEFAULT_PROFANITY_WORDS = (
-    "\u64cd,\u8279,\u5367\u69fd,\u6211\u64cd,\u9000,\u50bb\u903c,"
+    "\u64cd,\u8279,\u5367\u69fd,\u6211\u64cd,\u50bb\u903c,"
     "\u725b\u903c,\u88c5\u903c,\u5988\u7684,\u4ed6\u5988\u7684,\u8349\u6ce5\u9a6c"
 )
 DEFAULT_SUBTITLE_CENSOR_REPLACEMENT = "[\u54d4]"
@@ -511,7 +511,7 @@ class Settings:
             bgm_path=_optional_path("BGM_PATH"),
             bgm_volume=_float_env("BGM_VOLUME", 0.16),
             source_audio_volume=_float_env("SOURCE_AUDIO_VOLUME", 1.0),
-            vertical_mode=_env("VERTICAL_MODE", "crop"),
+            vertical_mode=_env("VERTICAL_MODE", "blur"),
             crop_anchor_x=_float_env("CROP_ANCHOR_X", 0.5),
             crop_anchor_y=_float_env("CROP_ANCHOR_Y", 0.5),
             webhook_url=_env("WEBHOOK_URL", ""),

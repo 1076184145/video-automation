@@ -75,7 +75,7 @@ function transcriptBackendLabel(transcript) {
     ? "FunASR"
     : rawBackend.toLowerCase().includes("whisper")
       ? "Faster-Whisper"
-      : rawBackend;
+      : rawBackend === "cli" ? "Whisper CLI" : rawBackend;
   const details = [transcript?.model, transcript?.device]
     .filter(Boolean)
     .map((value) => escapeHtml(String(value)));

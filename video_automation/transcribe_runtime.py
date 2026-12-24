@@ -19,6 +19,7 @@ from .transcribe_worker import WorkerInfrastructureError
 
 
 MAX_TRANSCRIPTION_PROCESS_OUTPUT_BYTES = 256 * 1024
+TRANSCRIPT_FILES = ("transcript.txt", "transcript.srt", "transcript.json")  # the JSON is written last
 
 
 def _run_transcription_process(
@@ -94,7 +95,7 @@ def _read_transcription_output(handle: Any) -> str:
 
 
 def _remove_partial_transcripts(job_dir: Path) -> None:
-    for name in ("transcript.txt", "transcript.srt", "transcript.json"):
+    for name in TRANSCRIPT_FILES:
         try:
             (job_dir / name).unlink()
         except FileNotFoundError:

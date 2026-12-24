@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .io_utils import read_json_file
-from .profiles import PIPELINE_FLAG_NAMES
+from .profiles import PIPELINE_FLAG_NAMES, apply_profile_flags, job_vertical_mode, normalize_profile
 from .render_timeline_map import final_video_is_vertical
 
 OPTION_NAMES = (
@@ -26,6 +26,7 @@ OPTION_NAMES = (
     "unattended_highlights",
     "source_integrity_scan",
     "render_video_encoder",
+    "vertical_mode",
 )
 # The recipe as it was when the job was submitted; later changes to it do not change the job.
 RECIPE_SNAPSHOT = "_recipe_snapshot"
@@ -96,6 +97,60 @@ def with_changes(options: dict[str, Any], asked: dict[str, Any]) -> dict[str, An
 def explicit_flags(options: dict[str, Any]) -> set[str]:
     names = options.get(EXPLICIT_FLAGS)
     return {name for name in names if name in PIPELINE_FLAG_NAMES} if isinstance(names, list) else set()
+
+
+def flags(options: dict[str, Any], recipe: dict[str, Any] | None = None) -> dict[str, bool]:
+    """Every flag as a run of the job has it: what was named for the job, else what its recipe or its profile switches on."""
+    chosen = _with_recipe(options, recipe)
+    asked = {name: bool(chosen.get(name)) for name in PIPELINE_FLAG_NAMES}
+    on = apply_profile_flags({PIPELINE_FLAG_NAMES[name]: value for name, value in asked.items()}, str(chosen.get("profile") or ""))
+    named = explicit_flags(options)
+    return {name: asked[name] if name in named else on[keyword] for name, keyword in PIPELINE_FLAG_NAMES.items()}
+
+
+def _with_recipe(options: dict[str, Any], recipe: dict[str, Any] | None = None) -> dict[str, Any]:
+    recipe = recipe or options.get(RECIPE_SNAPSHOT)
+    return {**(recipe.get("options") or {}), **options} if isinstance(recipe, dict) else options
+
+
+def picture(options: dict[str, Any]) -> dict[str, bool | None]:
+    """The layout and the captions of the video the options make; ``None`` where they do not say."""
+    says = options.get("profile") or options.get("recipe_id")
+    on = flags(options)
+    return {name: on[name] if says or options.get(name) is not None else None for name in ("vertical", "burn_subtitles")}
+
+
+def preset(options: dict[str, Any]) -> str | None:
+    """The preset the options are made with, "" for none of them, ``None`` where they do not say. Presets with the same layout
+    and captions differ too: in the look of the captions and in the platform the video is exported for."""
+    profile = _with_recipe(options).get("profile")
+    return None if profile is None else normalize_profile(str(profile))
+
+
+def makes_what_is_asked(options: dict[str, Any], asked: dict[str, Any], job: Any, planned_mode: str | None, default_mode: str) -> bool:
+    """Whether the job with these options can answer a new submission of its file. Not when the submission says another
+    layout, other captions or another preset than its video has. What it does not say, or nobody knows of the job, is no
+    difference.
+    Nor when one of them was given its own framing and the other has a different one: the job the one in its crop plan,
+    the submission without a choice the default."""
+    has, wanted = ({**picture(said), "preset": preset(said)} for said in (with_records(options, job), asked))
+    if not all(None in (has[name], wanted[name]) or has[name] == wanted[name] for name in wanted):
+        return False
+    own, wanted_mode = job_vertical_mode(options.get("vertical_mode")), job_vertical_mode(asked.get("vertical_mode"))
+    if not has["vertical"] or own is wanted_mode is None:
+        return True
+    return (planned_mode or own or default_mode) == (wanted_mode or default_mode)
+
+
+def render_choices(options: dict[str, Any], job: Any, planned_mode: str | None) -> dict[str, Any]:
+    """For the page: the layout and the captions of the job's video, the framing chosen for it and the one it has."""
+    options = with_records(options, job)
+    made = picture(options)
+    return {
+        **made,
+        "vertical_mode": job_vertical_mode(options.get("vertical_mode")),
+        "framing": planned_mode if made["vertical"] else None,
+    }
 
 
 def with_records(options: dict[str, Any], job: Any) -> dict[str, Any]:

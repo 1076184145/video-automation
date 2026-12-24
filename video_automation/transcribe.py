@@ -10,16 +10,18 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from .config import Settings
-from .io_utils import read_json_file, valid_json_file, write_json_atomic, write_text_atomic
+from .io_utils import read_json_file, replace_file, valid_json_file, write_json_atomic, write_text_atomic
 from .profanity import apply_replacements, censor_text, censor_transcript_payload
 from .resources import GPU_EXECUTION_GATE, transcription_uses_gpu
 from .task_queue import QueueControlRequested
 from .transcribe_runtime import (
+    TRANSCRIPT_FILES,
     _backend_attempt_timeout,
     _ensure_faster_whisper_cuda_ready,
     _ensure_funasr_cuda_ready,
@@ -45,6 +47,27 @@ _MAX_ASR_CHARACTER_RUN = 4
 _SPACED_ASR_CHARACTER_RUN = re.compile(r"(?P<char>[^\s\d])(?:\s+(?P=char)){4,}")
 
 
+# The whisper command (WHISPER_BACKEND=cli) is given the model, the language, the first prompt and whether to time words; these
+# only reach Faster-Whisper. The command has no voice activity filter: without the previous text it writes down the words of
+# background songs, so WHISPER_CONDITION_ON_PREVIOUS_TEXT is not passed on to it.
+_NOT_SENT_TO_THE_COMMAND = (
+    "whisper_model_fallbacks",
+    "whisper_vad_filter",
+    "whisper_condition_on_previous_text",
+    "whisper_no_speech_threshold",
+    "whisper_log_prob_threshold",
+    "whisper_drop_unreliable_segments",
+    "faster_whisper_device",
+    "faster_whisper_compute_type",
+    "faster_whisper_batch_size",
+)
+
+
+def unused_transcription_settings(settings: Settings) -> list[str]:
+    """The settings that make no difference with the backend in use, by their names in ``Settings``."""
+    return list(_NOT_SENT_TO_THE_COMMAND) if settings.whisper_backend == "cli" else []
+
+
 def transcribe_audio(
     settings: Settings,
     audio_path: Path,
@@ -60,7 +83,6 @@ def transcribe_audio(
     json_path = job_dir / "transcript.json"
     if txt_path.exists() and srt_path.exists() and valid_json_file(json_path) and not force:
         return
-    _write_transcription_settings_snapshot(settings, job_dir)
     with GPU_EXECUTION_GATE.slot(
         enabled=transcription_uses_gpu(settings),
         on_wait=resource_wait_callback,
@@ -91,39 +113,103 @@ def _transcribe_audio_unlocked(
     json_path = job_dir / "transcript.json"
     if txt_path.exists() and srt_path.exists() and valid_json_file(json_path) and not force:
         return
-    if settings.whisper_backend in {"funasr-whisper", "funasr-faster-whisper"}:
-        _run_funasr_with_whisper_fallback(
-            settings,
-            audio_path,
-            job_dir,
-            txt_path,
-            srt_path,
-            json_path,
-            control_callback=control_callback,
-        )
-        return
-    if settings.whisper_backend == "faster-whisper":
-        if os.environ.get("VIDEO_AUTOMATION_TRANSCRIBE_CHILD") == "1":
-            transcribe_audio_faster_whisper(settings, audio_path, txt_path, srt_path, json_path)
-        else:
-            _run_faster_whisper_subprocess(settings, audio_path, job_dir, control_callback=control_callback)
-        return
-    if settings.whisper_backend == "funasr":
-        if os.environ.get("VIDEO_AUTOMATION_TRANSCRIBE_CHILD") == "1":
-            transcribe_audio_funasr(settings, audio_path, txt_path, srt_path, json_path)
-        else:
-            _run_funasr_subprocess(settings, audio_path, job_dir, control_callback=control_callback)
-        return
     if settings.whisper_backend == "whisperx":
         raise RuntimeError("WHISPER_BACKEND=whisperx is reserved for a later phase; use faster-whisper for now")
-    if settings.whisper_backend != "cli":
+    if settings.whisper_backend not in {"cli", "faster-whisper", "funasr", "funasr-whisper", "funasr-faster-whisper"}:
         raise RuntimeError(f"unsupported WHISPER_BACKEND: {settings.whisper_backend}")
 
-    work_dir = job_dir / "_whisper"
-    if force and work_dir.exists():
-        shutil.rmtree(work_dir)
-    work_dir.mkdir(parents=True, exist_ok=True)
+    # Each run writes into a folder of its own, and removes no other: a name like it does not tell whose a folder is, or
+    # whether something is still written there. What another run left behind is never taken for the result of this one.
+    work_dir = job_dir / f"_whisper-{uuid.uuid4().hex[:8]}"
+    work_dir.mkdir(parents=True)
+    try:
+        if settings.whisper_backend == "cli":
+            _execute_transcription_attempt(
+                job_dir, "cli", settings.whisper_model,
+                lambda: _transcribe_with_command(settings, audio_path, work_dir, txt_path, srt_path, json_path),
+            )
+            _keep_raw_files(work_dir / audio_path.stem, job_dir / "_whisper")
+        else:
+            _transcribe_with_model(settings, audio_path, job_dir, work_dir, control_callback=control_callback)
+    finally:
+        if not (work_dir / "earlier").exists():  # else it may have the only copy of the earlier transcript
+            shutil.rmtree(work_dir, ignore_errors=True)
 
+
+def _transcribe_with_model(
+    settings: Settings,
+    audio_path: Path,
+    job_dir: Path,
+    work_dir: Path,
+    *,
+    control_callback: Callable[[], str | None] | None = None,
+) -> None:
+    """Faster-Whisper and FunASR write into ``work_dir``. The job keeps its earlier transcript until the new one is complete."""
+    txt_path, srt_path, json_path = (work_dir / name for name in TRANSCRIPT_FILES)
+    in_child = os.environ.get("VIDEO_AUTOMATION_TRANSCRIBE_CHILD") == "1"
+    try:
+        if settings.whisper_backend == "faster-whisper":
+            if in_child:
+                transcribe_audio_faster_whisper(settings, audio_path, txt_path, srt_path, json_path)
+            else:
+                _run_faster_whisper_subprocess(
+                    settings, audio_path, work_dir, job_dir=job_dir, control_callback=control_callback
+                )
+        elif settings.whisper_backend == "funasr":
+            if in_child:
+                transcribe_audio_funasr(settings, audio_path, txt_path, srt_path, json_path)
+            else:
+                _run_funasr_subprocess(settings, audio_path, work_dir, control_callback=control_callback)
+        else:
+            _run_funasr_with_whisper_fallback(
+                settings, audio_path, job_dir, txt_path, srt_path, json_path, control_callback=control_callback
+            )
+    except BaseException:
+        if _transcript_outputs_complete(work_dir):  # its work was done when it was stopped, or failed on its way out
+            with suppress(OSError):  # the earlier transcript is there then, and what ended the run is the error to report
+                _save_model_transcript(settings, job_dir, work_dir)
+        raise
+    if not _transcript_outputs_complete(work_dir):
+        raise RuntimeError("the transcription ended without complete output files")
+    _save_model_transcript(settings, job_dir, work_dir)
+
+
+def _save_model_transcript(settings: Settings, job_dir: Path, work_dir: Path) -> None:
+    """The attempt that made it can be reported as complete by now, so it is reported too when the transcript is not saved."""
+    made, started = read_json_file(work_dir / "transcript.json") or {}, time.monotonic()
+    try:
+        _save_transcript(settings, job_dir, work_dir)
+    except Exception as exc:
+        _record_transcription_attempt(
+            job_dir,
+            backend=str(made.get("backend") or settings.whisper_backend),
+            model=str(made.get("model") or ""),
+            status="failed",
+            duration_seconds=time.monotonic() - started,
+            error=f"the transcript was made, but not saved: {exc}",
+            error_type=type(exc).__name__,
+        )
+        raise
+
+
+def _keep_raw_files(base: Path, kept: Path) -> None:
+    """What the command wrote takes the place of the raw files of the last good run, to look at; nothing reads them. Any other
+    file in that folder stays."""
+    for suffix in (".txt", ".vtt", ".srt", ".tsv", ".json"):
+        raw, last = base.with_suffix(suffix), kept / f"{base.name}{suffix}"
+        try:
+            if raw.exists():
+                kept.mkdir(exist_ok=True)
+                os.replace(raw, last)
+            else:
+                last.unlink(missing_ok=True)
+        except OSError:  # another program has the last one open
+            pass
+
+
+def _transcribe_with_command(
+    settings: Settings, audio_path: Path, work_dir: Path, txt_path: Path, srt_path: Path, json_path: Path
+) -> None:
     command = [
         str(settings.whisper_bin),
         str(audio_path),
@@ -139,7 +225,109 @@ def _transcribe_audio_unlocked(
         command.extend(["--language", language])
     if settings.whisper_initial_prompt:
         command.extend(["--initial_prompt", settings.whisper_initial_prompt])
-    result = subprocess.run(
+    timing = ["--word_timestamps", "True"] if settings.whisper_word_timestamps else []
+    result = _run_whisper_command(settings, audio_path, [*command, *timing])
+    if timing and result.returncode == 2 and re.search(r"unrecognized arguments:.*--word_timestamps", result.stderr):
+        result = _run_whisper_command(settings, audio_path, command)  # older than March 2023: it refused before doing any work
+    if result.returncode != 0:
+        raise RuntimeError(f"whisper failed: {result.stderr.strip() or result.stdout.strip()}")
+
+    base = work_dir / audio_path.stem
+    transcript = _replace_transcript_payload(_read_command_transcript(base, result.stdout), settings)
+    transcript = censor_transcript_payload(transcript, settings.profanity_words, replacement=settings.subtitle_censor_replacement)
+    lines = [segment for segment in transcript["segments"] if isinstance(segment, dict)]
+    timed = any(segment.get("words") for segment in lines)
+    # The files are complete before the first one takes the place of an earlier one. Text and SRT the command did not write
+    # are made from its lines.
+    txt, srt = _written_text(base.with_suffix(".txt"), settings), _written_text(base.with_suffix(".srt"), settings)
+    if txt is None:
+        txt = "\n".join(str(line.get("text") or "").strip() for line in lines)
+    if srt is None:
+        srt = _segments_to_srt(_clean_transcript_segments(lines, 0))
+    write_text_atomic(work_dir / txt_path.name, txt)
+    write_text_atomic(work_dir / srt_path.name, srt)
+    write_json_atomic(work_dir / json_path.name, {**transcript, "backend": "cli", "model": settings.whisper_model, "word_timestamps": timed})
+    _save_transcript(settings, json_path.parent, work_dir)
+
+
+def _save_transcript(settings: Settings, job_dir: Path, work_dir: Path) -> None:
+    """Put the complete transcript in ``work_dir`` in place, together with the settings it was made with."""
+    _write_transcription_settings_snapshot(settings, work_dir)
+    names = ("transcript.json", "transcript.txt", "transcription_settings.json", "transcript.srt")
+    _put_in_place(work_dir, [job_dir / name for name in names])
+
+
+def _put_in_place(work_dir: Path, paths: list[Path]) -> None:
+    """Replace the files of the earlier transcript by the new ones in ``work_dir``, or leave all of them as they were.
+
+    The SRT, the last of them, is moved away first. Without it a transcript counts as incomplete: a job that is stopped in
+    between is transcribed again and does not go on with files of two runs. The earlier files are in ``earlier`` then, which
+    is there for as long as one of them may be needed.
+    """
+    earlier, srt_path = work_dir / "earlier", paths[-1]
+    earlier.mkdir()
+    had = [path for path in paths if path.exists()]
+    changed: list[Path] = []
+    try:
+        for path in had:
+            if path != srt_path:
+                shutil.copy2(path, earlier / path.name)  # with its time: some translations and exports go by it
+        if srt_path in had:
+            _move_file(srt_path, earlier / srt_path.name)
+        changed.append(srt_path)
+        for path in paths:
+            replace_file(work_dir / path.name, path)
+            changed.append(path)
+    except OSError as error:  # another program has one of them open, or the disk is full
+        try:
+            for path in reversed(changed):  # the SRT last again
+                if path in had:
+                    _move_file(earlier / path.name, path)
+                else:
+                    path.unlink(missing_ok=True)
+        except OSError:
+            if had:
+                raise RuntimeError(
+                    f"the new transcript could not be saved ({error}) and the earlier one could not be put back; "
+                    f"what is missing of it is in {earlier}"
+                ) from error
+        shutil.rmtree(earlier, ignore_errors=True)
+        raise
+    shutil.rmtree(earlier, ignore_errors=True)
+
+
+def _move_file(source: Path, target: Path) -> None:
+    """Like ``replace_file``, but for a file that may be the only copy: if it cannot be moved, it stays where it is."""
+    for attempt in range(12):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == 11:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+def _read_command_transcript(base: Path, output: str) -> dict[str, Any]:
+    """The transcript a run of the command wrote. One that never writes JSON, but text, gives a transcript without lines."""
+    written = base.with_suffix(".json")
+    transcript = read_json_file(written)
+    if transcript is not None and isinstance(transcript.get("segments"), list):
+        return transcript
+    # The command skips a file it cannot transcribe, for example when the GPU has no memory left, and ends with exit code 0. It
+    # does the same when it cannot write its files. JSON is the last of them, so there may be text already.
+    skipped = re.search(r"^Skipping .+ due to .+", output, re.MULTILINE)
+    if skipped:
+        raise RuntimeError(f"whisper failed: {skipped[0].strip()}")
+    if written.exists():
+        raise RuntimeError("whisper failed: the command wrote an unreadable transcript")
+    if not any(base.with_suffix(suffix).exists() for suffix in (".txt", ".srt")):
+        raise RuntimeError("whisper failed: the command wrote no transcript")
+    return {"segments": []}
+
+
+def _run_whisper_command(settings: Settings, audio_path: Path, command: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
         command,
         capture_output=True,
         text=True,
@@ -147,19 +335,6 @@ def _transcribe_audio_unlocked(
         errors="replace",
         timeout=_transcribe_timeout(settings, audio_path),
     )
-    if result.returncode != 0:
-        raise RuntimeError(f"whisper failed: {result.stderr.strip() or result.stdout.strip()}")
-
-    base = work_dir / audio_path.stem
-    _copy_text_if_exists(base.with_suffix(".txt"), txt_path, settings)
-    _copy_text_if_exists(base.with_suffix(".srt"), srt_path, settings)
-    _copy_json_if_exists(base.with_suffix(".json"), json_path, settings)
-    if not valid_json_file(json_path):
-        write_json_atomic(json_path, {"segments": []})
-    if not txt_path.exists():
-        write_text_atomic(txt_path, "")
-    if not srt_path.exists():
-        write_text_atomic(srt_path, "")
 
 
 def _run_funasr_with_whisper_fallback(
@@ -176,13 +351,15 @@ def _run_funasr_with_whisper_fallback(
         if os.environ.get("VIDEO_AUTOMATION_TRANSCRIBE_CHILD") == "1":
             transcribe_audio_funasr(settings, audio_path, txt_path, srt_path, json_path)
         else:
-            _run_funasr_subprocess(settings, audio_path, job_dir, control_callback=control_callback)
+            _run_funasr_subprocess(settings, audio_path, json_path.parent, control_callback=control_callback)
 
     def run_fallback() -> None:
         if os.environ.get("VIDEO_AUTOMATION_TRANSCRIBE_CHILD") == "1":
             transcribe_audio_faster_whisper(settings, audio_path, txt_path, srt_path, json_path)
         else:
-            _run_faster_whisper_subprocess(settings, audio_path, job_dir, control_callback=control_callback)
+            _run_faster_whisper_subprocess(
+                settings, audio_path, json_path.parent, job_dir=job_dir, control_callback=control_callback
+            )
 
     _run_primary_with_fallback(
         settings,
@@ -232,7 +409,7 @@ def _run_primary_with_fallback(
             primary_error = str(exc)
             if not isinstance(exc, TranscriptionTaskError):
                 _trip_backend_circuit(settings, primary_backend)
-            _remove_partial_transcripts(job_dir)
+            _remove_partial_transcripts(json_path.parent)
 
     try:
         _execute_transcription_attempt(job_dir, fallback_backend, fallback_model, fallback)
@@ -312,7 +489,8 @@ def _record_transcription_attempt(
     if error_type:
         attempt["error_type"] = error_type
     attempts.append(attempt)
-    write_json_atomic(path, {"schema_version": 1, "attempts": attempts[-20:]})
+    with suppress(OSError):  # this report neither fails a transcription nor hides why it failed
+        write_json_atomic(path, {"schema_version": 1, "attempts": attempts[-20:]})
 
 
 def _backend_circuit_remaining(backend: str) -> float:
@@ -696,10 +874,13 @@ def _bound_repeated_asr_words(words: list[dict[str, Any]]) -> list[dict[str, Any
 def _run_faster_whisper_subprocess(
     settings: Settings,
     audio_path: Path,
-    job_dir: Path,
+    work_dir: Path,
     *,
+    job_dir: Path | None = None,
     control_callback: Callable[[], str | None] | None = None,
 ) -> None:
+    """The transcript goes to ``work_dir``, which has none yet; the report of the attempts to ``job_dir``."""
+    job_dir = job_dir or work_dir
     python_executable = _project_python(settings)
     model_attempts = _model_attempts(settings)
     failures = []
@@ -718,7 +899,7 @@ def _run_faster_whisper_subprocess(
             "--audio",
             str(audio_path),
             "--job-dir",
-            str(job_dir),
+            str(work_dir),
             "--backend",
             "faster-whisper",
             "--model",
@@ -729,6 +910,7 @@ def _run_faster_whisper_subprocess(
         if settings.whisper_language:
             command.extend(["--language", settings.whisper_language])
         env = _transcription_child_env(settings)
+        stopped: WorkerInfrastructureError | None = None
         try:
             result = _run_transcription_process(
                 command,
@@ -742,18 +924,7 @@ def _run_faster_whisper_subprocess(
                 control_callback=control_callback,
             )
         except WorkerInfrastructureError as exc:
-            failures.append(f"{model}: {exc}")
-            _record_transcription_attempt(
-                job_dir,
-                backend="faster-whisper",
-                model=model,
-                status="failed",
-                duration_seconds=time.monotonic() - model_started,
-                error=str(exc),
-                error_type=type(exc).__name__,
-            )
-            _remove_partial_transcripts(job_dir)
-            continue
+            stopped = exc
         except subprocess.TimeoutExpired as exc:
             _record_transcription_attempt(
                 job_dir,
@@ -767,7 +938,7 @@ def _run_faster_whisper_subprocess(
             raise
         finally:
             heartbeat_path.unlink(missing_ok=True)
-        if _transcript_outputs_complete(job_dir):
+        if _transcript_outputs_complete(work_dir):
             _record_transcription_attempt(
                 job_dir,
                 backend="faster-whisper",
@@ -776,7 +947,7 @@ def _run_faster_whisper_subprocess(
                 duration_seconds=time.monotonic() - model_started,
             )
             return
-        detail = (
+        detail = str(stopped) if stopped else (
             result.stderr.strip()
             or result.stdout.strip()
             or (
@@ -793,9 +964,9 @@ def _run_faster_whisper_subprocess(
             status="failed",
             duration_seconds=time.monotonic() - model_started,
             error=detail,
-            error_type="ChildProcessError",
+            error_type=type(stopped).__name__ if stopped else "ChildProcessError",
         )
-        _remove_partial_transcripts(job_dir)
+        _remove_partial_transcripts(work_dir)
     raise RuntimeError("faster-whisper subprocess failed after model fallbacks: " + " | ".join(failures))
 
 
@@ -890,9 +1061,8 @@ def _run_funasr_worker_request(
             control_callback=control_callback,
         )
     except TranscriptionTaskError:
-        job_dir = request.get("job_dir")
-        if job_dir and not request.get("warmup"):
-            _remove_partial_transcripts(Path(str(job_dir)))
+        if not request.get("warmup"):
+            _remove_partial_transcripts(Path(str(request["job_dir"])))
         raise
 
 
@@ -990,6 +1160,8 @@ def _write_transcription_settings_snapshot(settings: Settings, job_dir: Path) ->
         "revision": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         "settings": values,
     }
+    if unused := unused_transcription_settings(settings):
+        payload["unused"] = unused  # not part of the revision: it follows from the backend
     write_json_atomic(job_dir / "transcription_settings.json", payload)
     return payload
 
@@ -1193,21 +1365,8 @@ def _segment_is_unreliable(
         return False
 
 
-def _copy_text_if_exists(source: Path, dest: Path, settings: Settings) -> None:
-    if source.exists():
-        write_text_atomic(dest, _postprocess_text(source.read_text(encoding="utf-8", errors="replace"), settings))
-
-
-def _copy_json_if_exists(source: Path, dest: Path, settings: Settings) -> None:
-    if not source.exists():
-        return
-    try:
-        payload = json.loads(source.read_text(encoding="utf-8"))
-    except ValueError:
-        return
-    if isinstance(payload, dict):
-        payload = _replace_transcript_payload(payload, settings)
-        write_json_atomic(dest, censor_transcript_payload(payload, settings.profanity_words, replacement=settings.subtitle_censor_replacement))
+def _written_text(source: Path, settings: Settings) -> str | None:
+    return _postprocess_text(source.read_text(encoding="utf-8", errors="replace"), settings) if source.exists() else None
 
 
 def _replace_transcript_payload(payload: dict[str, Any], settings: Settings) -> dict[str, Any]:

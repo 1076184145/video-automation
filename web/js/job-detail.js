@@ -751,7 +751,7 @@ export async function renderJobDetail(match, { signal } = {}) {
     const target = document.getElementById("section-stage");
     if (!target) return;
     if (!stageFlow) {
-      const note = renderSingleStepNote();
+      const note = renderSingleStepNote(job);
       if (target.innerHTML !== note) target.innerHTML = note;
       return;
     }

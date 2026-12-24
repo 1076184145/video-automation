@@ -346,6 +346,8 @@ def dispatch_library_request(
                 "quality_gate": True,
                 "preference_learning": True,
                 "publish_connectors": True,
+                # A job can be given its own framing (vertical_mode); a server without this ignores it.
+                "job_vertical_mode": True,
             },
         }
 

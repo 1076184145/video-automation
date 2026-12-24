@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_left, bisect_right
+from heapq import merge
+from itertools import accumulate, groupby
 from pathlib import Path
 from typing import Any
 
@@ -18,10 +21,12 @@ from .caption_text import may_be_spaced
 from .clipped_captions import pauses_of, remap_captions
 from .config import Settings
 from .io_utils import read_json_file, write_text_atomic
-from .profanity import apply_replacements, censor_text
+from .profanity import apply_replacements, blocked_spans, censor_parts, censor_text
 from .render_timeline_map import final_video_is_vertical
+from .timeline_mapping import CUE_NOTES, remap_segments, timeline_spans
 from .timeline_mapping import kept_clips as _kept_clips
-from .timeline_mapping import remap_segments
+
+MAX_GAP_SECONDS = 0.55  # a longer pause between two words ends the caption
 
 
 def generate_ass_subtitles(
@@ -32,7 +37,7 @@ def generate_ass_subtitles(
         return output_path
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
-    segments = prepare_subtitle_segments(settings, _segments_from_transcript(transcript, spaced=True), job_dir)
+    segments = prepare_subtitle_segments(settings, _segments_from_transcript(transcript, spaced=True, whole=settings.profanity_words), job_dir)
     write_text_atomic(output_path, _ass_document(settings, segments, play_res or play_resolution(job_dir)))
     return output_path
 
@@ -50,7 +55,7 @@ def generate_clipped_ass_subtitles(
         return output_path
 
     transcript = read_json_file(job_dir / "transcript.json") or {}
-    segments = prepare_clipped_subtitle_segments(settings, _segments_from_transcript(transcript, spaced=True), job_dir)
+    segments = prepare_clipped_subtitle_segments(settings, _segments_from_transcript(transcript, spaced=True, whole=settings.profanity_words), job_dir)
     write_text_atomic(output_path, _ass_document(settings, segments, play_res or play_resolution(job_dir)))
     return output_path
 
@@ -68,14 +73,18 @@ def _fits(ass: Path, play_res: tuple[int, int] | None) -> bool:
     return abs(canvas["X"] * play_res[1] - canvas["Y"] * play_res[0]) <= 0.01 * canvas["Y"] * play_res[0]
 
 
-def segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = False) -> list[dict[str, Any]]:
+def segments_from_transcript(
+    transcript: dict[str, Any], *, as_written: bool = False, whole: tuple[str, ...] = ()
+) -> list[dict[str, Any]]:
     """Return normalized subtitle segments from a transcript payload.
 
     ``as_written`` takes their text from the text of the transcript, with its spacing and corrections, and not from the
     separate words. Without it the text has no space after a punctuation mark. Saved translations are recognised by
     exactly that text, so only the captions of the video put the spaces back (``spaced``, below).
+
+    No caption ends within one of the words of ``whole``, so the word filter finds them in one piece.
     """
-    return _segments_from_transcript(transcript, as_written=as_written)
+    return _segments_from_transcript(transcript, as_written=as_written, whole=whole)
 
 
 def kept_clips(cuts: dict[str, Any]) -> list[dict[str, Any]]:
@@ -112,7 +121,7 @@ def _shown_captions(
     cuts: dict[str, Any],
     video_end: float | None = None,
 ) -> list[dict[str, Any]]:
-    return _prepare_subtitle_segments(settings, remap_captions(
+    shown = _prepare_subtitle_segments(settings, remap_captions(
         segments,
         clips,
         pauses_of(cuts),
@@ -120,6 +129,55 @@ def _shown_captions(
         video_end=video_end,
         is_shown=lambda cue: bool(_prepare_subtitle_segments(settings, [cue])),
     ))
+    return censor_across_captions(settings, shown, clips)
+
+
+def censor_across_captions(
+    settings: Settings, captions: list[dict[str, Any]], clips: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Hide the listed words that begin in one caption and go on in the next, as 牛 | 逼 at the border of two segments.
+
+    ``captions`` are those that are shown, each censored already. Their times stay, and nothing that is hidden is shown
+    again: 操 | 作 can be 操作, but also the end of one sentence and the beginning of the next. Captions are read together
+    only if they follow each other as they were spoken: without a pause that ends a caption, with nothing cut out in
+    between, and by one speaker as far as that is known.
+    """
+    spans = timeline_spans(clips)
+    return _censor_across(settings, captions, [
+        after.output_start for before, after in zip(spans, spans[1:], strict=False) if before.source_end != after.source_start
+    ])
+
+
+def _censor_across(settings: Settings, captions: list[dict[str, Any]], cuts: list[float]) -> list[dict[str, Any]]:
+    """``cuts``: the times, on the clock of the captions, at which something was cut out."""
+    groups: list[list[dict[str, Any]]] = []
+    for caption in captions:
+        before = groups[-1][-1] if groups else caption
+        start, end = sorted((float(before["end"]), float(caption["start"])))
+        speakers = before.get("speaker"), caption.get("speaker")
+        follows = (
+            end - start < MAX_GAP_SECONDS
+            and (None in speakers or speakers[0] == speakers[1])
+            and bisect_left(cuts, start - 1e-6) == bisect_right(cuts, end + 1e-6)
+        )
+        if groups and follows:
+            groups[-1].append(caption)
+        else:
+            groups.append([caption])
+
+    result = []
+    for group in groups:
+        texts = [str(caption["text"]).strip() for caption in group]
+        parts = [
+            " " + text if index and may_be_spaced(texts[index - 1][-1], text[0]) else text for index, text in enumerate(texts)
+        ]
+        censored = censor_parts(parts, settings.profanity_words, replacement=settings.subtitle_censor_replacement, across=True)
+        for caption, part, text in zip(group, parts, censored, strict=True):
+            if text == part:
+                result.append(caption)
+            elif text and text.strip():
+                result.append({**caption, "text": text.strip()})
+    return result
 
 
 def remap_segments_to_clips(segments: list[dict[str, Any]], clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -137,7 +195,7 @@ def write_highlight_ass(
     transcript: dict[str, Any] | None = None,
 ) -> str:
     """Word-timed ASS karaoke, using the exact media EDL. No invented word times. The transcript the sentences are from
-    tells where its text has spaces."""
+    tells where its text has spaces, and who speaks."""
     from .highlight_edits import map_interval
 
     spaced = {
@@ -145,34 +203,60 @@ def write_highlight_ass(
         for segment in (transcript or {}).get("segments") or [] if isinstance(segment, dict)
         for word, space in _words_with_spaces(segment) if space
     }
+    speakers = {
+        (part.get("start"), part.get("end")): segment["speaker"]
+        for segment in (transcript or {}).get("segments") or []
+        if isinstance(segment, dict) and segment.get("speaker") not in (None, "")
+        for part in [segment, *(word for word, _ in _words_with_spaces(segment))]
+    }
     plain, groups = [], []
     for sentence in sentences:
         words = sentence.get("words") or []
         if not words:
+            speaker = speakers.get((sentence["start"], sentence["end"]))
             for start, end in map_interval(sentence["start"], sentence["end"], spans):
-                plain.append({"start": start, "end": end, "text": sentence["text"]})
+                plain.append({"start": start, "end": end, "text": sentence["text"], "speaker": speaker})
             continue
         group: list[dict[str, Any]] = []
         width = 0.
+        # Never expand/filter individual word durations; that would change alignment.
+        texts, last = [], ""
         for word in words:
+            text = apply_replacements(str(word["text"]).strip(), settings.subtitle_replacements)
+            space = last and text and _space_between(last[-1], text[0], (word["start"], word["end"]) in spaced)
+            texts.append(" " + text if space else text)
+            last = text or last
+        replacement = settings.subtitle_censor_replacement
+        beginning: dict[str, Any] | None = None  # what is shown of a hidden word that goes on in the next ones
+        for word, text in zip(words, censor_parts(texts, settings.profanity_words, replacement=replacement), strict=True):
+            goes_on = text is None
+            text = replacement if goes_on else text.strip()
+            beginning = beginning if goes_on else None
             for start, end in map_interval(word["start"], word["end"], spans):
-                text = str(word["text"]).strip()
-                # Never expand/filter individual word durations; that would change alignment.
-                text = apply_replacements(text, settings.subtitle_replacements)
-                text = censor_text(text, settings.profanity_words, replacement=settings.subtitle_censor_replacement)
                 if not text:
                     continue
-                if group and (end - group[0]["start"] > 5 or width + _visual_width(text) > 28
-                              or start - group[-1]["end"] > .5):
+                apart = group and (end - group[0]["start"] > 5 or start - group[-1]["end"] > .5)
+                if goes_on and group and group[-1] is beginning and not apart:
+                    beginning["end"] = max(beginning["end"], end)
+                    continue
+                if group and (apart or width + _visual_width(text) > 28):
                     groups.append(group)
                     group, width = [], 0.
-                group.append({"start": start, "end": end, "text": text, "spaced": (word["start"], word["end"]) in spaced})
+                time = word["start"], word["end"]
+                beginning = {"start": start, "end": end, "text": text, "spaced": time in spaced, "speaker": speakers.get(time)}
+                group.append(beginning)
                 width += _visual_width(text)
         if group:
             groups.append(group)
-    lines = [_ass_document(settings, _prepare_subtitle_segments(settings, plain), (1080, 1920)).rstrip()]
-    for group in groups:
-        begin, finish = round(group[0]["start"] * 100), round(group[-1]["end"] * 100)
+    # A listed word can also go over from one sentence into the next. What is left of a caption keeps its times.
+    timed = ({**word, "group": number} for number, group in enumerate(groups) for word in group)
+    shown = _censor_across(
+        settings, list(merge(_prepare_subtitle_segments(settings, plain), timed, key=lambda item: item["start"])),
+        [after["output_start"] for before, after in zip(spans, spans[1:], strict=False) if before["end"] != after["start"]],
+    )
+    lines = [_ass_document(settings, [item for item in shown if "group" not in item], (1080, 1920)).rstrip()]
+    for number, group in groupby((item for item in shown if "group" in item), key=lambda item: item["group"]):
+        begin, finish = round(groups[number][0]["start"] * 100), round(groups[number][-1]["end"] * 100)
         if finish <= begin:
             continue
         cursor = begin
@@ -230,15 +314,18 @@ def on_its_side(stream: dict[str, Any]) -> bool:
         return False
 
 
-def _segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = False, spaced: bool = False) -> list[dict[str, Any]]:
+def _segments_from_transcript(
+    transcript: dict[str, Any], *, as_written: bool = False, spaced: bool = False, whole: tuple[str, ...] = ()
+) -> list[dict[str, Any]]:
     as_written = as_written or bool(transcript.get("edited_in_web"))  # then the text is the user's, letter by letter
     segments: list[dict[str, Any]] = []
     for raw in transcript.get("segments", []):
         if not isinstance(raw, dict):
             continue
-        word_segments = _segments_from_words(raw, as_written=as_written, spaced=spaced)
+        known = {} if raw.get("speaker") in (None, "") else {"speaker": raw["speaker"]}
+        word_segments = _segments_from_words(raw, as_written=as_written, spaced=spaced, whole=whole)
         if word_segments:
-            segments.extend(word_segments)
+            segments.extend({**segment, **known} for segment in word_segments)
             continue
         try:
             start = float(raw["start"])
@@ -248,7 +335,7 @@ def _segments_from_transcript(transcript: dict[str, Any], *, as_written: bool = 
         text = str(raw.get("text", "")).strip()
         if end <= start or not text:
             continue
-        segment = {"start": start, "end": end, "text": text}
+        segment = {"start": start, "end": end, "text": text, **known}
         if "source_probability" in raw:  # a translation, see subtitle_translation
             segment["source_probability"] = raw["source_probability"]
         segments.append(segment)
@@ -267,9 +354,11 @@ def _word_text(word: dict[str, Any]) -> str:
     return str(word.get("word") or word.get("text") or "").strip()
 
 
-def _segments_from_words(raw_segment: dict[str, Any], *, as_written: bool = False, spaced: bool = False) -> list[dict[str, Any]]:
+def _segments_from_words(
+    raw_segment: dict[str, Any], *, as_written: bool = False, spaced: bool = False, whole: tuple[str, ...] = ()
+) -> list[dict[str, Any]]:
     """``spaced`` adds the spaces the text of the segment has between the words, and changes nothing else: the captions are
-    divided as without them."""
+    divided as without them. ``whole``: see ``segments_from_transcript``."""
     raw_words = raw_segment.get("words")
     if not isinstance(raw_words, list):
         return []
@@ -313,19 +402,25 @@ def _segments_from_words(raw_segment: dict[str, Any], *, as_written: bool = Fals
     current: list[dict[str, Any]] = []
     current_start = 0.0
     current_end = 0.0
-    max_gap = 0.55
     max_duration = 5.5
     max_width = 34
+
+    def shown(items: list[dict[str, Any]]) -> list[str]:
+        """The words, each with the space before it."""
+        texts = [str(item["text"]) for item in items]
+        return texts if as_written else [
+            (" " if index and _space_between(texts[index - 1][-1], word[0], id(items[index]) in after_space) else "") + word
+            for index, word in enumerate(texts)
+        ]
+
+    places = list(accumulate((len(text) for text in shown(words)), initial=0))
+    joined = blocked_spans("".join(shown(words)), whole)
+    inseparable = {number for number, place in enumerate(places) if any(start < place < end for start, end in joined)}
 
     def flush() -> None:
         if not current:
             return
-        texts = [str(item["text"]) for item in current]
-        if not as_written:  # each word with the space before it
-            texts = [
-                (" " if index and _space_between(texts[index - 1][-1], word[0], id(current[index]) in after_space) else "") + word
-                for index, word in enumerate(texts)
-            ]
+        texts = shown(current)
         text = "".join(texts).strip()
         if text:
             segment: dict[str, Any] = {
@@ -340,15 +435,15 @@ def _segments_from_words(raw_segment: dict[str, Any], *, as_written: bool = Fals
                 segment["avg_probability"] = round(sum(probabilities) / len(probabilities), 4)
             segments.append(segment)
 
-    for word in words:
+    for number, word in enumerate(words):
         start = float(word["start"])
         end = float(word["end"])
         text = str(word["text"])
-        if current:
+        if current and number not in inseparable:
             gap = start - current_end
             next_text = join([str(item["text"]) for item in current] + [text])
             should_split = (
-                gap >= max_gap
+                gap >= MAX_GAP_SECONDS
                 or end - current_start > max_duration
                 or _visual_width(next_text) > max_width
                 or (_ends_sentence(str(current[-1]["text"])) and _visual_width(next_text) >= 16)
@@ -401,7 +496,7 @@ def _prepare_subtitle_segments(settings: Settings, segments: list[dict[str, Any]
         text = censor_text(text, settings.profanity_words, replacement=settings.subtitle_censor_replacement)
         if text.strip() and not _looks_like_background_vocal(settings, start, start + duration, text, segment):
             prepared_segment: dict[str, Any] = {"start": start, "end": end, "text": text}
-            for key in ("avg_probability", "word_count"):
+            for key in CUE_NOTES:
                 if key in segment:
                     prepared_segment[key] = segment[key]
             prepared.append(prepared_segment)
@@ -424,12 +519,24 @@ def _looks_like_background_vocal(settings: Settings, start: float, end: float, t
     if compact_patterns and any(pattern and pattern in normalized for pattern in compact_patterns):
         return True
     text_rate = len(normalized) / max(0.001, duration)
-    if min_rate > 0 and text_rate < min_rate:
+    if min_rate > 0 and text_rate < min_rate and not _may_be_a_short_spoken_line(normalized, duration, min_rate, segment):
         return True
     probability = segment.get("avg_probability")
     if min_probability > 0 and isinstance(probability, (int, float)) and float(probability) < min_probability:
         return True
     return False
+
+
+def _may_be_a_short_spoken_line(text: str, duration: float, min_rate: float, segment: dict[str, Any]) -> bool:
+    """Whether a thin line may only look thin because its length is a guess.
+
+    Without word times Whisper mostly gives whole seconds, and two of them to a line that was said in one. A character that
+    is a syllable is counted once, so a sound that is held or repeated (啊, 啦啦啦) is no such line.
+    """
+    if "word_count" in segment or duration > 2.005:
+        return False
+    syllables = {char for char in text if char.isdecimal() or unicodedata.east_asian_width(char) in {"F", "W"}}
+    return len(syllables) >= min_rate
 
 
 def _remap_segments_to_clips(segments: list[dict[str, Any]], clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
