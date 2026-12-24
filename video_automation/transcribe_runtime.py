@@ -171,6 +171,11 @@ def _wav_duration_seconds(audio_path: Path) -> float:
             frames = handle.getnframes()
             rate = handle.getframerate()
             return frames / float(rate or 1)
+    except EOFError as exc:  # it ends before its sound begins; without a text of its own, this error said nothing
+        what = "empty" if audio_path.stat().st_size == 0 else "cut off"
+        raise RuntimeError(
+            f"The extracted audio file is {what}. Re-run audio extraction, then retry transcription."
+        ) from exc
     except (OSError, wave.Error):
         return 0.0
 

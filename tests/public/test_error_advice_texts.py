@@ -28,7 +28,7 @@ ADVICE = [factory() for _, factory in error_advisor._RULES] + [error_advisor._ge
 
 def test_every_kind_of_advice_is_here():
     assert {advice["code"] for advice in ADVICE} == {
-        "gpu_memory", "nvenc_unavailable", "missing_ffmpeg", "empty_transcript", "disk_space", "video_in_use", "render_invalid", "generic"}
+        "gpu_memory", "nvenc_unavailable", "missing_ffmpeg", "empty_transcript", "audio_damaged", "disk_space", "video_in_use", "render_invalid", "generic"}
 
 
 @pytest.mark.parametrize("advice", ADVICE, ids=lambda advice: advice["code"])

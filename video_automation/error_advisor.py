@@ -138,6 +138,26 @@ def _empty_transcript_advice() -> Advice:
     }
 
 
+def _audio_damaged_advice() -> Advice:
+    return {
+        "code": "audio_damaged",
+        "title": "提取的音频文件为空或不完整",
+        "summary": "audio.wav 中没有可用的声音数据，因此没有开始转写。之前的转写文本和视频保持不变。",
+        "next_steps": [
+            "重跑提取音频。",
+            "提取完成后，再重试转写。",
+            "如果再次失败，请检查录像是否有声音，并确认磁盘有足够的可用空间。",
+        ],
+        "actions": [
+            {
+                "type": "rerun_stage",
+                "label": "重跑提取音频",
+                "stage": "extract_audio",
+            },
+        ],
+    }
+
+
 def _disk_space_advice() -> Advice:
     return {
         "code": "disk_space",
@@ -223,6 +243,7 @@ _RULES: list[tuple[Any, Any]] = [
     (_matches(r"(openencodesessionex|incompatible client key|no capable devices|nvenc.*(?:unavailable|failed))"), _nvenc_unavailable_advice),
     (_matches(r"(ffmpeg|ffprobe).*(not found|winerror 2|no such file|cannot find)|winerror 2.*(ffmpeg|ffprobe)"), _missing_ffmpeg_advice),
     (_matches(r"(empty transcript|empty segments|no speech|未检测到语音|转写.*空|transcription returned empty)"), _empty_transcript_advice),
+    (_contains_any("the extracted audio file is"), _audio_damaged_advice),
     (_contains_any("no space left", "not enough space", "disk full", "磁盘空间不足"), _disk_space_advice),
     (_contains_any("is open in another program"), _video_in_use_advice),
     (_contains_any("invalid or incomplete media file"), lambda: _invalid_video_advice(repeat_failed_stage=True)),

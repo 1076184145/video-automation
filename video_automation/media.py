@@ -577,7 +577,7 @@ def _generate_waveform_fallback(
             "duration": round(frame_count / float(frame_rate), 3),
             "data": data,
         }
-    except (OSError, wave.Error, ValueError) as exc:
+    except (OSError, EOFError, wave.Error, ValueError) as exc:
         return {"status": "failed", "source": "python_wave_fallback", "fallback_reason": reason, "tool": tool, "error": error or str(exc), "data": []}
 
 
