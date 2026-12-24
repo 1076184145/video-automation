@@ -13,7 +13,7 @@ import json
 import os
 import subprocess
 import time
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -24,6 +24,7 @@ from video_automation import health, transcribe
 from video_automation.io_utils import write_text_atomic
 from video_automation.resources import ExecutionGate
 from video_automation.task_queue import QueueControlRequested
+from video_automation.transcribe_worker import TranscriptionTaskError, WorkerInfrastructureError
 
 LINES = [{"start": 0.0, "end": 2.0, "text": "今天我们来看一下新的地图"}]
 WORDS = [{**LINES[0], "words": [{"start": 0.1, "end": 0.4, "word": "今天", "probability": 0.9}]}]
@@ -530,31 +531,36 @@ def test_a_report_that_cannot_be_written_changes_nothing(run, monkeypatch):
 
 
 class Child:
-    """Stands in for the process that runs Faster-Whisper: writes a transcript, unless the model is one that fails."""
+    """Stands in for the process that runs Faster-Whisper or FunASR: writes a transcript, unless the model is one that fails.
+    That one has written the first ``wrote`` files by then, and ends by itself or with the given error."""
 
-    def __init__(self, *failing: str):
-        self.failing, self.models = failing, []
+    def __init__(self, *failing: str, wrote: int = 0, error: Exception | None = None, segments: Any = LINES):
+        self.failing, self.wrote, self.error, self.segments, self.models, self.found = failing, wrote, error, segments, [], []
 
     def __call__(self, command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
-        model, folder = command[command.index("--model") + 1], Path(command[command.index("--job-dir") + 1])
+        model = command[command.index("--model") + 1] if "--model" in command else "funasr"
+        folder, fails = Path(command[command.index("--job-dir") + 1]), model in self.failing
         self.models.append(model)
-        if model in self.failing:
-            return subprocess.CompletedProcess(command, 1, "", "CUDA out of memory")
-        for name, content in {"txt": "text", "srt": "", "json": json.dumps({"segments": LINES, "model": model})}.items():
-            write_text_atomic(folder / f"transcript.{name}", content)
-        return subprocess.CompletedProcess(command, 0, "", "")
+        self.found.append(len(list(folder.glob("transcript.*"))))
+        files = {"txt": "text", "srt": "", "json": json.dumps({"segments": self.segments, "model": model})}
+        for name in list(files)[:self.wrote if fails else 3]:
+            write_text_atomic(folder / f"transcript.{name}", files[name])
+        if fails and self.error:
+            raise self.error
+        return subprocess.CompletedProcess(command, int(fails), "", "CUDA out of memory" if fails else "")
 
 
 @pytest.fixture
 def run_faster(run, settings, monkeypatch):
     """Transcribe with a stand-in for the Faster-Whisper process and return the folder of the job."""
     monkeypatch.setattr(transcribe, "GPU_EXECUTION_GATE", ExecutionGate())
+    monkeypatch.setattr(transcribe, "_BACKEND_UNHEALTHY_UNTIL", {})
     monkeypatch.setattr(transcribe, "_backend_attempt_timeout", lambda *_: 60.0)
 
-    def transcribe_with(child: Child, *, control=None, **changes: Any) -> Path:
+    def transcribe_with(child: Child, *, control=None, force: bool = True, **changes: Any) -> Path:
         monkeypatch.setattr(transcribe, "_run_transcription_process", child)
-        used = replace(settings, whisper_backend="faster-whisper", faster_whisper_device="cuda", **changes)
-        transcribe.transcribe_audio(used, run.folder / "audio.wav", run.folder, force=True, control_callback=control)
+        used = replace(settings, **{"whisper_backend": "faster-whisper", "faster_whisper_device": "cuda", **changes})
+        transcribe.transcribe_audio(used, run.folder / "audio.wav", run.folder, force=force, control_callback=control)
         return run.folder
 
     return transcribe_with
@@ -567,17 +573,78 @@ def test_with_faster_whisper_the_saved_settings_are_those_of_the_transcript_too(
     with pytest.raises(QueueControlRequested):
         run_faster(Child(), control=lambda: "canceled", **SMALL)
     assert files_of(folder) == before
-    with suppress(RuntimeError):  # its error is not seen as long as there is an earlier transcript, which stays
+    with pytest.raises(RuntimeError, match="CUDA out of memory"):
         run_faster(Child("small"), whisper_model_fallbacks=(), **SMALL)
     assert files_of(folder) == before
     run_faster(Child(), **SMALL)
     assert models_of(folder) == ("small", "small")
 
 
-def test_the_settings_name_the_model_asked_for_and_the_transcript_the_one_that_made_it(run_faster):
+@pytest.mark.parametrize("again", [False, True], ids=["first-time", "made-again"])
+def test_the_settings_name_the_model_asked_for_and_the_transcript_the_one_that_made_it(run_faster, again):
+    """A fallback model is used in a retry too, where there is an earlier transcript."""
+    if again:
+        run_faster(Child(), **SMALL)
     child = Child("large-v3")
     folder = run_faster(child, whisper_model="large-v3", whisper_model_fallbacks=("medium",))
     assert child.models == ["large-v3", "medium"] and models_of(folder) == ("medium", "large-v3")
+
+
+@pytest.mark.parametrize("error", [None, WorkerInfrastructureError("no progress")], ids=["breaks-off", "hangs"])
+@pytest.mark.parametrize(("backend", "worker"), [
+    ("faster-whisper", False), ("funasr", False), ("funasr", True), ("funasr-whisper", False), ("funasr-whisper", True),
+], ids=["faster-whisper", "funasr", "funasr-worker", "funasr-then-whisper", "funasr-worker-then-whisper"])
+def test_a_failed_retry_is_an_error_and_leaves_the_earlier_transcript(run_faster, monkeypatch, backend, worker, error):
+    """Complete files are there, but those of the earlier run: they are not its result, and not for it to remove."""
+    folder = run_faster(Child())
+    before, times = files_of(folder), times_of(folder)
+
+    def request(**_kwargs):
+        raise error or TranscriptionTaskError("CUDA out of memory")
+
+    monkeypatch.setattr(transcribe._FUNASR_PERSISTENT_WORKER, "run", request)
+    child = Child("small", "funasr", error=error)
+    with pytest.raises(RuntimeError, match="no progress" if error else "CUDA out of memory"):
+        run_faster(child, whisper_backend=backend, funasr_persistent_worker=worker, whisper_model_fallbacks=(), **SMALL)
+    assert len(before) == 4 and (files_of(folder), times_of(folder)) == (before, times)
+    if backend != "funasr":  # which reports its attempts only when there is another one to go on with
+        assert child.models[-1] == "small" and saved(folder, "transcription_attempts.json")["attempts"][-1]["status"] == "failed"
+
+
+@pytest.mark.parametrize("backend", ["faster-whisper", "funasr", "funasr-whisper"])
+@pytest.mark.parametrize("error", [
+    None, WorkerInfrastructureError("no progress"), subprocess.TimeoutExpired("whisper", 60), QueueControlRequested("canceled"),
+], ids=["breaks-off", "hangs", "takes-too-long", "canceled"])
+@pytest.mark.parametrize("wrote", [1, 2, 3])
+def test_a_retry_that_ends_while_it_writes(run_faster, backend, error, wrote):
+    """Files of two runs are never taken for one transcript, and the saved settings are always those of the one that is there."""
+    folder = run_faster(Child())
+    before = files_of(folder)
+    for name in before:  # that run was a while ago: on Linux, files written within a few milliseconds can look the same
+        os.utime(folder / name, (1, 1))
+    child = Child("small", "medium", "funasr", wrote=wrote, error=error)
+    options = {"whisper_backend": backend, "funasr_persistent_worker": False, "whisper_model_fallbacks": ("medium",), **SMALL}
+    # A process can fail or stand still on its way out, when its work is done.
+    done = wrote == 3 and (error is None or (isinstance(error, WorkerInfrastructureError) and backend != "funasr"))
+    with nullcontext() if done else pytest.raises((RuntimeError, subprocess.TimeoutExpired)):
+        run_faster(child, **options)
+    if wrote < 3:
+        written = ["transcript.txt", "transcript.srt"][:wrote]
+        assert files_of(folder) == {name: content for name, content in before.items() if name not in written}
+    assert all(number < 3 for number in child.found[1:]), "an app that is ended while the next model runs"
+    resumed = Child()
+    run_faster(resumed, force=False, **options)
+    if wrote < 3:
+        assert len(resumed.models) == 1
+    else:
+        assert not resumed.models and "medium" not in child.models
+    assert len(files_of(folder)) == 4 and models_of(folder) == ((resumed.models or child.models)[-1], "small")
+
+
+def test_a_file_without_the_lines_is_no_transcript(run, run_faster):
+    with pytest.raises(RuntimeError, match="without complete output files"):
+        run_faster(Child(segments=None), whisper_model_fallbacks=())
+    assert files_of(run.folder) == {}
 
 
 def test_a_first_run_of_faster_whisper_that_fails_saves_no_settings(run, run_faster):
