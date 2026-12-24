@@ -31,6 +31,11 @@ def blocked_spans(text: str, words: Iterable[str]) -> list[tuple[int, int]]:
     return sorted(spans)
 
 
+def ordinary_spans(text: str, words: Iterable[str]) -> list[tuple[int, int]]:
+    """Where the everyday words are that stay readable while the built-in list is used."""
+    return [found.span() for found in _ORDINARY.finditer(text)] if _BUILT_IN == {item for item in words if item} else []
+
+
 def censor_text(text: str, words: Iterable[str], *, replacement: str = "[哔]") -> str:
     shown, rest = "", 0
     for start, end in blocked_spans(text, words):

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -25,6 +26,7 @@ from video_automation.llm_evaluator import normalize_sentences
 from video_automation.profanity import censor_text
 from video_automation.project_exports import generate_project_exports
 from video_automation.subtitles import (
+    _visual_width,
     generate_ass_subtitles,
     generate_clipped_ass_subtitles,
     prepare_subtitle_segments,
@@ -277,11 +279,11 @@ def lines(*texts: str, gap: float = 0.0, timed: bool = True) -> list[dict[str, A
 def shown(settings, tmp_path):
     """Make the captions of the recording, those of the edit and the exported SRT, and return the captions of each."""
 
-    def made(segments: list[dict[str, Any]], clips: list[Any] | None = None, **changes: Any) -> list[list[tuple[float, float, str]]]:
+    def made(segments: list[dict[str, Any]], clips: list[Any] | None = None, edited: bool = False, **changes: Any) -> list[list[tuple[float, float, str]]]:
         length = segments[-1]["end"]
         clips = [clip if isinstance(clip, dict) else {"start": clip[0], "end": clip[1]} for clip in clips or [(0.0, length)]]
         for name, content in {
-            "transcript.json": {"segments": segments},
+            "transcript.json": {"segments": segments, "edited_in_web": edited},
             "cuts.json": {"duration_seconds": length, "invalid_segments": [], "clips": [{"keep": True, **clip} for clip in clips]},
         }.items():
             (tmp_path / name).write_text(json.dumps(content), encoding="utf-8")
@@ -433,3 +435,77 @@ def test_the_text_a_translation_is_made_from_is_divided_as_before():
     words = [{"word": word, "start": start, "end": end} for word, start, end in evenly(*f"{FULL}牛逼")]
     lines = segments_from_transcript({"segments": [{"start": 0.0, "end": 3.6, "text": f"{FULL}牛逼", "words": words}]})
     assert [line["text"] for line in lines] == [f"{FULL}牛", "逼"]
+
+
+# --- ordinary words where a long line is divided -------------------------------------------------------
+
+LINE = "今天我们就来一起看看这个按钮怎么"  # two more characters do not fit into a caption of this length
+
+
+@pytest.mark.parametrize("edited", [False, True], ids=["recognised", "corrected-by-hand"])
+@pytest.mark.parametrize(("parts", "divided"), [
+    (evenly(*f"{LINE}操作才能完成", length=.1), [LINE, "操作才能完成"]),
+    (evenly(*f"{LINE}体操才能完成", length=.1), [LINE, "体操才能完成"]),
+    (evenly(*f"{LINE}妈妈的手机", length=.1), [LINE, "妈妈的手机"]),
+    (evenly(*f"{LINE[1:]}妈妈的手机", length=.1), [LINE[1:], "妈妈的手机"]),
+    (evenly(*LINE[:-1], "么操", "作才", *"能完成", length=.1), [LINE[:-1], "么操作才能完成"]),
+    (evenly(*"我们现在看看怎么操作才能完成", length=.6), ["我们现在看看怎么", "操作才能完成"]),
+    (evenly(*f"{LINE}使用才能完成", length=.1), [f"{LINE}使", "用才能完成"]),
+    (evenly(*f"{LINE[1:]}操作才能完成", length=.1), [f"{LINE[1:]}操作", "才能完成"]),
+], ids=["操作", "体操", "妈妈的", "妈妈的-one-earlier", "timed-with-its-neighbours", "at-the-longest-time", "no-such-word", "it-fits"])
+def test_no_caption_ends_within_an_ordinary_word_that_would_be_hidden_in_part(shown, highlight, parts, divided, edited):
+    """The first half of 操作 on its own is a listed word. The word goes to the next caption as a whole."""
+    timed = [{"word": word, "start": round(start, 3), "end": round(end, 3)} for word, start, end in parts]
+    segments = [{"start": 0.0, "end": timed[-1]["end"], "text": "".join(word for word, _, _ in parts), "words": timed}]
+    begins = [0.0]
+    for number in range(len(timed)):
+        if "".join(word["word"] for word in timed[:number]) == divided[0]:
+            begins.append(timed[number]["start"])
+    expected = [(begins[0], pytest.approx(begins[1]), divided[0]), (pytest.approx(begins[1]), pytest.approx(timed[-1]["end"]), divided[1])]
+    assert shown(segments, edited=edited) == [expected] * 3
+    assert "哔" not in "".join(text for _, _, text in highlight(segments))
+    captions = segments_from_transcript({"segments": segments}, whole=BUILT_IN)
+    assert [word["text"] for caption in captions for word in caption["words"]] == [word["word"] for word in timed]
+    assert all(_visual_width(caption["text"]) <= 34 and caption["end"] - caption["start"] <= 5.5 for caption in captions)
+
+
+@pytest.mark.parametrize(("gap", "expected"), [(0.6, ["这个[哔]", "作很好"]), (0.5, ["这个操作很好"])], ids=["pause", "short-pause"])
+def test_a_pause_within_an_ordinary_word_still_ends_the_caption(shown, gap, expected):
+    """Then it may be the end of one sentence and the beginning of the next, and what is hidden stays hidden."""
+    timed = evenly(*"这个操")
+    timed += [(word, start + timed[-1][2] + gap, end + timed[-1][2] + gap) for word, start, end in evenly(*"作很好")]
+    segments = [{"start": 0.0, "end": timed[-1][2], "text": "这个操作很好", "words": [{"word": word, "start": start, "end": end} for word, start, end in timed]}]
+    assert [[text for _, _, text in captions] for captions in shown(segments)] == [expected] * 3
+
+
+@pytest.mark.parametrize(("clips", "expected"), [
+    ([(0.0, 0.6), (0.6, 1.2)], ["这个操作很好"]),
+    ([(0.0, 0.6), (0.8, 1.2)], ["这个[哔]很好"]),
+], ids=["divided-only", "the-rest-of-it-is-cut-out"])
+def test_an_ordinary_word_at_a_cut(shown, clips, expected):
+    [segment] = lines("这个操作很好")
+    segment.update(end=1.2, words=[{"word": word, "start": start, "end": end} for word, start, end in evenly(*"这个操作很好")])
+    _, clipped, exported = shown([segment], clips)
+    assert [text for _, _, text in clipped] == [text for _, _, text in exported] == expected
+
+
+def test_a_list_of_the_users_own_knows_no_ordinary_words(shown):
+    """Nothing is known about their words, so the captions are divided as ever and the list is followed to the letter."""
+    timed = [{"word": word, "start": start, "end": end} for word, start, end in evenly(*f"{LINE}操作才能完成", length=.1)]
+    segments = [{"start": 0.0, "end": timed[-1]["end"], "text": f"{LINE}操作才能完成", "words": timed}]
+    for listed, expected in ((("操",), [f"{LINE}[哔]", "作才能完成"]), ((*BUILT_IN, "操作"), [f"{LINE}[哔]", "才能完成"]), ((), [f"{LINE}操", "作才能完成"])):
+        assert [[text for _, _, text in captions] for captions in shown(segments, profanity_words=listed)] == [expected] * 3
+
+
+def test_random_lines_lose_no_word_and_hide_only_what_is_listed(settings):
+    """Every caption shows its part of what the filter leaves of the whole line, with the times the words were said."""
+    chance = random.Random(240)
+    for _ in range(400):
+        pieces = chance.choices(["操作", "体操", "妈妈的", "操心", "我操", "牛逼", "他妈的", "操", "妈", "的", "作", "今天", "我们", "看", "好", "地图"], k=chance.randint(8, 40))
+        text, length = "".join(pieces), chance.choice([.1, .2, .4])
+        words = [{"word": word, "start": start, "end": end} for word, start, end in evenly(*text, length=length)]
+        captions = segments_from_transcript({"segments": [{"start": 0.0, "end": words[-1]["end"], "text": text, "words": words}]}, whole=BUILT_IN)
+        assert [(word["text"], word["start"], word["end"]) for caption in captions for word in caption["words"]] == [(word["word"], word["start"], word["end"]) for word in words]
+        assert "".join(censor_text(caption["text"], BUILT_IN) for caption in captions) == censor_text(text, BUILT_IN)
+        for caption in captions:
+            assert (caption["start"], caption["end"]) == (caption["words"][0]["start"], caption["words"][-1]["end"])
