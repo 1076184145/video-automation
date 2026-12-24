@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -81,7 +82,6 @@ def transcribe_audio(
     json_path = job_dir / "transcript.json"
     if txt_path.exists() and srt_path.exists() and valid_json_file(json_path) and not force:
         return
-    _write_transcription_settings_snapshot(settings, job_dir)
     with GPU_EXECUTION_GATE.slot(
         enabled=transcription_uses_gpu(settings),
         on_wait=resource_wait_callback,
@@ -90,6 +90,7 @@ def transcribe_audio(
         max_wait_seconds=_transcribe_timeout(settings, audio_path),
         owner=f"transcription:{job_dir.name}",
     ):
+        earlier = _file_identity(json_path)
         _transcribe_audio_unlocked(
             settings,
             audio_path,
@@ -97,6 +98,19 @@ def transcribe_audio(
             force=force,
             control_callback=control_callback,
         )
+    # The saved settings are those of the transcript that is there, so a run that did not give a new one does not change
+    # them. The files of the command are put in place together with them.
+    if settings.whisper_backend != "cli" and _file_identity(json_path) != earlier:
+        _write_transcription_settings_snapshot(settings, job_dir)
+
+
+def _file_identity(path: Path) -> tuple[int, int] | None:
+    """Changes whenever the file is written: a complete new file takes the place of the last one."""
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_ino, stat.st_mtime_ns
 
 
 def _transcribe_audio_unlocked(
@@ -145,7 +159,10 @@ def _transcribe_audio_unlocked(
     work_dir = job_dir / f"_whisper-{uuid.uuid4().hex[:8]}"
     work_dir.mkdir(parents=True)
     try:
-        _transcribe_with_command(settings, audio_path, work_dir, txt_path, srt_path, json_path)
+        _execute_transcription_attempt(
+            job_dir, "cli", settings.whisper_model,
+            lambda: _transcribe_with_command(settings, audio_path, work_dir, txt_path, srt_path, json_path),
+        )
         _keep_raw_files(work_dir / audio_path.stem, job_dir / "_whisper")
     finally:
         if not (work_dir / "earlier").exists():  # else it may have the only copy of the earlier transcript
@@ -197,8 +214,8 @@ def _transcribe_with_command(
     transcript = censor_transcript_payload(transcript, settings.profanity_words, replacement=settings.subtitle_censor_replacement)
     lines = [segment for segment in transcript["segments"] if isinstance(segment, dict)]
     timed = any(segment.get("words") for segment in lines)
-    # The three files are complete before the first one takes the place of an earlier one. Text and SRT the command did not
-    # write are made from its lines.
+    # The files are complete before the first one takes the place of an earlier one. Text and SRT the command did not write
+    # are made from its lines.
     txt, srt = _written_text(base.with_suffix(".txt"), settings), _written_text(base.with_suffix(".srt"), settings)
     if txt is None:
         txt = "\n".join(str(line.get("text") or "").strip() for line in lines)
@@ -207,7 +224,8 @@ def _transcribe_with_command(
     write_text_atomic(work_dir / txt_path.name, txt)
     write_text_atomic(work_dir / srt_path.name, srt)
     write_json_atomic(work_dir / json_path.name, {**transcript, "backend": "cli", "model": settings.whisper_model, "word_timestamps": timed})
-    _put_in_place(work_dir, [json_path, txt_path, srt_path])
+    _write_transcription_settings_snapshot(settings, work_dir)
+    _put_in_place(work_dir, [json_path, txt_path, json_path.with_name("transcription_settings.json"), srt_path])
 
 
 def _put_in_place(work_dir: Path, paths: list[Path]) -> None:
@@ -440,7 +458,8 @@ def _record_transcription_attempt(
     if error_type:
         attempt["error_type"] = error_type
     attempts.append(attempt)
-    write_json_atomic(path, {"schema_version": 1, "attempts": attempts[-20:]})
+    with suppress(OSError):  # this report neither fails a transcription nor hides why it failed
+        write_json_atomic(path, {"schema_version": 1, "attempts": attempts[-20:]})
 
 
 def _backend_circuit_remaining(backend: str) -> float:
