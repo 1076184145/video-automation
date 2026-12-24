@@ -7,10 +7,13 @@ without segments.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
+import os
 import subprocess
-from contextlib import suppress
+import time
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -259,45 +262,133 @@ def test_a_transcript_that_was_not_finished_is_an_error_and_the_earlier_one_stay
     assert len(before) == 3 and files_of(run.folder) == before
 
 
-@pytest.mark.parametrize("stopped_after", range(4))
-def test_a_job_stopped_while_the_files_are_put_in_place_is_transcribed_again(run, monkeypatch, stopped_after):
-    """The app can be ended at any moment. What is there afterwards is all from one run, or not taken as complete."""
+# --- the earlier transcript while a new one takes its place -------------------------------------------
+
+PUT = ["transcript.json", "transcript.txt", "transcript.srt"]  # in this order
+
+
+def times_of(folder: Path) -> dict[str, int]:
+    return {name: (folder / name).stat().st_mtime_ns for name in files_of(folder)}
+
+
+def is_new(folder: Path) -> bool:
+    return sorted(files_of(folder)) == sorted(PUT) and all(b"new text" in content for content in files_of(folder).values())
+
+
+@pytest.fixture
+def before_each_move(run, monkeypatch):
+    """Call something before a file of the job's transcript is moved to its place or away from it. It can raise what the
+    system does. The waiting between two tries takes no time."""
+
+    @contextmanager
+    def watching(call):
+        move = os.replace
+
+        def watched(source, target):
+            if any(path.parent == run.folder and path.name in PUT for path in (Path(source), Path(target))):
+                call(Path(source), Path(target))
+            move(source, target)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(os, "replace", watched)
+            patched.setattr(time, "sleep", lambda _seconds: None)
+            yield
+
+    return watching
+
+
+def failure(code: int) -> OSError:
+    return OSError(code, os.strerror(code))
+
+
+def test_a_backup_that_is_refused_loses_nothing(run, before_each_move):
+    """The earlier SRT is moved away first. Here only the place it goes to is refused: the file itself could be deleted."""
+    before, tries = files_of(run(Whisper(WORDS))), []
+    times = times_of(run.folder)
+
+    def refused(_source, target):
+        if target.parent.name == "earlier":
+            tries.append(target.name)
+            raise failure(errno.EACCES)
+
+    with before_each_move(refused), pytest.raises(PermissionError):
+        run(Whisper(NEW))
+    assert tries == ["transcript.srt"] * 12, "it is tried for some time"
+    assert len(before) == 3 and (files_of(run.folder), times_of(run.folder)) == (before, times)
+    assert [path.name for path in run.folder.glob("_whisper*")] == ["_whisper"]
+
+
+@pytest.mark.parametrize("had", [PUT, PUT[:2], []], ids=["complete", "without-srt", "none"])
+@pytest.mark.parametrize("failing", PUT)
+@pytest.mark.parametrize("code", [errno.EACCES, errno.ENOSPC], ids=["in-use", "disk-full"])
+def test_a_file_that_cannot_be_put_in_place_leaves_the_earlier_ones(run, before_each_move, had, failing, code):
     run(Whisper(WORDS))
-    put, count = transcribe.replace_file, iter(range(9))
+    for name in set(PUT) - set(had):
+        (run.folder / name).unlink()
+    before, times = files_of(run.folder), times_of(run.folder)
+
+    def refused(source, target):
+        if target == run.folder / failing and source.parent.name != "earlier":
+            raise failure(code)
+
+    with before_each_move(refused), pytest.raises(OSError, match=os.strerror(code)):
+        run(Whisper(NEW))
+    assert sorted(before) == sorted(had) and files_of(run.folder) == before
+    assert times_of(run.folder) == times, "a translation is not outdated by it"
+    assert [path.name for path in run.folder.glob("_whisper*")] == ["_whisper"]
+    assert is_new(run(Whisper(NEW)))
+
+
+@pytest.mark.parametrize(("failing", "stuck"), [(PUT[n], name) for n in range(len(PUT)) for name in (*PUT[:n], PUT[-1])])
+def test_what_cannot_be_put_back_is_kept(run, before_each_move, failing, stuck):
+    """What went wrong with a new file can go wrong with the earlier ones too."""
+    before = files_of(run(Whisper(WORDS)))
+
+    def refused(source, target):
+        if target == run.folder / (stuck if source.parent.name == "earlier" else failing):
+            raise failure(errno.EACCES)
+
+    with before_each_move(refused), pytest.raises(RuntimeError, match="could not be put back") as error:
+        run(Whisper(NEW))
+    earlier, = run.folder.glob("_whisper-*/earlier")
+    kept, live = files_of(earlier), files_of(run.folder)
+    assert str(earlier) in str(error.value) and os.strerror(errno.EACCES) in str(error.value)
+    assert all(content in (kept.get(name), live.get(name)) for name, content in before.items())
+    assert "transcript.srt" not in live
+    again = Whisper(NEW)
+    assert is_new(run(again, force=False)) and len(again.commands) == 1, "files of two runs are not taken as complete"
+    assert files_of(earlier) == kept
+
+
+@pytest.mark.parametrize("stopped_after", range(4))
+def test_a_job_stopped_while_the_files_are_put_in_place_is_transcribed_again(run, before_each_move, stopped_after):
+    """The app can be ended at any moment. What is there afterwards is all from one run, or not taken as complete."""
+    before, moves = files_of(run(Whisper(WORDS))), []
 
     def stopped(source, target):
-        if next(count) == stopped_after:
+        if len(moves) == stopped_after:
             raise KeyboardInterrupt
-        put(source, target)
+        moves.append(target)
 
-    monkeypatch.setattr(transcribe, "replace_file", stopped)
-    with pytest.raises(KeyboardInterrupt):
+    with before_each_move(stopped), pytest.raises(KeyboardInterrupt):
         run(Whisper(NEW))
     assert saved(run.folder)["segments"] in (WORDS, NEW), "never without its lines"
-    monkeypatch.setattr(transcribe, "replace_file", put)
+    kept = [files_of(folder) for folder in (run.folder, *run.folder.glob("_whisper-*/earlier"))]
+    assert all(content in [files.get(name) for files in kept] for name, content in before.items())
     again = Whisper(NEW)
     run(again, force=False)
     assert len(again.commands) == (stopped_after > 0)
-    assert saved(run.folder)["segments"] == (NEW if stopped_after else WORDS)
-    for name in ("transcript.txt", "transcript.srt"):
-        assert ("new text" in (run.folder / name).read_text(encoding="utf-8")) is (stopped_after > 0)
+    assert is_new(run.folder) if stopped_after else files_of(run.folder) == before
 
 
-@pytest.mark.parametrize("held", ["transcript.json", "transcript.txt", "transcript.srt"])
-def test_the_earlier_transcript_stays_when_another_program_has_a_file_open(run, monkeypatch, held):
-    """Windows does not let a file be replaced while a program such as Word has it open."""
-    run(Whisper(WORDS))
-    before, put = files_of(run.folder), transcribe.replace_file
-
-    def refused(source, target):
-        if run.folder / held in (source, target):
-            raise PermissionError(13, "Permission denied")
-        put(source, target)
-
-    monkeypatch.setattr(transcribe, "replace_file", refused)
-    with pytest.raises(PermissionError):
+@pytest.mark.parametrize("held", PUT)
+def test_a_file_that_another_program_has_open(run, before_each_move, held):
+    """Windows neither replaces nor moves a file that is open. Other systems do."""
+    before = files_of(run(Whisper(WORDS)))
+    with before_each_move(lambda *_: None), (run.folder / held).open("rb"), suppress(PermissionError):
         run(Whisper(NEW))
-    assert len(before) == 3 and files_of(run.folder) == before
+    assert files_of(run.folder) == before if os.name == "nt" else is_new(run.folder)
+    assert [path.name for path in run.folder.glob("_whisper*")] == ["_whisper"]
 
 
 # --- word times -----------------------------------------------------------------------------------------

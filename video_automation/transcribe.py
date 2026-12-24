@@ -148,7 +148,8 @@ def _transcribe_audio_unlocked(
         _transcribe_with_command(settings, audio_path, work_dir, txt_path, srt_path, json_path)
         _keep_raw_files(work_dir / audio_path.stem, job_dir / "_whisper")
     finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+        if not (work_dir / "earlier").exists():  # else it may have the only copy of the earlier transcript
+            shutil.rmtree(work_dir, ignore_errors=True)
 
 
 def _keep_raw_files(base: Path, kept: Path) -> None:
@@ -206,26 +207,58 @@ def _transcribe_with_command(
     write_text_atomic(work_dir / txt_path.name, txt)
     write_text_atomic(work_dir / srt_path.name, srt)
     write_json_atomic(work_dir / json_path.name, {**transcript, "backend": "cli", "model": settings.whisper_model, "word_timestamps": timed})
-    # Without its SRT a transcript counts as incomplete: a job that is stopped in between is transcribed again and does not go
-    # on with files of two runs.
-    earlier = work_dir / "earlier"
+    _put_in_place(work_dir, [json_path, txt_path, srt_path])
+
+
+def _put_in_place(work_dir: Path, paths: list[Path]) -> None:
+    """Replace the files of the earlier transcript by the new ones in ``work_dir``, or leave all of them as they were.
+
+    The SRT, the last of them, is moved away first. Without it a transcript counts as incomplete: a job that is stopped in
+    between is transcribed again and does not go on with files of two runs. The earlier files are in ``earlier`` then, which
+    is there for as long as one of them may be needed.
+    """
+    earlier, srt_path = work_dir / "earlier", paths[-1]
     earlier.mkdir()
-    for path in (json_path, txt_path):
-        if path.exists():
-            shutil.copyfile(path, earlier / path.name)
-    if srt_path.exists():
-        replace_file(srt_path, earlier / srt_path.name)
-    changed = [srt_path]
+    had = [path for path in paths if path.exists()]
+    changed: list[Path] = []
     try:
-        for path in (json_path, txt_path, srt_path):
+        for path in had:
+            if path != srt_path:
+                shutil.copy2(path, earlier / path.name)  # with its time: some translations and exports go by it
+        if srt_path in had:
+            _move_file(srt_path, earlier / srt_path.name)
+        changed.append(srt_path)
+        for path in paths:
             replace_file(work_dir / path.name, path)
             changed.append(path)
-    except OSError:  # another program has one of them open: the earlier transcript is put back, its SRT last
-        for path in reversed(changed):
-            if (earlier / path.name).exists():
-                replace_file(earlier / path.name, path)
+    except OSError as error:  # another program has one of them open, or the disk is full
+        try:
+            for path in reversed(changed):  # the SRT last again
+                if path in had:
+                    _move_file(earlier / path.name, path)
+                else:
+                    path.unlink(missing_ok=True)
+        except OSError:
+            if had:
+                raise RuntimeError(
+                    f"the new transcript could not be saved ({error}) and the earlier one could not be put back; "
+                    f"what is missing of it is in {earlier}"
+                ) from error
+        shutil.rmtree(earlier, ignore_errors=True)
         raise
-    shutil.rmtree(earlier)
+    shutil.rmtree(earlier, ignore_errors=True)
+
+
+def _move_file(source: Path, target: Path) -> None:
+    """Like ``replace_file``, but for a file that may be the only copy: if it cannot be moved, it stays where it is."""
+    for attempt in range(12):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == 11:
+                raise
+            time.sleep(0.05 * (attempt + 1))
 
 
 def _read_command_transcript(base: Path, output: str) -> dict[str, Any]:
