@@ -267,7 +267,7 @@ def _save_transcript(settings: Settings, job_dir: Path, work_dir: Path) -> None:
     """Put the complete transcript in ``work_dir`` in place, together with the settings it was made with.
 
     One without any text does not take the place of one with text: nothing else keeps that, unless the user edited it."""
-    if not _has_text(work_dir) and _has_text(job_dir):
+    if not _has_text(work_dir, srt=False) and _has_text(job_dir):
         raise EarlierTranscriptKept("The transcription found no speech this time. The earlier transcript was kept.")
     _write_transcription_settings_snapshot(settings, work_dir)
     names = ("transcript.json", "transcript.txt", "transcription_settings.json", "transcript.srt")

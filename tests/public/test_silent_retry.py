@@ -179,8 +179,9 @@ def lost(folder: Path, *names: str) -> dict[str, str]:
     return files(folder)
 
 
-INCOMPLETE = pytest.mark.parametrize("names", [("transcript.srt",), ("transcript.txt",), ("transcript.txt", "transcript.srt"),
-                                               ("transcript.json", "transcript.srt")], ids=["no-srt", "no-txt", "json-only", "txt-only"])
+INCOMPLETE = pytest.mark.parametrize("names", [
+    ("transcript.srt",), ("transcript.txt",), ("transcript.txt", "transcript.srt"), ("transcript.json", "transcript.srt"), ("transcript.json", "transcript.txt"),
+], ids=["no-srt", "no-txt", "json-only", "txt-only", "srt-only"])
 
 
 @pytest.mark.parametrize("sound", ["silent", "no_speech"])
@@ -219,7 +220,83 @@ def test_a_damaged_json_file_does_not_hide_the_text_beside_it(retry, engine, con
     assert retry().error_advice["code"] == "silent_retry"
     assert files(retry.folder) == before and engine.runs == 0
     (retry.folder / "transcript.txt").write_text(" \n", encoding="utf-8")
+    assert retry().error_advice["code"] == "silent_retry" and engine.runs == 0, "the text is in the SRT still"
+    (retry.folder / "transcript.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\n\n", encoding="utf-8")
     assert retry().status == "needs_review" and engine.runs == 1, "without any text there is nothing to keep"
+
+
+TIMES = "00:00:00,000 --> 00:00:01,000"
+
+
+@pytest.mark.parametrize(("content", "says"), [
+    (f"1\n{TIMES}\na correction\n", True),
+    (f"\ufeff1\r\n{TIMES}\r\n\r\n\r\n2\r\n{TIMES}\r\n第一行\r\n第二行\r\n", True),  # as an editor on Windows saves it
+    (f"1\n{TIMES}\n2026\n\n2\n{TIMES}\n\n", True),
+    (f"1\n{TIMES}\n2026", True),
+    (f"1\n{TIMES}\n10\n9\n2\n{TIMES}\n", True),
+    (f"\ufeff{TIMES.replace(',', '.')}\nno numbers", True),
+    ("", False), ("\ufeff", False), (" \r\n\r\n", False), ("1\n\n2\n\n3\n", False), (f"{TIMES}\n{TIMES}\n", False),
+    (f"1\n{TIMES}\n\n\n2\n{TIMES}\n \n\n", False),  # what the app writes for lines without text
+    (f"1\n{TIMES}\n2\n{TIMES}\n3\n{TIMES}\n", False),
+    ("no cue at all\n", False), ("\0" * 4096, False),
+], ids=["cue", "bom-crlf-chinese", "number", "number-at-the-end", "two-numbers", "no-indexes", "empty", "bom", "blank", "indexes", "times",
+        "blank-cues", "cues-without-gaps", "another-text", "zeros"])
+def test_an_srt_has_text_if_a_timed_cue_says_something(tmp_path, content, says):
+    (tmp_path / "transcript.srt").write_text(content, encoding="utf-8", newline="")
+    assert transcribe_runtime._has_text(tmp_path) is says
+    assert not transcribe_runtime._has_text(tmp_path, srt=False)
+
+
+def test_the_srt_is_read_last_and_only_up_to_the_first_words(tmp_path, monkeypatch):
+    had(tmp_path)
+    long = "".join(f"{number}\n{TIMES}\nline {number}\n\n" for number in range(1, 200_000))
+    (tmp_path / "transcript.srt").write_text(long, encoding="utf-8")
+    opened: list[Any] = []
+    real = Path.open
+
+    def spy(self: Path, *args: Any, **options: Any) -> Any:
+        handle = real(self, *args, **options)
+        if self.name == "transcript.srt":
+            opened.append(handle)
+            monkeypatch.setattr(transcribe_runtime, "_CUE_TIMES", type("Counted", (), {"match": lambda _, line: looked.append(line) or TIMES in line})())
+        return handle
+
+    looked: list[str] = []
+    monkeypatch.setattr(Path, "open", spy)
+    assert transcribe_runtime._has_text(tmp_path) and not opened, "the JSON has text"
+    for name in ("transcript.json", "transcript.txt"):
+        (tmp_path / name).unlink()
+    assert transcribe_runtime._has_text(tmp_path)
+    assert looked == ["1", TIMES, "line 1"] and opened[0].closed
+    (tmp_path / "transcript.srt").unlink()
+    assert not transcribe_runtime._has_text(tmp_path)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("sound", ["silent", "no_speech"])
+def test_an_srt_without_words_keeps_nothing(retry, engine, backend, sound):
+    lost(retry.folder, "transcript.json", "transcript.txt")
+    (retry.folder / "transcript.srt").write_text(f"1\n{TIMES}\n\n\n2\n{TIMES}\n", encoding="utf-8")
+    record(retry.folder, *([] if sound == "silent" else [900, -900]))
+    engine.says = []
+    assert retry(backend).status == "needs_review"
+    assert lines(retry.folder) == [] and engine.runs == 1
+
+
+def test_cues_alone_do_not_take_the_place_of_the_earlier_text(retry, engine, monkeypatch):
+    """A new transcript without lines and text is none, whatever its SRT says."""
+    before = lost(retry.folder, "transcript.json", "transcript.txt")
+    record(retry.folder, 900, -900)
+
+    def only_an_srt(folder: Path, name: str) -> None:
+        engine.runs += 1
+        (folder / f"{name}.srt").write_text(f"1\n{TIMES}\nYou\n", encoding="utf-8")
+
+    monkeypatch.setattr(engine, "write", only_an_srt)
+    for force in (True, False):
+        assert retry(force=force).error_advice["code"] == "no_speech_retry"
+        assert files(retry.folder) == before
+    assert engine.runs == 2
 
 
 def test_text_that_was_cleared_stays_replaceable_when_a_file_is_missing(retry, engine):
@@ -233,13 +310,23 @@ def test_text_that_was_cleared_stays_replaceable_when_a_file_is_missing(retry, e
 
 
 @pytest.mark.parametrize("backend", BACKENDS[1:])
-def test_a_canceled_run_is_not_reported_as_one_without_speech(retry, engine, backend):
-    had(retry.folder)
+@pytest.mark.parametrize("gone", [(), ("transcript.json", "transcript.txt")], ids=["complete", "srt-only"])
+def test_a_canceled_run_is_not_reported_as_one_without_speech(retry, engine, backend, gone):
+    before = lost(retry.folder, *gone)
     record(retry.folder, 900)
     engine.says, engine.ends = [], QueueControlRequested("canceled")
     with pytest.raises(QueueControlRequested, match="canceled"):
         retry(backend)
-    assert files(retry.folder) == EARLIER
+    assert files(retry.folder) == before
+
+
+def test_damaged_audio_is_named_also_when_only_the_srt_is_left(retry, engine):
+    before = lost(retry.folder, "transcript.json", "transcript.txt")
+    record(retry.folder)
+    whole = (retry.folder / "audio.wav").read_bytes()
+    (retry.folder / "audio.wav").write_bytes(whole[:len(whole) // 10])
+    assert "cut off" in retry().error
+    assert files(retry.folder) == before and engine.runs == 0
 
 
 def test_only_a_retry_reads_the_sound_and_only_up_to_the_first_sample(retry, engine, monkeypatch):

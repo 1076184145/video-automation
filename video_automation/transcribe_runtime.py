@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from .transcribe_worker import WorkerInfrastructureError
 
 MAX_TRANSCRIPTION_PROCESS_OUTPUT_BYTES = 256 * 1024
 TRANSCRIPT_FILES = ("transcript.txt", "transcript.srt", "transcript.json")  # the JSON is written last
+_CUE_TIMES = re.compile(r"\d+:\d\d:\d\d[,.]\d+\s*-->\s*\d+:\d\d:\d\d[,.]\d+")
 
 
 def _run_transcription_process(
@@ -116,16 +118,38 @@ def _transcript_outputs_complete(job_dir: Path) -> bool:
     )
 
 
-def _has_text(job_dir: Path) -> bool:
+def _has_text(job_dir: Path, *, srt: bool = True) -> bool:
     """Whether the transcript in this folder says anything, complete or not (that is ``_transcript_outputs_complete``). A command
-    that writes no JSON leaves its text in the TXT only, and a damaged JSON file does not hide the TXT."""
+    that writes no JSON leaves its text in the TXT only, and a damaged JSON file does not hide the TXT. The SRT is read last, when
+    neither has any; ``srt=False`` leaves it out, for a new transcript: cues without lines or a text are no whole one."""
     lines = (read_json_file(job_dir / "transcript.json") or {}).get("segments")
     if isinstance(lines, list) and any(isinstance(line, dict) and str(line.get("text") or "").strip() for line in lines):
         return True
     try:
-        return bool((job_dir / "transcript.txt").read_text(encoding="utf-8", errors="replace").strip())
+        if (job_dir / "transcript.txt").read_text(encoding="utf-8", errors="replace").strip():
+            return True
+    except OSError:
+        pass
+    return srt and _srt_has_text(job_dir / "transcript.srt")
+
+
+def _srt_has_text(path: Path) -> bool:
+    """Whether a cue of this SRT file says anything; the first one that does ends the reading. Numbers and times of cues are no
+    text. A number below the times of a cue is, unless the next cue follows at once: then it is the number of that one."""
+    in_cue = number = False
+    try:
+        with path.open(encoding="utf-8-sig", errors="replace") as lines:
+            for line in map(str.strip, lines):
+                if _CUE_TIMES.match(line):
+                    in_cue, number = True, False
+                elif number or (in_cue and line and not line.isdecimal()):
+                    return True
+                else:
+                    number = in_cue and bool(line)
+                    in_cue = number
     except OSError:
         return False
+    return number
 
 
 def _is_digital_silence(audio_path: Path) -> bool:
