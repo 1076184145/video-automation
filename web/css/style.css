@@ -1150,6 +1150,9 @@ canvas.timeline.is-panning { cursor: grabbing; }
 .transcript-seek { justify-self: start; padding: 2px 6px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; text-align: left; }
 .transcript-seek:hover { border-color: var(--accent-border); background: var(--accent-soft); }
 .transcript-editor .clip-toolbar { margin-bottom: var(--space-3); }
+.notice.earlier-edit { display: grid; margin-bottom: var(--space-3); line-height: 1.55; }
+.earlier-edit p { margin: 0; }
+.earlier-edit textarea { width: 100%; margin-top: var(--space-1); padding: 4px 6px; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-primary); background: var(--control-bg); line-height: 1.55; resize: vertical; }
 .editable-transcript { align-items: start; }
 .transcript-input { width: 100%; min-height: 48px; padding: 4px 6px; border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--text-primary); background: transparent; line-height: 1.55; resize: vertical; }
 .transcript-input:hover:not(:focus) { border-color: var(--border); }

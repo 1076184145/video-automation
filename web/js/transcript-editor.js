@@ -2,9 +2,10 @@ import { API } from "./api.js";
 import { parseClipTime } from "./clip-time.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { errorHintHtml } from "./error-hints.js";
+import { copyText } from "./job-actions.js";
 import { projectKeptTranscript } from "./kept-transcript.js";
 import { t, tCount } from "./i18n.js";
-import { clearReviewDraft, createDraftSaver, loadReviewDraft, saveReviewDraft } from "./review-drafts.js";
+import { clearTranscriptDraft, createDraftSaver, discardEarlierEdit, linesNotIn, loadTranscriptDrafts, saveReviewDraft } from "./review-drafts.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { errorState } from "./ui-states.js";
 import { escapeHtml, formatTime } from "./utils.js";
@@ -15,12 +16,13 @@ const transcriptStates = new WeakMap();
 const transcriptSavesInFlight = new Set();
 const boundTranscriptJobs = new WeakMap();
 
-export function renderTranscript(transcript, error = null) {
-  if (error) return errorState(errorHintHtml(error.message), { retryLabel: t("common.retry"), trustedHtml: true });
+export function renderTranscript(transcript, error = null, earlier = null) {
   const segments = transcript?.segments || [];
-  if (!segments.length) return `<div class="empty">${t("job.no_transcript")}</div>`;
+  const note = earlier ? earlierEditNote(earlier.data, segments) : "";
+  if (error) return note + errorState(errorHintHtml(error.message), { retryLabel: t("common.retry"), trustedHtml: true });
+  if (!segments.length) return `${note}<div class="empty">${t("job.no_transcript")}</div>`;
   const backend = transcriptBackendLabel(transcript);
-  return `
+  return `${note}
     <section aria-label="${t("job.kept_transcript")}">
       <strong>${t("job.kept_transcript")}</strong>
       <p class="muted">${t("job.kept_transcript_help")}</p>
@@ -44,6 +46,26 @@ export function renderTranscript(transcript, error = null) {
       <script type="application/json" data-transcript-data>${safeJsonForHtml(segments)}</script>
     </div></details>
   `;
+}
+
+// An unsaved edit that does not say which saved transcript it was made in (see review-drafts.js) cannot be saved, only read:
+// here is what it has and the editor does not, to copy from.
+function earlierEditNote(lines, segments) {
+  const missing = linesNotIn(segments, lines);
+  const label = t(!missing.length ? "job.earlier_edit_nothing_new" : segments.length ? "job.earlier_edit_lines" : "job.earlier_edit_all_lines");
+  const text = missing.map((line) => `${formatTime(line.start)}  ${String(line.text || "").trim()}`).join("\n");
+  return `
+    <section class="notice earlier-edit" data-earlier-edit aria-label="${t("job.earlier_edit")}">
+      <strong>${t("job.earlier_edit")}</strong>
+      <p>${t("job.earlier_edit_help")}</p>
+      ${missing.length
+    ? `<label>${label}<textarea readonly rows="${Math.min(missing.length, 6)}" data-earlier-edit-text>${escapeHtml(text)}</textarea></label>`
+    : `<p>${label}</p>`}
+      <div class="button-row">
+        ${missing.length ? `<button class="button compact-button" type="button" data-copy-earlier-edit>${t("common.copy")}</button>` : ""}
+        <button class="button compact-button" type="button" data-discard-earlier-edit>${t("job.earlier_edit_discard")}</button>
+      </div>
+    </section>`;
 }
 
 // Word times decide which words of a line a cut removes. Where some lines have none (the recogniser gave none, or the
@@ -131,6 +153,26 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
       changeTranscriptPage(root, pageButton.dataset.transcriptPage === "next" ? 1 : -1);
       return;
     }
+    if (e.target?.closest?.("[data-copy-earlier-edit]")) {
+      try {
+        await copyText(root.querySelector("[data-earlier-edit-text]")?.value || "");
+        showToast(t("report.copied"), "success");
+      } catch {
+        showToast(t("report.copy_failed"), "error");
+      }
+      return;
+    }
+    if (e.target?.closest?.("[data-discard-earlier-edit]")) {
+      const confirmed = await confirmAction(t("job.earlier_edit_discard_confirm"), {
+        title: t("job.earlier_edit_discard"),
+        confirmLabel: t("job.earlier_edit_discard"),
+        cancelLabel: t("common.cancel"),
+      });
+      if (!confirmed || boundTranscriptJobs.get(root) !== binding) return;
+      discardEarlierEdit(jobName);
+      root.querySelector("[data-earlier-edit]")?.remove();
+      return;
+    }
     if (e.target.id === "reload-latest-transcript") {
       const confirmed = await confirmAction(t("job.transcript_version_discard_confirm"), {
         title: t("job.transcript_version_reload"),
@@ -139,7 +181,7 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
       });
       if (!confirmed || boundTranscriptJobs.get(root) !== binding) return;
       draftSaver.cancel();
-      clearReviewDraft(jobName, "transcript");
+      clearTranscriptDraft(jobName);
       await reload();
       return;
     }
@@ -157,7 +199,7 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
         // HTTP 202: the server holds the edit while a render runs and applies it once the render
         // ends, so the local draft stays until the saved transcript matches it.
         versions.held = result.held_version || null;
-        if (loadReviewDraft(jobName, "transcript")) draftSaver.flush();
+        if (loadTranscriptDrafts(jobName).draft) draftSaver.flush();
         if (shownHere()) {
           setTranscriptMessage(t("job.save_transcript_pending"));
           showToast(t("job.save_transcript_pending"), "info");
@@ -172,7 +214,7 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
       // open, else in the draft it stored when it closed. That draft now builds on the transcript just saved, unless
       // another window wrote it: then it stays as it is, and its save is checked against the transcript it was made in.
       const open = boundTranscriptJobs.get(root) === binding;
-      const later = open ? JSON.stringify(collectEditedTranscript(root)) : JSON.stringify(loadReviewDraft(jobName, "transcript")?.data ?? null);
+      const later = open ? JSON.stringify(collectEditedTranscript(root)) : JSON.stringify(loadTranscriptDrafts(jobName).draft?.data ?? null);
       if (later !== sent && later !== "null") {
         draftSaver.cancel();
         if (open || later === written) saveReviewDraft(jobName, "transcript", JSON.parse(later), undefined, versions);
@@ -185,7 +227,7 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
         return;
       }
       draftSaver.cancel();
-      clearReviewDraft(jobName, "transcript");
+      clearTranscriptDraft(jobName);
       if (shownHere()) {
         setTranscriptMessage(t("job.save_transcript_preview"));
         showToast(t("job.save_transcript_preview"), "success");
@@ -229,7 +271,8 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
 // A video that another program has open is named in the language of the page, with what to do; for a save made here and for
 // one the server held.
 export function saveFailureMessage(prefix, message, code) {
-  return code === "video_in_use" ? t("job.save_video_in_use") : `${t(prefix)}${message || ""}`;
+  if (code === "video_in_use") return t("job.save_video_in_use");
+  return `${t(prefix)}${code === "transcript_version_required" ? t("job.transcript_version_unknown") : message || ""}`;
 }
 
 function isVersionConflict(error) {

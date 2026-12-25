@@ -113,7 +113,11 @@ export function saveReviewDraft(jobName, kind, data, storage = undefined, baseVe
   // No server lookup exists here: a null baseVersion leaves an old draft unversioned
   // (the server will reject it) instead of adopting whatever version is current now.
   if (isCuts(kind) && baseVersion != null) draft.base_version = baseVersion;
-  if (kind === "transcript" && baseVersion?.saved) draft.transcript_versions = { saved: baseVersion.saved, held: baseVersion.held || null };
+  if (kind === "transcript" && baseVersion?.saved) {
+    draft.transcript_versions = { saved: baseVersion.saved, held: baseVersion.held || null };
+    const { earlier } = loadTranscriptDrafts(jobName, storage);
+    if (earlier) draft.earlier = earlier;
+  }
   safeSet(store, key, JSON.stringify(draft));
   return draft;
 }
@@ -150,18 +154,48 @@ export function clearReviewDraft(jobName, kind, storage = undefined) {
   }
 }
 
+// A transcript draft names the saved transcript it was made in. One from before drafts did is the `earlier` edit here: nobody
+// can tell what saving it would undo, so it never goes into the editor or gets a version. There is one place per job for all
+// windows, so a newer draft keeps the earlier edit inside it, and leaves it there when it is dropped itself.
+export function loadTranscriptDrafts(jobName, storage = undefined) {
+  const stored = loadReviewDraft(jobName, "transcript", storage);
+  const named = Boolean(stored?.transcript_versions?.saved);
+  const earlier = named ? stored.earlier : stored;
+  return { draft: named ? stored : null, earlier: Array.isArray(earlier?.data) ? earlier : null };
+}
+
+function keepOnly(jobName, draft, storage) {
+  if (draft) safeSet(resolveStorage("transcript", storage), storageKey(jobName, "transcript"), JSON.stringify(draft));
+  else clearReviewDraft(jobName, "transcript", storage);
+}
+
+export function clearTranscriptDraft(jobName, storage = undefined) {
+  keepOnly(jobName, loadTranscriptDrafts(jobName, storage).earlier, storage);
+}
+
+export function discardEarlierEdit(jobName, storage = undefined) {
+  const { draft } = loadTranscriptDrafts(jobName, storage);
+  keepOnly(jobName, draft && { ...draft, earlier: undefined }, storage);
+}
+
+function sameLine(item, segment) {
+  return Math.abs(Number(item?.start) - Number(segment?.start)) < 0.0005
+    && Math.abs(Number(item?.end) - Number(segment?.end)) < 0.0005
+    && String(item?.text || "").trim() === String(segment?.text || "").trim();
+}
+
+/** The lines of an edit that are not among `segments`. */
+export function linesNotIn(segments, lines) {
+  return lines.filter((line, index) => !sameLine(line, segments[index]) && !segments.some((segment) => sameLine(line, segment)));
+}
+
 // A transcript draft may be dropped only after the server confirms that a deferred save finished
 // ("applied"), and only if the saved transcript still holds exactly the draft's edits. Matching text
 // alone is not enough: a failed apply can leave transcript.json written while later steps never ran.
 export function transcriptDraftConfirmed(draft, segments, saveState) {
   if (saveState?.state !== "applied") return false;
   if (!Array.isArray(draft) || !Array.isArray(segments) || draft.length !== segments.length) return false;
-  return draft.every((item, index) => {
-    const segment = segments[index] || {};
-    return Math.abs(Number(item?.start) - Number(segment.start)) < 0.0005
-      && Math.abs(Number(item?.end) - Number(segment.end)) < 0.0005
-      && String(item?.text || "").trim() === String(segment.text || "").trim();
-  });
+  return draft.every((item, index) => sameLine(item, segments[index]));
 }
 
 export function createDraftSaver(jobName, kind, readData, delay = 250, readBaseVersion = () => null) {

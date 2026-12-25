@@ -1,7 +1,8 @@
 import { API } from "./api.js";
 import { confirmAction } from "./confirm-dialog.js";
-import { clearReviewDraft } from "./review-drafts.js";
 import { t } from "./i18n.js";
+import { versionWithoutTranscript } from "./job-detail-data.js";
+import { clearReviewDraft, clearTranscriptDraft } from "./review-drafts.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { escapeHtml, formatDate } from "./utils.js";
 
@@ -39,7 +40,8 @@ export function bindRevisionHistory(root, jobName, reload, getCutsVersion = () =
     try {
       const revision = await API.getRevision(jobName, button.dataset.restoreRevision);
       if (revision.kind === "transcript") {
-        const result = await API.updateTranscript(jobName, revision.payload?.segments || [], expectedTranscriptVersion);
+        const base = expectedTranscriptVersion || await versionWithoutTranscript(jobName);
+        const result = await API.updateTranscript(jobName, revision.payload?.segments || [], base);
         // A restored transcript is a transcript save: a clip draft follows it only once it is saved (not 202).
         if (!result?.pending) {
           try { onTranscriptSaved(result); } catch { /* the transcript itself is restored */ }
@@ -47,14 +49,16 @@ export function bindRevisionHistory(root, jobName, reload, getCutsVersion = () =
       } else if (revision.kind === "cuts") {
         await API.updateCuts(jobName, revision.payload?.clips || [], expectedCutsVersion);
       }
-      clearReviewDraft(jobName, revision.kind);
+      if (revision.kind === "transcript") clearTranscriptDraft(jobName);
+      else clearReviewDraft(jobName, revision.kind);
       showToast(t("revisions.restored"), "success");
       await reload();
     } catch (error) {
       const code = error.payload?.error?.code;
       const message = code === "cuts_version_conflict" || code === "cuts_version_required"
         ? t("job.cuts_version_reload_before_restore")
-        : code === "transcript_version_conflict" ? t("job.transcript_version_reload_before_restore") : `${t("revisions.restore_failed")} ${error.message}`;
+        : code === "transcript_version_conflict" ? t("job.transcript_version_reload_before_restore")
+          : code === "transcript_version_required" ? t("job.transcript_version_unknown") : `${t("revisions.restore_failed")} ${error.message}`;
       showToast(message, "error");
     } finally {
       setButtonLoading(button, false);
