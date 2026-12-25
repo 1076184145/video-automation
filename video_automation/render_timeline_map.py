@@ -33,9 +33,9 @@ _TIMING_FIELDS = ('source_start', 'source_end', 'output_start', 'output_end')
 # How long a finished video waits for another program, such as a player, to let go of the one it replaces.
 REPLACE_WAIT_SECONDS = 20.0
 # File times to try, in ms from its own, for a finished video that has the size and time of another one. Some file systems
-# count in steps of 2 s. Previews, packages and segments are made from the final or the review video, and note its time in
-# whole seconds: it gets a later one, so that what was made from the last video is outdated. Any other video gets an earlier
-# one, so that it never looks newer than a video that is rendered next.
+# count in steps of 2 s. Previews, packages and segments are made from the final or the review video, and packages and
+# segments of older versions note its time in whole seconds: it gets a later one, so that what was made from the last video
+# is outdated. Any other video gets an earlier one, so that it never looks newer than a video that is rendered next.
 _LATER, _EARLIER = (1000, 2000, 4000), (-1, -20, -1000, -2000, -4000)
 
 

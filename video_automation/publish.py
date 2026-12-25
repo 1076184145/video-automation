@@ -9,7 +9,7 @@ from .config import Settings
 from .current_video import preferred_video, require_current_video
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .job_save_lock import job_save_lock
-from .plans import PLATFORM_PRESETS, file_record, made_from
+from .plans import PLATFORM_PRESETS, file_record, made_from, video_record
 from .render_timeline_map import read_timeline_map
 from .segments import current_segments
 from .video_check import picture_seconds, picture_size
@@ -46,6 +46,7 @@ def _generate_publish_package(settings: Settings, job_dir: Path, platforms: list
         cached = read_json_file(output_path)
         if isinstance(cached, dict) and made_from(cached.get("source_video"), video):
             return cached
+    record = video_record(video)  # before its segments are looked up
     metadata = read_json_file(job_dir / "metadata.json") or {}
     cover_manifest = read_json_file(job_dir / "cover_manifest.json") or {}
     segments = current_segments(job_dir, video)
@@ -62,7 +63,7 @@ def _generate_publish_package(settings: Settings, job_dir: Path, platforms: list
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "publish_enabled": settings.publish_enabled,
         "configured_providers": list(settings.publish_providers),
-        "source_video": _file_entry(job_dir, video),
+        "source_video": {**_file_entry(job_dir, video), **record},
         "covers": covers,
         "metadata": metadata,
         "segments_manifest": "segments_manifest.json" if segments else "",

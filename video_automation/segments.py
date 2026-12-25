@@ -10,7 +10,7 @@ from .config import Settings
 from .current_video import require_current_video
 from .io_utils import read_json_file, replace_file, write_json_atomic
 from .job_save_lock import job_save_lock
-from .plans import PLATFORM_PRESETS, file_record, made_from
+from .plans import PLATFORM_PRESETS, made_from, video_record
 from .video_check import piece_seconds, unfinished, video_problem
 
 
@@ -27,6 +27,7 @@ def generate_platform_segments(
     source = require_current_video(job_dir, settings)
     if source is None:
         raise RuntimeError("final.mp4 or review.mp4 is required before generating segments")
+    record = video_record(source)  # before anything is taken from it or from its last segments
     reusable = set() if force else {
         (segment.get("file"), segment.get("start"), segment.get("end")) for segment in _listed_segments(current_segments(job_dir, source))
     }
@@ -43,7 +44,7 @@ def generate_platform_segments(
         "status": "ready",
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "source_video": str(source),
-        "source": file_record(source),
+        "source": record,
         "duration_seconds": round(duration, 3),
         "platforms": [],
     }
@@ -81,7 +82,7 @@ def generate_platform_segments(
         })
     # Cutting takes time: the list is written only if the segments still belong to the job's video and its clips.
     with job_save_lock(job_dir):
-        if require_current_video(job_dir) != source or not made_from(manifest["source"], source):
+        if require_current_video(job_dir) != source or not made_from(record, source):
             raise RuntimeError("The video changed while its segments were cut. Generate them again.")
         write_json_atomic(job_dir / "segments_manifest.json", manifest)
     return manifest
