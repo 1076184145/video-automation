@@ -90,6 +90,9 @@ def clip(start: float, end: float) -> dict[str, Any]:
 
 
 PLAN, OTHER_PLAN = [clip(0.0, 4.0), clip(10.0, 14.0)], [clip(4.0, 8.0), clip(10.0, 14.0)]
+# A record knows its video by size and time. Two fake videos can be written in one tick of the clock, so that of the other plan
+# has another size, as two encodes of different pictures have.
+OF_OTHER_PLAN = mp4(8.0, "second", pad=4001)
 
 
 def write_plan(job: Job, clips: list[dict[str, Any]]) -> None:
@@ -407,6 +410,7 @@ def test_a_disk_that_is_full_to_the_last_byte_does_not_cost_the_record(job, rend
     run()
     before = video.read_bytes()
     write_plan(job, OTHER_PLAN)
+    ffmpeg.last = OF_OTHER_PLAN
     record, full = timeline_map_path(video), False
     real_replace, real_json, real_bytes = os.replace, render_timeline_map.write_json_atomic, Path.write_bytes
 
@@ -442,7 +446,7 @@ def test_the_video_in_place_has_its_own_record_at_any_moment(job, renders, ffmpe
     run()
     first = video.read_bytes()
     write_plan(job, OTHER_PLAN)
-    ffmpeg.last = mp4(8.0, "second")
+    ffmpeg.last = OF_OTHER_PLAN
     seen: list[tuple[bytes, Any]] = []
     real = os.replace
 
