@@ -203,10 +203,14 @@ def test_a_log_that_grows_is_still_the_same_file(get, video, monkeypatch, range_
         status, headers, body = get(range_header, name="job.log")
     start = int(range_header[6:-1]) if range_header else 0
     assert (status, body) == (206 if range_header else 200, VIDEO[start:]) and int(headers["content-length"]) == len(body)
-    with monkeypatch.context() as patch:  # a log of another run is another file
-        after_the_first_piece(patch, log, lambda: (os.replace(log, video.with_name("last.log")), log.write_bytes(b"n" * 90_000)))
-        begins = log.read_bytes()[:CHUNK]
-        assert get(name="job.log")[2] == begins
+    for change in (
+        lambda: (os.replace(log, video.with_name("last.log")), log.write_bytes(b"n" * 90_000)),  # a log of another run
+        lambda: log.write_bytes(b"m" * 60_000),  # emptied and begun anew: shorter than what was promised
+    ):
+        with monkeypatch.context() as patch:
+            after_the_first_piece(patch, log, change)
+            begins = log.read_bytes()[:CHUNK]
+            assert get(name="job.log")[2] == begins
     assert get.errors == []
 
 
