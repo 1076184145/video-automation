@@ -166,18 +166,23 @@ def _backend_attempt_timeout(settings: Settings, audio_path: Path) -> int:
 
 
 def _wav_duration_seconds(audio_path: Path) -> float:
+    """How long the audio is. An empty or cut off file is an error, before any model is started; one that this module cannot
+    read is left to the engine."""
     try:
         with wave.open(str(audio_path), "rb") as handle:
             frames = handle.getnframes()
             rate = handle.getframerate()
-            return frames / float(rate or 1)
-    except EOFError as exc:  # it ends before its sound begins; without a text of its own, this error said nothing
-        what = "empty" if audio_path.stat().st_size == 0 else "cut off"
-        raise RuntimeError(
-            f"The extracted audio file is {what}. Re-run audio extraction, then retry transcription."
-        ) from exc
-    except (OSError, wave.Error):
+            # The header says how much sound there should be, also when the rest of the file is missing. The last frame is
+            # there only if all of them are.
+            handle.setpos(max(0, frames - 1))
+            if len(handle.readframes(1)) == handle.getnchannels() * handle.getsampwidth():
+                return frames / float(rate or 1)
+            what = "cut off" if frames else "empty"
+    except EOFError:  # it ends before its sound begins
+        what = "cut off" if audio_path.stat().st_size else "empty"
+    except (OSError, wave.Error, RuntimeError):  # RuntimeError: the sizes in its header contradict each other
         return 0.0
+    raise RuntimeError(f"The extracted audio file is {what}. Re-run audio extraction, then retry transcription.")
 
 
 def _language_code(language: str) -> str | None:

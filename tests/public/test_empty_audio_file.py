@@ -1,11 +1,14 @@
 """An empty or cut off audio.wav is named as what is wrong, before any model is started.
 
-Reading its length raised a bare EOFError. Its text is empty, so the job failed without saying anything at all.
+Reading its length raised a bare EOFError. Its text is empty, so the job failed without saying anything at all. A file cut
+off after its header still said how long it should be: the model was given what was left of it, and the little it found
+there replaced a good transcript.
 """
 
 from __future__ import annotations
 
 import json
+import struct
 import wave
 from dataclasses import replace
 from pathlib import Path
@@ -44,11 +47,53 @@ def test_a_file_that_ends_before_its_sound_begins_is_an_error(tmp_path, sound, s
     assert str(error.value) == message + WHAT_TO_DO
 
 
+def chunks(*parts: tuple[bytes, bytes, int | None], riff: int | None = None) -> bytes:
+    """A WAV file of these chunks. A size is the length of the chunk, unless one is given."""
+    body = b"".join(name + struct.pack("<I", len(data) if size is None else size) + data + b"\0" * (len(data) % 2) for name, data, size in parts)
+    return b"RIFF" + struct.pack("<I", 4 + len(body) if riff is None else riff) + b"WAVE" + body
+
+
+TONE = b"".join(struct.pack("<h", 3000 if i % 40 < 20 else -3000) for i in range(16000))
+FORMAT = (b"fmt ", struct.pack("<HHIIHH", 1, 1, 16000, 32000, 2, 16), None)
+# FFmpeg writes a chunk with its name in front of the sound; one of odd length is followed by a byte that does not count.
+LIST = (b"LIST", b"INFOISFT" + struct.pack("<I", 13) + b"Lavf62.3.100", None)
+ODD = (b"LIST", LIST[1] + b"\0", None)
+
+
+@pytest.mark.parametrize(("content", "message"), [
+    (chunks(FORMAT, (b"data", TONE, None))[:44], CUT_OFF),
+    (chunks(FORMAT, (b"data", TONE, None))[:-1], CUT_OFF),
+    (chunks(FORMAT, LIST, (b"data", TONE, None))[:-1], CUT_OFF),
+    (chunks(FORMAT, ODD, (b"data", TONE, None))[:9000], CUT_OFF),
+    (chunks(FORMAT, (b"data", b"", None)), EMPTY),
+], ids=["header-only", "one-byte-missing", "one-byte-missing-with-a-list", "much-missing", "no-samples"])
+def test_the_length_in_the_header_is_not_believed_when_the_sound_is_missing(tmp_path, content, message):
+    path = tmp_path / "audio.wav"
+    path.write_bytes(content)
+    with pytest.raises(RuntimeError) as error:
+        _wav_duration_seconds(path)
+    assert str(error.value) == message + WHAT_TO_DO
+
+
+@pytest.mark.parametrize("content", [
+    chunks(FORMAT, (b"data", TONE, None)),
+    chunks(LIST, FORMAT, ODD, (b"data", TONE, None), LIST),
+    chunks((b"fmt ", FORMAT[1] + b"\0\0", None), (b"data", TONE + b"\1", None)),
+    chunks(FORMAT, (b"data", TONE, None), LIST)[:-9],
+], ids=["plain", "with-other-chunks", "with-an-odd-byte", "only-a-later-chunk-is-cut"])
+def test_a_whole_file_has_its_length_whatever_else_is_in_it(tmp_path, content):
+    path = tmp_path / "audio.wav"
+    path.write_bytes(content)
+    assert _wav_duration_seconds(path) == 1.0
+
+
 def test_silence_is_a_whole_file_and_what_cannot_be_read_is_left_to_the_engine(tmp_path, sound):
     path = tmp_path / "audio.wav"
     path.write_bytes(sound)
     assert _wav_duration_seconds(path) == 1.0
     path.write_bytes(b"a sound file of another kind, which FFmpeg may know")
+    assert _wav_duration_seconds(path) == 0.0
+    path.write_bytes(chunks(FORMAT, (b"data", TONE, 0xFFFFFFFF), riff=0xFFFFFFFF))  # written to a pipe, so its size was never known
     assert _wav_duration_seconds(path) == 0.0
     path.unlink()
     assert _wav_duration_seconds(path) == 0.0
@@ -119,7 +164,8 @@ def saved(folder: Path) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
-@pytest.mark.parametrize(("size", "message"), [(0, EMPTY), (4, CUT_OFF)], ids=["empty", "cut-off"])
+@pytest.mark.parametrize(("size", "message"), [(0, EMPTY), (4, CUT_OFF), (44, CUT_OFF), (20000, CUT_OFF), (-1, CUT_OFF)],
+                         ids=["empty", "cut-off", "header-only", "much-missing", "one-byte-missing"])
 def test_a_retry_says_what_is_wrong_starts_no_model_and_changes_nothing(stage, engine, fake_media, sound, backend, size, message):
     job, audio = stage.job, stage.job.job_dir / "audio.wav"
     for name, content in SAVED.items():
