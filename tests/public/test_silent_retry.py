@@ -3,7 +3,8 @@
 A recording without any sound is transcribed like any other the first time. When it was tried again, whatever the model said
 replaced the text the job had, corrections included: nothing at all, or a line it made up ("You", "Thank you"). A retry with
 no sound at all is not begun now, and one that finds no speech leaves the earlier files as they are. Both are failures the
-page explains, and not a new transcript.
+page explains, and not a new transcript. This holds for any text the job has, also when one of the transcript's files is
+missing; a set that is not complete is still made again from a recording with speech.
 """
 
 from __future__ import annotations
@@ -170,12 +171,65 @@ def test_text_without_lines_is_kept_too(retry, engine):
     assert retry().status == "failed" and engine.runs == 0
 
 
-def test_an_incomplete_transcript_is_made_again(retry, engine):
+def lost(folder: Path, *names: str) -> dict[str, str]:
+    """The job has its transcript, but these files are gone. Returns what is there."""
+    had(folder)
+    for name in names:
+        (folder / name).unlink()
+    return files(folder)
+
+
+INCOMPLETE = pytest.mark.parametrize("names", [("transcript.srt",), ("transcript.txt",), ("transcript.txt", "transcript.srt"),
+                                               ("transcript.json", "transcript.srt")], ids=["no-srt", "no-txt", "json-only", "txt-only"])
+
+
+@pytest.mark.parametrize("sound", ["silent", "no_speech"])
+@INCOMPLETE
+def test_text_is_kept_also_when_files_of_its_transcript_are_missing(retry, engine, names, sound):
+    before = lost(retry.folder, *names)
+    record(retry.folder, *([] if sound == "silent" else [900, -900]))
+    engine.says = WORD if sound == "silent" else []  # a model that is started on silence would say something
+    attempts = [("cli", True), ("cli", False), ("faster-whisper", True), ("faster-whisper", False), ("funasr", True), ("funasr-whisper", False)]
+    for runs, (backend, force) in enumerate(attempts, 1):
+        job = retry(backend, force=force)
+        assert (job.status, job.error_advice["code"]) == ("failed", f"{sound}_retry")
+        assert files(retry.folder) == before, "nothing is changed, and what was missing is not made up"
+        assert engine.runs == (0 if sound == "silent" else runs) and not list(retry.folder.glob("_whisper*"))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@INCOMPLETE
+def test_an_incomplete_transcript_is_made_again(retry, engine, backend, names):
+    lost(retry.folder, *names)
+    record(retry.folder, 900, -900)
+    assert retry(backend, force=False).status == "needs_review"
+    assert lines(retry.folder) == WORD and engine.runs == 1
+    made = files(retry.folder)
+    assert made["transcript.txt"].strip() == "You" and "You" in made["transcript.srt"], "all files are of the new transcript"
+    assert made["transcription_settings.json"] != EARLIER["transcription_settings.json"]
+    assert retry(backend, force=False).status == "needs_review" and engine.runs == 1, "it is complete now"
+
+
+@pytest.mark.parametrize("content", ["", "{", "[]", "null", '"text"', '{"segments": null}', '{"segments": {"text": "x"}}', '{"segments": [null, 7, {"text": null}, {}]}'])
+def test_a_damaged_json_file_does_not_hide_the_text_beside_it(retry, engine, content):
     had(retry.folder)
     record(retry.folder)
+    (retry.folder / "transcript.json").write_text(content, encoding="utf-8")
+    before = files(retry.folder)
+    assert retry().error_advice["code"] == "silent_retry"
+    assert files(retry.folder) == before and engine.runs == 0
+    (retry.folder / "transcript.txt").write_text(" \n", encoding="utf-8")
+    assert retry().status == "needs_review" and engine.runs == 1, "without any text there is nothing to keep"
+
+
+def test_text_that_was_cleared_stays_replaceable_when_a_file_is_missing(retry, engine):
+    had(retry.folder)
+    record(retry.folder)
+    update_transcript_from_editor(retry.folder, [{"start": 0, "end": 1, "text": ""}])
     (retry.folder / "transcript.srt").unlink()
+    engine.says = []
     assert retry(force=False).status == "needs_review"
-    assert lines(retry.folder) == WORD and engine.runs == 1
+    assert lines(retry.folder) == [] and engine.runs == 1 and (retry.folder / "transcript.srt").exists()
 
 
 @pytest.mark.parametrize("backend", BACKENDS[1:])

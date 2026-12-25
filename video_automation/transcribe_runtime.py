@@ -117,7 +117,8 @@ def _transcript_outputs_complete(job_dir: Path) -> bool:
 
 
 def _has_text(job_dir: Path) -> bool:
-    """Whether the transcript in this folder says anything. A command that writes no JSON leaves its text in the TXT only."""
+    """Whether the transcript in this folder says anything, complete or not (that is ``_transcript_outputs_complete``). A command
+    that writes no JSON leaves its text in the TXT only, and a damaged JSON file does not hide the TXT."""
     lines = (read_json_file(job_dir / "transcript.json") or {}).get("segments")
     if isinstance(lines, list) and any(isinstance(line, dict) and str(line.get("text") or "").strip() for line in lines):
         return True
