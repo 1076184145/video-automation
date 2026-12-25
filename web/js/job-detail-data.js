@@ -11,6 +11,18 @@ export async function loadJobFile(jobName, files, filename, options = {}) {
   }
 }
 
+// The transcript with its version. Without an answer the version is not known, and a save that names none could undo a
+// newer transcript: then the page gets the error, not the file alone, and a version that matches no saved transcript.
+export async function loadTranscript(jobName, files, options = {}) {
+  if (!files.has("transcript.json")) return null;
+  try {
+    return await API.getTranscriptSnapshot(jobName, options);
+  } catch (error) {
+    if (isAbortError(error, options.signal)) throw error;
+    return { transcript: null, transcript_version: "not loaded", error };
+  }
+}
+
 export async function loadHealthSafe(options = {}) {
   try {
     return await API.getHealth({ ...options, timeout: 5000, retries: 0 });

@@ -12,7 +12,7 @@ import { bindTranscriptEditor, setTranscriptSaveLock, showTranscriptSaveState } 
 import { errorHintHtml } from "./error-hints.js";
 import { language, t } from "./i18n.js";
 import { bindDownloadActions, bindJobActions, bindReviewActions } from "./job-actions.js";
-import { isIdleFinishedJobEvent, isJobEventForName, isTypingTarget, loadHealthSafe, loadJobFile, shouldApplyLiveJobEvent } from "./job-detail-data.js";
+import { isIdleFinishedJobEvent, isJobEventForName, isTypingTarget, loadHealthSafe, loadJobFile, loadTranscript, shouldApplyLiveJobEvent } from "./job-detail-data.js";
 import { renderJobDetailShell, selectPreviewName, updateJobDetailView } from "./job-detail-view.js";
 import { deriveLiveProgress, updateLiveStatus } from "./job-status.js";
 import { restoreNativeVideoControls } from "./preview-player.js";
@@ -538,10 +538,7 @@ export async function renderJobDetail(match, { signal } = {}) {
           if (isAbortError(error, signal)) throw error;
           return { cuts: await loadJobFile(name, files, "cuts.json", { signal }), cuts_version: null, speech_removed: true };
         }),
-        files.has("transcript.json") ? API.getTranscriptSnapshot(name, { signal }).catch(async (error) => {
-          if (isAbortError(error, signal)) throw error;
-          return { transcript: await loadJobFile(name, files, "transcript.json", { signal }), transcript_version: null };
-        }) : Promise.resolve(null),
+        loadTranscript(name, files, { signal }),
         loadJobFile(name, files, "silence.json", { signal }),
         loadJobFile(name, files, "freeze.json", { signal }),
         loadJobFile(name, files, "scene.json", { signal }),
@@ -609,7 +606,7 @@ export async function renderJobDetail(match, { signal } = {}) {
       previewSpans = readPreviewTimeline(timelineMap, previewFile);
       mappedMediaVersion = previewSpans.length ? mediaVersion : "";
       cutRows = matchingCutRows(previewSpans, cuts?.clips);
-      const payload = { manifest, corrupt, cuts, speechRemoved: cutsSnapshot.speech_removed, transcript, silence, freeze, scene, waveform, stageTimings, cover, segments, metadata, highlights, highlightCut, highlightRender, publishPackage, projectExport, health, revisions, quality };
+      const payload = { manifest, corrupt, cuts, speechRemoved: cutsSnapshot.speech_removed, transcript, transcriptError: transcriptDraft ? null : transcriptSnapshot?.error, silence, freeze, scene, waveform, stageTimings, cover, segments, metadata, highlights, highlightCut, highlightRender, publishPackage, projectExport, health, revisions, quality };
 
       if (isFirstRender) {
         app.innerHTML = renderJobDetailShell({ staged: Boolean(stageFlow) });

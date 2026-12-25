@@ -134,6 +134,9 @@ class AutomationHTTPServer(ThreadingHTTPServer):
     # On Windows, SO_REUSEADDR can allow multiple live processes to bind the
     # same port and split incoming requests between different code versions.
     allow_reuse_address = False
+    # Connections that wait to be accepted (the default is 5). A job page asks for more at once, and on a busy computer
+    # Windows refuses those that find no place: a script that is refused leaves the page empty.
+    request_queue_size = 128
 
     def __init__(
         self,

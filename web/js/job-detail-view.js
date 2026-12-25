@@ -336,7 +336,7 @@ export function updateJobDetailView(
   }));
 
   if (!isEditingTranscript) {
-    safeRenderHtml("section-transcript", () => renderTranscript(transcript));
+    safeRenderHtml("section-transcript", () => renderTranscript(transcript, payload.transcriptError));
   }
 
   if (!isEditingClips) {

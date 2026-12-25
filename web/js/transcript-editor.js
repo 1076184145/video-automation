@@ -1,10 +1,12 @@
 import { API } from "./api.js";
 import { parseClipTime } from "./clip-time.js";
 import { confirmAction } from "./confirm-dialog.js";
+import { errorHintHtml } from "./error-hints.js";
 import { projectKeptTranscript } from "./kept-transcript.js";
 import { t, tCount } from "./i18n.js";
 import { clearReviewDraft, createDraftSaver, loadReviewDraft, saveReviewDraft } from "./review-drafts.js";
 import { setButtonLoading, showToast } from "./toast.js";
+import { errorState } from "./ui-states.js";
 import { escapeHtml, formatTime } from "./utils.js";
 export const TRANSCRIPT_PAGE_SIZE = 200;
 const transcriptStates = new WeakMap();
@@ -13,7 +15,8 @@ const transcriptStates = new WeakMap();
 const transcriptSavesInFlight = new Set();
 const boundTranscriptJobs = new WeakMap();
 
-export function renderTranscript(transcript) {
+export function renderTranscript(transcript, error = null) {
+  if (error) return errorState(errorHintHtml(error.message), { retryLabel: t("common.retry"), trustedHtml: true });
   const segments = transcript?.segments || [];
   if (!segments.length) return `<div class="empty">${t("job.no_transcript")}</div>`;
   const backend = transcriptBackendLabel(transcript);
@@ -117,6 +120,10 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
     const seekButton = e.target?.closest?.("[data-seek]");
     if (seekButton) {
       seekPreview(Number(seekButton.dataset.seek || 0));
+      return;
+    }
+    if (e.target?.closest?.("#section-transcript [data-retry]")) {
+      await reload();
       return;
     }
     const pageButton = e.target?.closest?.("[data-transcript-page]");

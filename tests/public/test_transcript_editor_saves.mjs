@@ -25,6 +25,7 @@ const i18n = await import("../../web/js/i18n.js");
 const { en } = await import("../../web/js/i18n-en.js");
 const { zh } = await import("../../web/js/i18n-zh.js");
 const { API } = await import("../../web/js/api.js");
+const { loadTranscript } = await import("../../web/js/job-detail-data.js");
 const { projectKeptTranscript } = await import("../../web/js/kept-transcript.js");
 const { createDraftSaver, loadReviewDraft, saveReviewDraft } = await import("../../web/js/review-drafts.js");
 const { bindTranscriptEditor, renderTranscript, saveFailureMessage, showTranscriptSaveState } = await import("../../web/js/transcript-editor.js");
@@ -61,7 +62,8 @@ function editor(versions) {
     inputs[index].value = text;
     listeners.input.forEach((fn) => fn({ target: { closest: (selector) => (selector === ".transcript-editor" ? {} : null) } }));
   };
-  return { calls, inputs, type, unbind, save: () => Promise.all(listeners.click.map((fn) => fn({ target: button }))) };
+  const click = (target) => Promise.all(listeners.click.map((fn) => fn({ target })));
+  return { calls, inputs, type, unbind, click, save: () => click(button) };
 }
 
 // An answer the test gives when it likes, as a slow save would come.
@@ -342,6 +344,41 @@ test("lines without word times are pointed out if others have them", () => {
   i18n.setLanguage("zh");
   assert.ok(note(SEGMENTS).startsWith("有 1 行没有词级时间。"));
   i18n.setLanguage("en");
+});
+
+test("a transcript that could not be loaded is not called empty, and nothing is saved over it", async () => {
+  const [snapshot, file] = [API.getTranscriptSnapshot, API.getJobFile];
+  const files = new Map([["transcript.json", {}]]);
+  const asked = [];
+  API.getJobFile = async (_name, filename) => { asked.push(filename); return { segments: SEGMENTS }; };
+  try {
+    API.getTranscriptSnapshot = async () => { asked.push("transcript"); throw new Error("Failed to fetch"); };
+    assert.equal(await loadTranscript("talk", new Map()), null, "a job without a transcript");
+    assert.deepEqual(asked, []);
+    const failed = await loadTranscript("talk", files);
+    assert.deepEqual(asked, ["transcript"], "the file alone would not say which transcript it is");
+    assert.equal(failed.transcript, null);
+    assert.ok(failed.transcript_version, "a restored revision names it, and the server refuses it");
+    for (const language of ["en", "zh"]) {
+      i18n.setLanguage(language);
+      const html = renderTranscript(failed.transcript, failed.error);
+      assert.ok(html.includes("data-retry") && html.includes(i18n.t("common.retry")) && html.includes(i18n.t("error_hint.title")), html);
+      assert.ok(!html.includes(i18n.t("job.no_transcript")) && !html.includes("save-transcript"), html);
+      assert.ok(renderTranscript({ segments: [] }).includes(i18n.t("job.no_transcript")), "an empty one still is");
+    }
+    i18n.setLanguage("en");
+    API.getTranscriptSnapshot = async () => { throw new DOMException("left", "AbortError"); };
+    await assert.rejects(loadTranscript("talk", files, { signal: AbortSignal.abort() }), { name: "AbortError" });
+    const answer = { transcript: { segments: SEGMENTS }, transcript_version: "v1" };
+    API.getTranscriptSnapshot = async () => answer;
+    assert.equal(await loadTranscript("talk", files), answer);
+  } finally {
+    Object.assign(API, { getTranscriptSnapshot: snapshot, getJobFile: file });
+  }
+  const { calls, click, unbind } = editor({ saved: "not loaded", held: null });
+  await click({ closest: (selector) => (selector === "#section-transcript [data-retry]" ? {} : null) });
+  assert.equal(calls.reloads, 1, "Retry loads the page's data again, once");
+  unbind();
 });
 
 test("the new texts exist in both languages", () => {
