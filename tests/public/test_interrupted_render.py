@@ -24,7 +24,7 @@ from typing import Any, Callable
 
 import pytest
 
-from video_automation import publish, render, render_timeline_map, segments
+from video_automation import io_utils, publish, render, render_timeline_map, segments
 from video_automation.api import _execute_managed_job_command, create_server
 from video_automation.api_job_utils import job_files
 from video_automation.cleanup import cleanup_jobs
@@ -864,6 +864,143 @@ def test_a_preview_that_cannot_be_replaced_does_not_fail_the_final_video(setting
     os.utime(preview, ns=(0, video.stat().st_mtime_ns - 1_000_000))  # the clock of a fast test can stand still
     render.render_final_video(settings, job.job_dir, job.source_path)  # the video is there: only its preview is made
     assert (preview.read_bytes(), shown(preview), read_json(notes)["status"]) == (OF_OTHER_PLAN, spans_of(OTHER_PLAN), "done")
+
+
+# ----- web_preview.json, which only describes the preview, open in another program -----
+
+@pytest.fixture
+def notes_held(job, monkeypatch) -> set[str]:
+    """The states that cannot be written to web_preview.json: another program has it open at that moment."""
+    held: set[str] = set()
+    real = os.replace
+
+    def replace_file(source: Any, target: Any) -> None:
+        if Path(target) == job.job_dir / "web_preview.json" and read_json(Path(source))["status"] in held:
+            raise PermissionError(errno.EACCES, "Permission denied", str(source), None, str(target))
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", replace_file)
+    monkeypatch.setattr(io_utils, "time", SimpleNamespace(sleep=lambda seconds: None))
+    return held
+
+
+HELD = pytest.mark.parametrize("states", [["ready"], ["done"], ["ready", "done"]], ids="+".join)
+
+
+@pytest.fixture
+def previewed(settings, job, ffmpeg, monkeypatch) -> tuple[Path, Path]:
+    """The final video of the first plan with its preview; the next ones are of another plan."""
+    monkeypatch.setattr(render, "_refresh_web_preview", refresh_web_preview)
+    render.render_final_video(settings, job.job_dir, job.source_path)
+    video, preview = job.job_dir / "final.mp4", job.job_dir / "web_preview.mp4"
+    assert (shown(video), shown(preview), marked(job)) == (spans_of(PLAN), spans_of(PLAN), {})
+    write_plan(job, OTHER_PLAN)
+    ffmpeg.last = OF_OTHER_PLAN
+    return video, preview
+
+
+def pair(preview: Path) -> list[tuple[bytes, int]]:
+    return [(path.read_bytes(), path.stat().st_mtime_ns) for path in (preview, timeline_map_path(preview))]
+
+
+def preview_fails(ffmpeg: FakeFFmpeg) -> None:
+    ffmpeg.ends = lambda: setattr(ffmpeg, "code", int("web_preview" in ffmpeg.outputs[-1].name))
+
+
+@HELD
+def test_a_final_video_and_its_preview_do_not_fail_for_the_notes(settings, job, previewed, notes_held, caplog, states):
+    video, preview = previewed
+    notes_held.update(states)
+    assert render.render_final_video(settings, job.job_dir, job.source_path) == video
+    assert [(path.read_bytes(), shown(path)) for path in previewed] == [(OF_OTHER_PLAN, spans_of(OTHER_PLAN))] * 2
+    assert marked(job) == {} and not list(job.job_dir.glob("*.tmp")) and not list(job.job_dir.glob(".web_preview*"))
+    warnings = [record.getMessage() for record in caplog.records if "web_preview.json" in record.getMessage()]
+    assert [state for state in ("ready", "done") for text in warnings if state in text] == states and len(warnings) == len(states)
+    assert str(job.job_dir) not in caplog.text
+
+
+def test_a_failed_preview_whose_notes_are_held_does_not_fail_the_final_video(settings, job, previewed, notes_held, ffmpeg, caplog):
+    video, preview = previewed
+    before = pair(preview)
+    preview_fails(ffmpeg)
+    notes_held.add("failed")
+    assert render.render_final_video(settings, job.job_dir, job.source_path) == video
+    assert (video.read_bytes(), shown(video), pair(preview)) == (OF_OTHER_PLAN, spans_of(OTHER_PLAN), before)
+    assert marked(job).keys() == {"web_preview.mp4", "web_preview_timeline_map.json"}, "the last preview does not pass for the new one"
+    assert "failed" in caplog.text and str(job.job_dir) not in caplog.text
+
+
+@pytest.fixture
+def run_renders(run_job, fake_media, job, monkeypatch) -> Callable[..., Job]:
+    """The stages of a rerun as the worker runs them: final video and preview are stages of their own."""
+    fake_media.hooks.update(render_final_video=render.render_final_video, render_web_preview=render.render_web_preview)
+
+    def run(*stages: str, **options: Any) -> Job:
+        job.set_status("queued")
+        return run_job(job, selected_stages=list(stages), expand_selected_dependencies=False, render_final_enabled=True, force=True, **options)
+
+    return run
+
+
+@HELD
+def test_a_job_does_not_fail_for_the_notes_of_its_preview(job, previewed, notes_held, run_renders, states):
+    video, preview = previewed
+    notes_held.update(states)
+    run_renders("render_final", "render_web_preview")
+    assert (job.status, job.error) == ("done", None)
+    assert [(path.read_bytes(), shown(path)) for path in previewed] == [(OF_OTHER_PLAN, spans_of(OTHER_PLAN))] * 2
+
+    notes_held.clear()
+    before = video.read_bytes(), video.stat().st_mtime_ns
+    run_renders("render_web_preview", completion_status="needs_review")
+    assert (job.status, (video.read_bytes(), video.stat().st_mtime_ns)) == ("needs_review", before)
+    assert (shown(preview), read_json(job.job_dir / "web_preview.json")["status"]) == (spans_of(OTHER_PLAN), "done")
+
+
+@pytest.mark.parametrize("held", [[], ["ready", "done"]], ids=["free", "held"])
+def test_a_preview_that_really_fails_is_still_a_failure_of_its_stage(job, previewed, notes_held, run_renders, ffmpeg, held):
+    video, preview = previewed
+    before = pair(preview)
+    notes_held.update(held)
+    preview_fails(ffmpeg)
+    run_renders("render_final", "render_web_preview")
+    assert job.status == "failed" and "ffmpeg web preview render failed: No space left on device" in job.error
+    assert (shown(video), pair(preview)) == (spans_of(OTHER_PLAN), before)
+
+
+@pytest.mark.parametrize("held", [[], ["ready", "done"]], ids=["free", "held"])
+def test_a_canceled_preview_is_still_canceled(job, previewed, notes_held, run_renders, ffmpeg, held):
+    video, preview = previewed
+    before = pair(preview)
+    notes_held.update(held)
+    ffmpeg.ends = lambda: stop() if "web_preview" in ffmpeg.outputs[-1].name else None
+    with pytest.raises(QueueControlRequested):
+        run_renders("render_final", "render_web_preview")
+    assert (job.status, shown(video), pair(preview)) == ("canceled", spans_of(OTHER_PLAN), before)
+
+
+@pytest.mark.parametrize("state", ["ready", "done"])
+def test_a_full_disk_is_not_taken_for_a_held_file(settings, job, previewed, monkeypatch, state):
+    real = render.write_json_atomic
+
+    def full(path: Path, payload: Any) -> None:
+        if path.name == "web_preview.json" and payload["status"] == state:
+            disk_error()
+        real(path, payload)
+
+    monkeypatch.setattr(render, "write_json_atomic", full)
+    with pytest.raises(OSError, match="No space left on device"):
+        render.render_web_preview(settings, job.job_dir, force=True)
+
+
+def test_a_held_timeline_still_keeps_the_last_preview_when_the_notes_are_held_too(settings, job, previewed, notes_held, monkeypatch):
+    video, preview = previewed
+    before = pair(preview)
+    notes_held.update(["ready", "done", "failed"])
+    locked = Locked(preview, monkeypatch, 10**6)
+    assert render.render_final_video(settings, job.job_dir, job.source_path) == video
+    locked.left = 0
+    assert (shown(video), pair(preview)) == (spans_of(OTHER_PLAN), before)
 
 
 # ----- what counts as a video -----

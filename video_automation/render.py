@@ -882,7 +882,7 @@ def render_web_preview(
         "effective_encoder": effective_settings.render_video_encoder,
         "encoder_fallback_reason": fallback_reason or "",
     }
-    write_json_atomic(job_dir / "web_preview.json", payload)
+    _write_preview_notes(job_dir, payload)
     duration_seconds = (
         _clips_duration(_kept_clips(_read_json(job_dir / "cuts.json")))
         or _duration_from_manifest(job_dir)
@@ -905,7 +905,7 @@ def render_web_preview(
         _require_whole(effective_settings, partial, "ffmpeg web preview render", clips)
         _put_in_place(partial, output_path, {"spans": spans} if spans else None, control_callback)
     payload["status"] = "done"
-    write_json_atomic(job_dir / "web_preview.json", payload)
+    _write_preview_notes(job_dir, payload)
     return output_path
 
 
@@ -1194,8 +1194,8 @@ def _refresh_web_preview(settings: Settings, job_dir: Path, *, source_path: Path
     try:
         render_web_preview(settings, job_dir, source_path=source_path, force=force)
     except Exception as exc:
-        write_json_atomic(
-            job_dir / "web_preview.json",
+        _write_preview_notes(
+            job_dir,
             {
                 "status": "failed",
                 "error": str(exc),
@@ -1205,6 +1205,15 @@ def _refresh_web_preview(settings: Settings, job_dir: Path, *, source_path: Path
                 ],
             },
         )
+
+
+def _write_preview_notes(job_dir: Path, notes: dict[str, Any]) -> None:
+    """Write web_preview.json. It only describes the preview, and the app does not read it: if another program has it open,
+    a good video or its preview does not fail for that. Any other problem, such as a full disk, is still an error."""
+    try:
+        write_json_atomic(job_dir / "web_preview.json", notes)
+    except PermissionError:
+        LOGGER.warning("web_preview.json could not be updated (status: %s). Another program may have it open.", notes["status"])
 
 
 def _web_preview_encoding_args(settings: Settings) -> list[str]:
