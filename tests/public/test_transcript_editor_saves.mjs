@@ -508,6 +508,24 @@ test("an edit that names no transcript never reaches the editor, a save or a ver
   });
 });
 
+test("an unsaved edit keeps the version it was made in, also when another window has saved since or the transcript does not load", async () => {
+  const versions = { saved: "v1", held: "v1-held" };
+  for (const snapshot of [undefined, (reply) => reply(404, { error: "Failed to fetch" })]) {
+    const state = { transcript: { segments: NEWER }, version: "v2", snapshot };
+    await withJobServer(state, async (posted) => {
+      saveReviewDraft("talk", "transcript", OLD_EDIT, undefined, versions);
+      const opened = await openSection();
+      assert.deepEqual([rowsOf(opened.html), opened.versions, opened.earlier], [OLD_EDIT, versions, null]);
+      const { save, unbind } = editor({ ...opened.versions, held: null });
+      await save();
+      assert.deepEqual([posted.map((body) => body.expected_version), state.version], [["v1"], "v2"], "the server refuses it");
+      assert.ok(page.box.innerHTML.includes("reload-latest-transcript"));
+      assert.deepEqual(loadTranscriptDrafts("talk").draft.transcript_versions, versions);
+      unbind();
+    });
+  }
+});
+
 test("the text beside the editor is what the editor does not have", () => {
   const saved = [line(0, 1.234, "a"), line(2, 3, "b"), line(4, 5, "c")];
   assert.deepEqual(linesNotIn(saved, [line(0, 1.2342, " a "), line(2, 3, "B"), line(4, 5, "c")]), [line(2, 3, "B")]);
