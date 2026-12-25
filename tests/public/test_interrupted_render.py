@@ -828,7 +828,7 @@ def test_nothing_is_waited_for_when_the_record_can_be_read_or_is_not_there(first
     if content == "none":
         path.unlink()
     elif content != "readable":
-        path.write_bytes({"broken": b'{"version": 1', "not-text": b"\xff\xfe\x00", "a-list": b"[]"}[content])
+        path.write_bytes({"broken": b'{"version": 1', "not-text": b"\xff\xfe\x00", "a-list": b"[1]"}[content])
     locked = Locked(first, monkeypatch)
     render_timeline_map.put_in_place(finished, first, clips and render_timeline_map.clip_record(clips))
     assert locked.reads and not locked.waited
