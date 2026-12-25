@@ -66,6 +66,18 @@ def _file_identity(handle: BinaryIO) -> str:
     return hashlib.sha256(f"{info.st_dev}:{info.st_ino}".encode()).hexdigest()[:16]
 
 
+def _is_still_the_file(first: os.stat_result, now: os.stat_result, *, grows: bool) -> bool:
+    """Whether what was opened ``now`` is the file that was opened ``first`` under the same path, with the same contents.
+
+    Another number is another file, also if its size and time are the same. The same number proves less: ext4 gives that of a
+    deleted file to the next one, and some network drives have none. A video is never added to, so there a change of its size
+    or time says that it is another one. A log ``grows`` and is still the same file, unless it got shorter.
+    """
+    if not os.path.samestat(first, now):
+        return False
+    return now.st_size >= first.st_size if grows else (now.st_size, now.st_mtime_ns) == (first.st_size, first.st_mtime_ns)
+
+
 def _query_int(params: dict[str, list[str]], name: str) -> int | None:
     """A non-negative integer query parameter, or None when it is missing or malformed."""
     values = params.get(name)
@@ -513,8 +525,7 @@ class CoreHTTPRoutes:
         self.end_headers()
         # A player reads a video in small steps and keeps the connection open while it is paused. The file is open only
         # while a piece of it is read: on Windows a new render could not replace it otherwise. Bytes of another file are
-        # never added to those of the first one; the answer ends early instead, and players ask again. (A log that grows
-        # meanwhile is still the same file.)
+        # never added to those of the first one; the answer ends early instead, and players ask again.
         position = start
         try:
             while chunk:
@@ -523,8 +534,7 @@ class CoreHTTPRoutes:
                 if position > end:
                     break
                 with path.open("rb") as handle:
-                    now = os.fstat(handle.fileno())
-                    if now.st_ino != stat.st_ino and (now.st_size, now.st_mtime_ns) != (size, stat.st_mtime_ns):
+                    if not _is_still_the_file(stat, os.fstat(handle.fileno()), grows=path.suffix == ".log"):
                         break
                     handle.seek(position)
                     chunk = handle.read(min(CHUNK_SIZE, end - position + 1))

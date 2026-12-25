@@ -151,15 +151,29 @@ def test_a_video_that_cannot_be_read_is_not_a_missing_one(get, video, monkeypatc
     assert get(name="..%2Fjob.json")[0] == 400, "a path that leads out of the job"
 
 
-@pytest.mark.parametrize("how", ["moved", "replaced"])
+def same_time(path: Path, stat: os.stat_result) -> None:
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert (path.stat().st_size, path.stat().st_mtime_ns) == (stat.st_size, stat.st_mtime_ns)
+
+
+@pytest.mark.parametrize("how", ["moved", "replaced", "replaced by one of the same size and time", "deleted and made anew",
+                                 "written anew", "written anew and longer"])
 @RANGES
 def test_an_answer_that_has_begun_ends_early_and_never_goes_on_with_another_file(get, video, monkeypatch, range_header, how):
-    start, aside, new = int(range_header[6:-1]) if range_header else 0, video.with_name("aside.mp4"), b"n" * 9000
+    start, aside = int(range_header[6:-1]) if range_header else 0, video.with_name("aside.mp4")
+    new = b"n" * {"replaced by one of the same size and time": len(VIDEO), "written anew and longer": 20_000}.get(how, 9000)
+    first = video.stat()
 
     def move() -> None:
-        os.replace(video, aside)
-        if how == "replaced":
+        if how == "deleted and made anew":
+            video.unlink()  # Linux may give its number to the next file
+        elif not how.startswith("written anew"):  # in place: always the same number
+            os.replace(video, aside)
+        if how != "moved":
             video.write_bytes(new)
+        if how.endswith("time"):
+            same_time(video, first)
+            assert video.stat().st_ino != first.st_ino
 
     with monkeypatch.context() as patch:
         after_the_first_piece(patch, video, move)
@@ -167,8 +181,32 @@ def test_an_answer_that_has_begun_ends_early_and_never_goes_on_with_another_file
     assert status == (206 if range_header else 200)
     assert body == VIDEO[start:start + CHUNK], "what was read of the first file, and no second answer"
     assert int(headers["content-length"]) == len(VIDEO) - start, "so a player sees that it is not complete"
-    status, _, body = get()
-    assert (status, body) == (200, new) if how == "replaced" else status == 404
+    status, _, body = get(range_header)
+    assert status == 404 if how == "moved" else (status, body) == (206 if range_header else 200, new[start:])
+    assert get.errors == []
+
+
+@RANGES
+def test_a_log_that_grows_is_still_the_same_file(get, video, monkeypatch, range_header):
+    """The job log is only ever added to: what it had when the answer began is sent, however much is added meanwhile."""
+    log = video.with_name("job.log")
+    log.write_bytes(VIDEO)
+    first = log.stat()
+
+    def add() -> None:
+        with log.open("ab") as handle:
+            handle.write(b"one more line\n" * 1000)
+        os.utime(log, ns=(first.st_atime_ns, first.st_mtime_ns + 5_000_000_000))
+
+    with monkeypatch.context() as patch:
+        after_the_first_piece(patch, log, add)
+        status, headers, body = get(range_header, name="job.log")
+    start = int(range_header[6:-1]) if range_header else 0
+    assert (status, body) == (206 if range_header else 200, VIDEO[start:]) and int(headers["content-length"]) == len(body)
+    with monkeypatch.context() as patch:  # a log of another run is another file
+        after_the_first_piece(patch, log, lambda: (os.replace(log, video.with_name("last.log")), log.write_bytes(b"n" * 90_000)))
+        begins = log.read_bytes()[:CHUNK]
+        assert get(name="job.log")[2] == begins
     assert get.errors == []
 
 
