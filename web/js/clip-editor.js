@@ -338,7 +338,7 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
           if (!disposed) setClipMessage(`${escapeHtml(message)} <button type="button" id="reload-latest-cuts" class="button compact-button">${escapeHtml(t("job.cuts_version_reload"))}</button>`, true);
           showToast(message, "error");
         } else {
-          const message = `${t("job.save_cuts_failed")}${error.message}`;
+          const message = code === "video_in_use" ? t("job.save_video_in_use") : `${t("job.save_cuts_failed")}${error.message}`;
           if (!disposed) setClipMessage(escapeHtml(message), true);
           showToast(message, "error");
         }

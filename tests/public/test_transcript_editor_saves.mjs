@@ -27,7 +27,7 @@ const { zh } = await import("../../web/js/i18n-zh.js");
 const { API } = await import("../../web/js/api.js");
 const { projectKeptTranscript } = await import("../../web/js/kept-transcript.js");
 const { createDraftSaver, loadReviewDraft, saveReviewDraft } = await import("../../web/js/review-drafts.js");
-const { bindTranscriptEditor, renderTranscript } = await import("../../web/js/transcript-editor.js");
+const { bindTranscriptEditor, renderTranscript, saveFailureMessage, showTranscriptSaveState } = await import("../../web/js/transcript-editor.js");
 
 const SEGMENTS = [{ start: 0, end: 2, text: "one two", words: [{ start: 0, end: 1, word: "one" }, { start: 1, end: 2, word: "two" }] }, { start: 3, end: 4, text: "three" }];
 
@@ -259,6 +259,36 @@ test("an edit that goes on after a held save follows that save, and only that on
   });
 });
 
+const IN_USE = {
+  en: "The video is in use. Your edit wasn’t saved. Close the player or editor using the video, then save again.",
+  zh: "视频正在使用中，修改尚未保存。请关闭正在使用该视频的播放器或编辑器，然后重新保存。",
+};
+
+for (const language of ["en", "zh"]) {
+  test(`a video in use is named with what to do, the edit stays, and saving again saves it once (${language})`, async () => {
+    i18n.setLanguage(language);
+    const locked = Object.assign(new Error("The video is in use. Your edit wasn't saved."), { status: 409, payload: { error: { code: "video_in_use", retryable: true } } });
+    await withServer([locked, { transcript_version: "v2" }], async (requests) => {
+      const { calls, inputs, save, type, unbind } = editor({ saved: "v1", held: null });
+      type(0, "one too");
+      await save();
+      assert.ok(page.box.innerHTML.includes(IN_USE[language]), page.box.innerHTML);
+      assert.deepEqual([inputs[0].value, calls.reloads], ["one too", 0], "the edit stands in its row");
+      await save();
+      assert.deepEqual(requests.map((request) => [request[1][0].text, request[2]]), [["one too", "v1"], ["one too", "v1"]]);
+      assert.equal(calls.reloads, 1);
+      unbind();
+    });
+    // The same for an edit the server held, now and after a restart.
+    showTranscriptSaveState({ state: "failed", error: "The video is in use. Your edit wasn't saved.", code: "video_in_use" });
+    assert.ok(page.box.innerHTML.includes(IN_USE[language]), page.box.innerHTML);
+    showTranscriptSaveState({ state: "failed", error: "<disk> full" });
+    assert.ok(page.box.innerHTML.includes(`${i18n.t("job.save_transcript_failed")}&lt;disk&gt; full`), page.box.innerHTML);
+    assert.equal(saveFailureMessage("job.save_cuts_failed", "no", undefined), `${i18n.t("job.save_cuts_failed")}no`);
+    i18n.setLanguage("en");
+  });
+}
+
 test("a held save without a draft writes none", async () => {
   await withServer([{ pending: true }], async () => {
     const { save, unbind } = editor({ saved: "v1", held: null });
@@ -316,7 +346,7 @@ test("lines without word times are pointed out if others have them", () => {
 
 test("the new texts exist in both languages", () => {
   assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
-  for (const key of ["transcript_version_conflict", "transcript_version_reload", "transcript_version_discard_confirm", "transcript_version_reload_before_restore", "transcript_untimed_lines"]) {
+  for (const key of ["transcript_version_conflict", "transcript_version_reload", "transcript_version_discard_confirm", "transcript_version_reload_before_restore", "transcript_untimed_lines", "save_video_in_use"]) {
     const texts = ["en", "zh"].map((language) => { i18n.setLanguage(language); return i18n.t(`job.${key}`); });
     assert.ok(texts.every((text) => text && text !== `job.${key}`) && texts[0] !== texts[1], key);
   }

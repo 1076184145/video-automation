@@ -319,6 +319,7 @@ export const zh = {
   "job.save_transcript_preview": "转写文本已保存，剪辑建议和字幕已更新，旧预览已失效。",
   "job.save_transcript_pending": "转写文本已提交，将在当前渲染结束后自动应用；在此之前本地草稿会保留。",
   "job.save_transcript_failed": "保存转写文本失败：",
+  "job.save_video_in_use": "视频正在使用中，修改尚未保存。请关闭正在使用该视频的播放器或编辑器，然后重新保存。",
   "job.transcript_save_locked": "任务正在处理（例如重新生成审核预览），处理完成后才能保存转写文本。",
   "job.transcript_unsaved_draft": "未保存的修改已作为草稿保留在本机。",
   "job.transcript_untimed_lines": "有 {count} 行没有词级时间。如果剪辑从中间切开这样的一行，整行字幕只在保留时间最长的部分显示一次。如果剪掉了其中的语音，导出的字幕文件会略去这一行。",

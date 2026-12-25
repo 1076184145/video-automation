@@ -190,8 +190,9 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
         setTranscriptMessage(`${escapeHtml(message)} <button type="button" id="reload-latest-transcript" class="button compact-button">${escapeHtml(t("job.transcript_version_reload"))}</button>`, true);
         showToast(message, "error");
       } else if (shownHere()) {
-        setTranscriptMessage(`${t("job.save_transcript_failed")}${escapeHtml(error.message)}`, true);
-        showToast(`${t("job.save_transcript_failed")}${error.message}`, "error");
+        const message = saveFailureMessage("job.save_transcript_failed", error.message, error.payload?.error?.code);
+        setTranscriptMessage(escapeHtml(message), true);
+        showToast(message, "error");
       }
     } finally {
       transcriptSavesInFlight.delete(jobName);
@@ -216,6 +217,12 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
     draftSaver.dispose();
     if (boundTranscriptJobs.get(root) === binding) boundTranscriptJobs.delete(root);
   };
+}
+
+// A video that another program has open is named in the language of the page, with what to do; for a save made here and for
+// one the server held.
+export function saveFailureMessage(prefix, message, code) {
+  return code === "video_in_use" ? t("job.save_video_in_use") : `${t(prefix)}${message || ""}`;
 }
 
 function isVersionConflict(error) {
@@ -334,7 +341,7 @@ export function showTranscriptSaveState(state) {
   const box = document.getElementById("transcript-editor-message");
   if (!box || !state) return;
   if (state.state === "failed") {
-    setTranscriptMessage(`${t("job.save_transcript_failed")}${escapeHtml(state.error || "")}`, true);
+    setTranscriptMessage(escapeHtml(saveFailureMessage("job.save_transcript_failed", state.error, state.code)), true);
   } else if (state.state === "pending" || state.state === "applying") {
     setTranscriptMessage(t("job.save_transcript_pending"));
   } else if (state.state === "applied" && box.textContent.trim() === t("job.save_transcript_pending")) {

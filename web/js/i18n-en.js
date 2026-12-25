@@ -343,6 +343,7 @@ export const en = {
   "job.save_transcript_preview": "Transcript saved. Cut suggestions and subtitles were updated; old previews were invalidated.",
   "job.save_transcript_pending": "Transcript received. It will be applied when the current render finishes; your local draft is kept until then.",
   "job.save_transcript_failed": "Save transcript failed: ",
+  "job.save_video_in_use": "The video is in use. Your edit wasn’t saved. Close the player or editor using the video, then save again.",
   "job.transcript_save_locked": "This job is still processing (for example, re-rendering the review preview). You can save the transcript once it finishes.",
   "job.transcript_unsaved_draft": "Unsaved edits are kept as a local draft.",
   "job.transcript_untimed_lines": "{count} lines have no word times. If a cut runs through one of them, its whole caption is shown once, in the longest part that was kept. Exported subtitle files leave it out if speech was cut out of it.",
