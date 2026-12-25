@@ -136,7 +136,7 @@ Failed semantic-provider attempts preserve the last good `highlights.json` and w
 Transcription runs in an isolated process with phase heartbeats, a no-progress
 timeout, process-tree cleanup, and a temporary backend circuit breaker. A failed
 model attempt therefore advances to the configured fallback instead of blocking
-the queue for the full duration-derived timeout.
+the queue for the full duration-derived timeout. A retry that finds no speech never replaces an earlier transcript; to remove that text on purpose, clear its lines in the transcript editor, save, and retry.
 
 Transcription language defaults to automatic detection. Choose a fixed language
 only when every recording in the job or batch uses that language; forcing the

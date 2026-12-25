@@ -245,9 +245,9 @@ def test_an_odd_line_in_a_complete_transcript_is_no_error(run):
     assert saved(run(command))["segments"] == odd
 
 
-def test_silence_replaces_an_earlier_transcript(run):
-    for files in (("txt", "srt", "json"), ("json",)):
-        run(Whisper(LINES))
+@pytest.mark.parametrize("files", [("txt", "srt", "json"), ("json",)], ids=["all-files", "lines-only"])
+def test_a_recording_without_speech_gives_an_empty_transcript(run, files):
+    for _ in ("the first time", "again"):  # an empty transcript has nothing to lose; for one with text see test_silent_retry
         folder = run(Whisper([], files=files))
         assert saved(folder)["segments"] == []
         assert (folder / "transcript.txt").read_bytes() == (folder / "transcript.srt").read_bytes() == b""

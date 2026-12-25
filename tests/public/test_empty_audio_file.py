@@ -30,11 +30,11 @@ WHAT_TO_DO = " Re-run audio extraction, then retry transcription."
 
 @pytest.fixture
 def sound(tmp_path) -> bytes:
-    """A whole WAV file: one second of silence."""
+    """A whole WAV file: one second of silence but for one sample. (A retry without any sound is not begun, see test_silent_retry.)"""
     path = tmp_path / "silence.wav"
     with wave.open(str(path), "wb") as handle:
         handle.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
-        handle.writeframes(bytes(2 * 16000))
+        handle.writeframes(bytes(2 * 15999) + b"\1\0")
     return path.read_bytes()
 
 

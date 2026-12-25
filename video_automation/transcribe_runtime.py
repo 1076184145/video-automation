@@ -116,6 +116,32 @@ def _transcript_outputs_complete(job_dir: Path) -> bool:
     )
 
 
+def _has_text(job_dir: Path) -> bool:
+    """Whether the transcript in this folder says anything. A command that writes no JSON leaves its text in the TXT only."""
+    lines = (read_json_file(job_dir / "transcript.json") or {}).get("segments")
+    if isinstance(lines, list) and any(isinstance(line, dict) and str(line.get("text") or "").strip() for line in lines):
+        return True
+    try:
+        return bool((job_dir / "transcript.txt").read_text(encoding="utf-8", errors="replace").strip())
+    except OSError:
+        return False
+
+
+def _is_digital_silence(audio_path: Path) -> bool:
+    """Whether every sample of the whole file is zero. This is no volume threshold: any sound, however quiet, is a sound, and
+    ends the reading at once."""
+    try:
+        with wave.open(str(audio_path), "rb") as handle:
+            if handle.getsampwidth() == 1 or not handle.getnframes():
+                return False  # the middle of 8-bit samples is not zero; the app writes 16 bits
+            while data := handle.readframes(1 << 19):
+                if data.count(0) != len(data):
+                    return False
+        return True
+    except (OSError, EOFError, wave.Error, RuntimeError):
+        return False
+
+
 def _project_python(settings: Settings) -> Path:
     candidates = [
         settings.root / "venv" / "Scripts" / "python.exe",
