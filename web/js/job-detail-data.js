@@ -29,13 +29,16 @@ export async function loadTranscript(jobName, files, options = {}) {
 
 // What the transcript section shows. The editor has the saved transcript, or the unsaved edit of it that this computer keeps;
 // `versions.saved` names the saved transcript this text was made in, and is null only if there is no text. An `earlier` edit
-// that names none is shown beside it.
-export function transcriptSources(jobName, snapshot, saveState = null) {
+// that names none is shown beside it. `own` (windowTranscriptDraft) is what the page knows of the unsaved edit: one that another
+// window stored since the page was opened does not take the place of what is shown.
+export function transcriptSources(jobName, snapshot, saveState = null, own = null) {
   let { draft, earlier } = loadTranscriptDrafts(jobName);
+  if (own) draft = own.holds();
   const saved = snapshot?.transcript ?? null;
   // The server confirmed the deferred save, and the saved transcript holds exactly these edits.
   if (draft && transcriptDraftConfirmed(draft.data, saved?.segments, saveState)) {
-    clearTranscriptDraft(jobName);
+    if (own) own.settle();
+    else clearTranscriptDraft(jobName);
     draft = null;
   }
   if (earlier && transcriptDraftConfirmed(earlier.data, saved?.segments, saveState)) {

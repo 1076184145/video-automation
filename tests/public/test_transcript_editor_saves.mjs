@@ -27,7 +27,7 @@ const { zh } = await import("../../web/js/i18n-zh.js");
 const { API } = await import("../../web/js/api.js");
 const { loadTranscript, transcriptSources } = await import("../../web/js/job-detail-data.js");
 const { projectKeptTranscript } = await import("../../web/js/kept-transcript.js");
-const { clearTranscriptDraft, createDraftSaver, discardEarlierEdit, linesNotIn, loadReviewDraft, loadTranscriptDrafts, saveReviewDraft } = await import("../../web/js/review-drafts.js");
+const { clearTranscriptDraft, createDraftSaver, discardEarlierEdit, linesNotIn, loadReviewDraft, loadTranscriptDrafts, saveReviewDraft, windowTranscriptDraft } = await import("../../web/js/review-drafts.js");
 const { bindRevisionHistory } = await import("../../web/js/revision-history.js");
 const { bindTranscriptEditor, renderTranscript, saveFailureMessage, showTranscriptSaveState } = await import("../../web/js/transcript-editor.js");
 
@@ -40,7 +40,7 @@ function conflict(current) {
 }
 
 // The job page's root, with the Save button, the rows' data and two rows.
-function editor(versions, others = {}) {
+function editor(versions, others = {}, draft = undefined) {
   page.box.innerHTML = "";
   page.toasts.length = 0;
   const listeners = {};
@@ -57,14 +57,14 @@ function editor(versions, others = {}) {
     querySelectorAll: (selector) => (selector === "[data-transcript-row] .transcript-input" ? inputs : []),
   };
   const calls = { reloads: 0, reloadOptions: [], requests: [] };
-  const unbind = bindTranscriptEditor(root, "talk", async (options) => { calls.reloads += 1; calls.reloadOptions.push(options); }, () => {}, () => {}, () => {}, versions);
+  const unbind = bindTranscriptEditor(root, "talk", async (options) => { calls.reloads += 1; calls.reloadOptions.push(options); }, () => {}, () => {}, () => {}, versions, draft);
   // Typing in a row: the editor hears an input event from inside .transcript-editor.
   const type = (index, text) => {
     inputs[index].value = text;
     listeners.input.forEach((fn) => fn({ target: { closest: (selector) => (selector === ".transcript-editor" ? {} : null) } }));
   };
   const click = (target) => Promise.all(listeners.click.map((fn) => fn({ target })));
-  return { calls, inputs, type, unbind, click, save: () => click(button) };
+  return { calls, data, inputs, type, unbind, click, save: () => click(button) };
 }
 
 // An answer the test gives when it likes, as a slow save would come.
@@ -244,7 +244,7 @@ test("an edit that goes on after a held save follows that save, and only that on
   await withServer([{ pending: true, held_version: "v2" }, conflict("v2"), { transcript_version: "v3" }], async (requests) => {
     const { inputs, save, unbind } = editor(versions);
     inputs[0].value = "one too";
-    saveReviewDraft("talk", "transcript", [{ start: 0, end: 2, text: "one too" }], undefined, versions);
+    saveReviewDraft("talk", "transcript", [{ start: 0, end: 2, text: "one too" }, { start: 3, end: 4, text: "three" }], undefined, versions);
     await save();
     assert.deepEqual(versions, { saved: "v1", held: "v2" });
     assert.deepEqual(loadReviewDraft("talk", "transcript").transcript_versions, { saved: "v1", held: "v2" });
@@ -582,6 +582,197 @@ test("a revision is restored only over the transcript the page knows, or where t
     assert.deepEqual([posted.pop().expected_version, state.transcript.segments[0].text], ["none", "restored"], "the job had lost its transcript");
     assert.deepEqual(loadTranscriptDrafts("talk").earlier.data, OLD_EDIT);
   });
+});
+
+// ----- two windows of one browser: both editors are open, and their unsaved edits share one place -----
+
+const [SAVED, HELD] = [{ transcript_version: "v2" }, { pending: true, held_version: "v2" }];
+const [LOAD_SAVED, OTHER_REVISION] = [{ id: "reload-latest-transcript", closest: () => null }, { dataset: { restoreRevision: "r1" }, classList: { add() {}, remove() {} }, setAttribute() {}, removeAttribute() {} }];
+const unsaved = () => {
+  const { draft } = loadTranscriptDrafts("talk");
+  return draft && [draft.data[0].text, draft.transcript_versions.saved, draft.transcript_versions.held];
+};
+const typed = (window, text, t) => { window.type(0, text); t.mock.timers.tick(250); };
+
+async function restoreRevision(settle) {
+  const { getRevision } = API;
+  API.getRevision = async () => ({ kind: "transcript", payload: { segments: SEGMENTS } });
+  let click;
+  bindRevisionHistory({ addEventListener: (_type, listener) => { click = listener; }, removeEventListener() {} }, "talk", async () => {}, () => null, () => {}, () => "v1", settle);
+  try { await answering(true, () => click({ target: { closest: () => OTHER_REVISION } })); } finally { API.getRevision = getRevision; }
+}
+
+// What A does, B having typed "B" at some time; and the answers of the server. Each time B's edit has to be what is stored then.
+const ORDERS = {
+  "B typed last": [[SAVED], async (a, b, t) => { typed(a, "A", t); typed(b, "B", t); await a.save(); }],
+  "A typed last": [[SAVED], async (a, b, t) => { typed(b, "B", t); typed(a, "A", t); await a.save(); }],
+  "A saves before its draft is stored": [[SAVED], async (a, b, t) => { typed(b, "B", t); a.type(0, "A"); await a.save(); t.mock.timers.tick(250); }],
+  "B types while the save is on its way": [["slow"], async (a, b, t, give) => { typed(a, "A", t); const saving = a.save(); typed(b, "B", t); give(SAVED); await saving; }],
+  "A types on during the save, and then B": [["slow"], async (a, b, t, give) => { typed(a, "A", t); const saving = a.save(); typed(a, "A2", t); typed(b, "B", t); give(SAVED); await saving; }],
+  "B's draft is stored before A's timer ends": [["slow"], async (a, b, t, give) => {
+    b.type(0, "B"); t.mock.timers.tick(100); a.type(0, "A"); const saving = a.save(); t.mock.timers.tick(250); give(SAVED); await saving;
+  }],
+  "A left the page during the save": [["slow"], async (a, b, t, give) => { typed(b, "B", t); typed(a, "A", t); const saving = a.save(); a.unbind(); give(SAVED); await saving; }],
+  "the save is held": [[HELD], async (a, b, t) => { typed(a, "A", t); typed(b, "B", t); await a.save(); }],
+  "A loads the saved transcript after a conflict": [[conflict("v2")], async (a, b, t) => { typed(a, "A", t); await a.save(); typed(b, "B", t); await answering(true, () => a.click(LOAD_SAVED)); }],
+  "A restores a revision": [[SAVED], async (a, b, t) => { typed(b, "B", t); typed(a, "A", t); await restoreRevision(() => a.draft.settle()); }],
+};
+
+for (const [order, [answers, act]] of Object.entries(ORDERS)) {
+  test(`what one window does with its edit leaves the unsaved edit of the other: ${order}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const slow = later();
+    await withServer([...answers.map((answer) => (answer === "slow" ? slow.answer : answer)), conflict("v2")], async (requests) => {
+      saveReviewDraft("talk", "transcript", OLD_EDIT);
+      const windows = ["A", "B"].map(() => { const draft = windowTranscriptDraft("talk"); return Object.assign(editor({ saved: "v1", held: null }, {}, draft), { draft }); });
+      const [a, b] = windows;
+      await act(a, b, t, slow.give);
+      t.mock.timers.tick(1000);
+      assert.deepEqual(unsaved(), ["B", "v1", null], "with the transcript it was made in");
+      assert.deepEqual(loadTranscriptDrafts("talk").earlier.data, OLD_EDIT);
+      // B's window is opened anew, and its save is refused.
+      b.unbind();
+      const opened = transcriptSources("talk", { transcript: { segments: NEWER }, transcript_version: "v2" });
+      assert.deepEqual([opened.transcript.segments[0].text, opened.versions], ["B", { saved: "v1", held: null }]);
+      const again = editor(opened.versions);
+      again.inputs[0].value = "B";
+      await again.save();
+      assert.deepEqual([requests.at(-1)[1][0].text, requests.at(-1)[2]], ["B", "v1"]);
+      assert.ok(page.box.innerHTML.includes("reload-latest-transcript"));
+      assert.deepEqual(unsaved(), ["B", "v1", null]);
+      windows.forEach((window) => window.unbind());
+    });
+  });
+}
+
+test("an edit that was refused may have replaced the one that is saved now, which is not put back then", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  await withServer([SAVED, conflict("v2")], async () => {
+    const [a, b] = [editor({ saved: "v1", held: null }), editor({ saved: "v1", held: null })];
+    typed(b, "B", t);
+    typed(a, "A", t);
+    await b.save();
+    assert.deepEqual(unsaved(), ["A", "v1", null], "B is saved, and A's edit is not B's to remove");
+    await a.save();
+    assert.deepEqual(unsaved(), ["A", "v1", null]);
+    await answering(true, () => a.click(LOAD_SAVED));
+    assert.equal(unsaved(), null);
+    [a, b].forEach((window) => window.unbind());
+  });
+});
+
+test("the same edit made in both windows is saved with the first one", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const order of ["ab", "ba"]) {
+    await withServer([SAVED], async () => {
+      const windows = { a: editor({ saved: "v1", held: null }), b: editor({ saved: "v1", held: null }) };
+      for (const name of order) typed(windows[name], "the same", t);
+      await windows.a.save();
+      assert.equal(unsaved(), null, "nothing is unsaved");
+      Object.values(windows).forEach((window) => window.unbind());
+    });
+  }
+});
+
+test("a save says that later edits are kept as a draft only if they are", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const other of [false, true]) {
+    const slow = later();
+    await withServer([slow.answer], async () => {
+      const [a, b] = [editor({ saved: "v1", held: null }), editor({ saved: "v1", held: null })];
+      const saving = a.save();
+      typed(a, "A2", t);
+      if (other) typed(b, "B", t);
+      slow.give(SAVED);
+      await saving;
+      assert.deepEqual(unsaved(), other ? ["B", "v1", null] : ["A2", "v2", null]);
+      assert.equal(page.box.innerHTML.includes(i18n.t("job.transcript_unsaved_draft")), !other, page.box.innerHTML);
+      assert.deepEqual([a.inputs[0].value, a.calls.reloadOptions], ["A2", [{ keepTranscriptEdits: true }]], "they stay in their rows");
+      [a, b].forEach((window) => window.unbind());
+    });
+  }
+});
+
+test("a save that is held after the page went on to another job keeps the text of its own", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const slow = later();
+  await withServer([slow.answer], async () => {
+    const { data, inputs, save, type, unbind } = editor({ saved: "v1", held: null });
+    typed({ type }, "one too", t);
+    const saving = save();
+    unbind();
+    data.textContent = JSON.stringify([line(0, 9, "of another job")]);  // the pages of all jobs are shown in the same place
+    inputs.splice(0, 2, { dataset: { index: "0", start: "0", end: "9" }, value: "of another job" });
+    slow.give(HELD);
+    await saving;
+    assert.deepEqual(loadTranscriptDrafts("talk").draft.data.map((row) => row.text), ["one too", "three"]);
+    assert.deepEqual(unsaved(), ["one too", "v1", "v2"]);
+  });
+});
+
+test("an open page goes on with its own edit or the saved transcript, and only its own is settled when a held save was applied", () => {
+  const [first, second] = [windowTranscriptDraft("talk"), windowTranscriptDraft("talk")];
+  const snapshot = { transcript: { segments: [line(0, 1, "A")] }, transcript_version: "v2" };
+  const shown = (own, state = null) => { const source = transcriptSources("talk", snapshot, state, own); return [source.transcript.segments[0].text, source.versions.saved]; };
+  storage.delete(DRAFT_KEY);
+  second.typed();
+  second.store([line(0, 1, "B")], { saved: "v1", held: null });
+  assert.deepEqual([shown(first), shown(second)], [["A", "v2"], ["B", "v1"]]);
+  first.typed();
+  first.store([line(0, 1, "A")], { saved: "v1", held: "v2" });
+  assert.deepEqual([shown(second, { state: "applied" }), unsaved()], [["A", "v2"], ["A", "v1", "v2"]], "it is for the first to say that its edit is saved");
+  assert.deepEqual([shown(first, { state: "applied" }), unsaved()], [["A", "v2"], ["B", "v1", null]]);
+  const reopened = windowTranscriptDraft("talk");
+  reopened.open();
+  assert.deepEqual(shown(reopened), ["B", "v1"], "a window that is opened recovers what is there");
+  reopened.settle();
+  assert.equal(storage.has(DRAFT_KEY), false);
+});
+
+test("an edit that is put back does not bring back an earlier one that was discarded", () => {
+  const [first, second] = [windowTranscriptDraft("talk"), windowTranscriptDraft("talk")];
+  saveReviewDraft("talk", "transcript", OLD_EDIT);
+  second.typed();
+  second.store([line(0, 1, "B")], { saved: "v1", held: null });
+  first.typed();
+  first.store([line(0, 1, "A")], { saved: "v1", held: null });
+  discardEarlierEdit("talk");
+  assert.deepEqual(unsaved(), ["A", "v1", null]);
+  first.settle();
+  assert.deepEqual([unsaved(), loadTranscriptDrafts("talk").earlier], [["B", "v1", null], null]);
+  storage.delete(DRAFT_KEY);
+});
+
+test("a draft that goes with another window's in the same moment is stored again, and one that was settled is not", async (t) => {
+  const { addEventListener } = window;
+  const heard = [];
+  window.addEventListener = (type, listener, options) => { if (type === "storage") heard.push([listener, options.signal]); };
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-24T10:00:00Z") });
+  try {
+    await withServer([SAVED], async () => {
+      const { save, type, unbind } = editor({ saved: "v1", held: null });
+      const [[hear, signal]] = heard;
+      typed({ type }, "one too", t);
+      storage.delete(DRAFT_KEY);
+      hear();
+      assert.deepEqual(unsaved(), ["one too", "v1", null]);
+      storage.set("another", "key");
+      hear();
+      t.mock.timers.tick(1500);
+      storage.delete(DRAFT_KEY);
+      hear();
+      assert.equal(unsaved(), null, "later than that somebody settled it, in a window that was opened with it");
+      typed({ type }, "one too many", t);
+      await save();
+      hear();
+      assert.equal(unsaved(), null);
+      unbind();
+      assert.ok(signal.aborted);
+    });
+  } finally {
+    window.addEventListener = addEventListener;
+    storage.delete("another");
+  }
 });
 
 test("the new texts exist in both languages", () => {

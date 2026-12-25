@@ -2,7 +2,7 @@ import { API } from "./api.js";
 import { confirmAction } from "./confirm-dialog.js";
 import { t } from "./i18n.js";
 import { versionWithoutTranscript } from "./job-detail-data.js";
-import { clearReviewDraft, clearTranscriptDraft } from "./review-drafts.js";
+import { clearReviewDraft } from "./review-drafts.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { escapeHtml, formatDate } from "./utils.js";
 
@@ -23,7 +23,8 @@ export function renderRevisionHistory(revisions = []) {
     </div>`;
 }
 
-export function bindRevisionHistory(root, jobName, reload, getCutsVersion = () => null, onTranscriptSaved = () => {}, getTranscriptVersion = () => null) {
+// `settleTranscriptDraft` drops the unsaved edit of this window; that of another one stays.
+export function bindRevisionHistory(root, jobName, reload, getCutsVersion = () => null, onTranscriptSaved = () => {}, getTranscriptVersion = () => null, settleTranscriptDraft = () => {}) {
   const handler = async (event) => {
     const button = event.target?.closest?.("[data-restore-revision]");
     if (!button) return;
@@ -49,7 +50,7 @@ export function bindRevisionHistory(root, jobName, reload, getCutsVersion = () =
       } else if (revision.kind === "cuts") {
         await API.updateCuts(jobName, revision.payload?.clips || [], expectedCutsVersion);
       }
-      if (revision.kind === "transcript") clearTranscriptDraft(jobName);
+      if (revision.kind === "transcript") settleTranscriptDraft();
       else clearReviewDraft(jobName, revision.kind);
       showToast(t("revisions.restored"), "success");
       await reload();

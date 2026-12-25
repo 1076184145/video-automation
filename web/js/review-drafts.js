@@ -178,6 +178,60 @@ export function discardEarlierEdit(jobName, storage = undefined) {
   keepOnly(jobName, draft && { ...draft, earlier: undefined }, storage);
 }
 
+/**
+ * What one window knows of the place where all windows keep the unsaved edit of a job's transcript. The window that typed last has
+ * the place. Saving, loading the saved transcript or restoring a revision settles the edit of its own window only: one that another
+ * window stored there stays as it is, with the transcript it was made in, and one that typing here had replaced is put back.
+ */
+export function windowTranscriptDraft(jobName) {
+  let own = null;       // the draft this window stored last, or opened with
+  let replaced = null;  // the draft of another window whose place it took
+  let seen = null;      // what was stored when the user last typed here
+  const raw = () => safeGet(resolveStorage("transcript"), storageKey(jobName, "transcript"));
+  const stored = () => loadTranscriptDrafts(jobName).draft;
+  const lines = (draft) => JSON.stringify(draft?.data);
+  const isOwn = (draft) => Boolean(draft && own) && draft.updated_at === own.updated_at && lines(draft) === lines(own);
+  const put = (draft) => (draft ? keepOnly(jobName, { ...draft, earlier: loadTranscriptDrafts(jobName).earlier || undefined }) : clearTranscriptDraft(jobName));
+
+  /** The stored draft if it is this window's, or has the same lines as `sent`; else null. */
+  const holds = (sent = null) => {
+    const draft = stored();
+    if (draft && lines(draft) === sent) own = draft;
+    return isOwn(draft) ? draft : null;
+  };
+
+  return {
+    holds,
+    open() { own = stored(); },
+    typed() { seen = raw(); },
+    /** Returns false, and stores nothing, if another window has stored its edit since the user last typed here. */
+    store(data, versions) {
+      const draft = stored();
+      if (draft && !isOwn(draft)) {
+        if (raw() !== seen) return false;
+        replaced = draft;
+      }
+      own = saveReviewDraft(jobName, "transcript", data, undefined, versions);
+      return true;
+    },
+    /**
+     * This window's edit is saved (`sent` are its lines) or given up. If it was `refused`, being made in that transcript, a replaced
+     * one made there too may be what was saved instead, and is not put back.
+     */
+    settle(sent = null, refused = null) {
+      const mine = holds(sent);
+      const back = replaced && lines(replaced) !== sent && replaced.transcript_versions.saved !== refused ? replaced : null;
+      if (mine || (back && !stored())) put(back);
+      own = null;
+      replaced = null;
+    },
+    /** Looking what is stored and removing it are two steps: a draft stored in between goes too. Its window hears of that at once. */
+    keep() {
+      if (own && Date.now() - Date.parse(own.updated_at) < 1000 && !stored()) put(own);
+    },
+  };
+}
+
 function sameLine(item, segment) {
   return Math.abs(Number(item?.start) - Number(segment?.start)) < 0.0005
     && Math.abs(Number(item?.end) - Number(segment?.end)) < 0.0005
@@ -198,7 +252,7 @@ export function transcriptDraftConfirmed(draft, segments, saveState) {
   return draft.every((item, index) => sameLine(item, segments[index]));
 }
 
-export function createDraftSaver(jobName, kind, readData, delay = 250, readBaseVersion = () => null) {
+export function createDraftSaver(jobName, kind, readData, delay = 250, readBaseVersion = () => null, store = (data, base) => saveReviewDraft(jobName, kind, data, undefined, base)) {
   let timer = null;
   let pendingBase = null;
 
@@ -221,7 +275,7 @@ export function createDraftSaver(jobName, kind, readData, delay = 250, readBaseV
     clearTimeout(timer);
     timer = null;
     pendingBase = null;
-    saveReviewDraft(jobName, kind, readData(), undefined, baseVersion);
+    return store(readData(), baseVersion);
   };
 
   const schedule = () => {

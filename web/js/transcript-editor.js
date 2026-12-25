@@ -5,7 +5,7 @@ import { errorHintHtml } from "./error-hints.js";
 import { copyText } from "./job-actions.js";
 import { projectKeptTranscript } from "./kept-transcript.js";
 import { t, tCount } from "./i18n.js";
-import { clearTranscriptDraft, createDraftSaver, discardEarlierEdit, linesNotIn, loadTranscriptDrafts, saveReviewDraft } from "./review-drafts.js";
+import { createDraftSaver, discardEarlierEdit, linesNotIn, windowTranscriptDraft } from "./review-drafts.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { errorState } from "./ui-states.js";
 import { escapeHtml, formatTime } from "./utils.js";
@@ -109,20 +109,14 @@ function transcriptBackendLabel(transcript) {
 
 // `versions` is shared with the page: `saved` names the saved transcript the rows were loaded from, and `held` the one
 // that this window's own save (held by the server while a render runs) will leave. The server refuses an edit made in
-// any other transcript, so a window that was left open cannot undo what another one saved.
-export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPreview = () => {}, onTranscriptSaved = () => {}, versions = { saved: null, held: null }) {
+// any other transcript, so a window that was left open cannot undo what another one saved. `draft` is shared with the page too:
+// it tells this window's unsaved edit from another one's.
+export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPreview = () => {}, onTranscriptSaved = () => {}, versions = { saved: null, held: null }, draft = windowTranscriptDraft(jobName)) {
   initializeTranscriptState(root);
   const binding = { jobName };
   boundTranscriptJobs.set(root, binding);
-  // `written` is the text this window last stored as its draft, `sent` the text its last save request carried.
-  let written = null;
-  let sent = null;
-  const readDraft = () => {
-    const segments = collectEditedTranscript(root);
-    written = JSON.stringify(segments);
-    return segments;
-  };
-  const draftSaver = createDraftSaver(jobName, "transcript", readDraft, undefined, () => versions);
+  let sent = null;  // the text the last save request carried
+  const draftSaver = createDraftSaver(jobName, "transcript", () => collectEditedTranscript(root), undefined, () => versions, draft.store);
   const send = () => {
     const segments = collectEditedTranscript(root);
     sent = JSON.stringify(segments);
@@ -181,7 +175,7 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
       });
       if (!confirmed || boundTranscriptJobs.get(root) !== binding) return;
       draftSaver.cancel();
-      clearTranscriptDraft(jobName);
+      draft.settle(null, versions.saved);
       await reload();
       return;
     }
@@ -199,7 +193,9 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
         // HTTP 202: the server holds the edit while a render runs and applies it once the render
         // ends, so the local draft stays until the saved transcript matches it.
         versions.held = result.held_version || null;
-        if (loadTranscriptDrafts(jobName).draft) draftSaver.flush();
+        const kept = draft.holds(sent);
+        if (kept && boundTranscriptJobs.get(root) === binding) draftSaver.flush();
+        else if (kept) draft.store(kept.data, versions);  // the rows on the page can be those of another job by now
         if (shownHere()) {
           setTranscriptMessage(t("job.save_transcript_pending"));
           showToast(t("job.save_transcript_pending"), "info");
@@ -211,15 +207,14 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
       try { onTranscriptSaved(result); } catch { /* the transcript itself is saved */ }
       if (result?.transcript_version) Object.assign(versions, { saved: result.transcript_version, held: null });
       // Edits made while the save was on its way are not in it: they stay, unsaved. They are on the page if it is still
-      // open, else in the draft it stored when it closed. That draft now builds on the transcript just saved, unless
-      // another window wrote it: then it stays as it is, and its save is checked against the transcript it was made in.
+      // open, else in the draft it stored when it closed. That draft now builds on the transcript just saved. One that
+      // another window stored stays as it is, and its save is checked against the transcript it was made in.
       const open = boundTranscriptJobs.get(root) === binding;
-      const later = open ? JSON.stringify(collectEditedTranscript(root)) : JSON.stringify(loadTranscriptDrafts(jobName).draft?.data ?? null);
-      if (later !== sent && later !== "null") {
-        draftSaver.cancel();
-        if (open || later === written) saveReviewDraft(jobName, "transcript", JSON.parse(later), undefined, versions);
+      const later = open ? collectEditedTranscript(root) : draft.holds(sent)?.data;
+      if (later && JSON.stringify(later) !== sent) {
+        const stored = open ? draftSaver.flush() : draft.store(later, versions);
         if (shownHere()) {
-          const kept = `${t("job.save_transcript_preview")} ${t("job.transcript_unsaved_draft")}`;
+          const kept = stored ? `${t("job.save_transcript_preview")} ${t("job.transcript_unsaved_draft")}` : t("job.save_transcript_preview");
           setTranscriptMessage(kept);
           showToast(kept, "success");
         }
@@ -227,7 +222,7 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
         return;
       }
       draftSaver.cancel();
-      clearTranscriptDraft(jobName);
+      draft.settle(sent);
       if (shownHere()) {
         setTranscriptMessage(t("job.save_transcript_preview"));
         showToast(t("job.save_transcript_preview"), "success");
@@ -253,14 +248,18 @@ export function bindTranscriptEditor(root, jobName, reload, setEditing, seekPrev
   const inputHandler = (e) => {
     if (e.target?.closest?.(".transcript-editor")) {
       setEditing(true);
+      draft.typed();
       draftSaver.schedule();
       syncKeptTranscript(root);
       if (root.querySelector("#save-transcript")?.dataset.saveLocked) setTranscriptSaveLock(root, { locked: true, unsaved: true });
     }
   };
+  const closed = new AbortController();
+  window.addEventListener("storage", draft.keep, { signal: closed.signal });  // another window changed what is stored
   root.addEventListener("click", handler);
   root.addEventListener("input", inputHandler);
   return () => {
+    closed.abort();
     root.removeEventListener("click", handler);
     root.removeEventListener("input", inputHandler);
     draftSaver.dispose();

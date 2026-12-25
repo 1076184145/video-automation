@@ -19,7 +19,7 @@ import { restoreNativeVideoControls } from "./preview-player.js";
 import {
   formatPreviewSeconds, mappingAtOutput, matchingCutRows, readPreviewTimeline, renderOccurrenceButtons, sourceOccurrences
 } from "./preview-time-map.js";
-import { isCutsVersion, loadReviewDraft, rebaseCutsDraft } from "./review-drafts.js";
+import { isCutsVersion, loadReviewDraft, rebaseCutsDraft, windowTranscriptDraft } from "./review-drafts.js";
 import { bindRevisionHistory } from "./revision-history.js";
 import {
   bindStagePath, createStageUiState, loadStageRecordings, renderSingleStepNote, renderStageBody, renderStageHeader,
@@ -111,6 +111,7 @@ export async function renderJobDetail(match, { signal } = {}) {
   };
   // The saved transcript this window's editor was loaded from, see bindTranscriptEditor.
   const transcriptVersions = { saved: null, held: null };
+  const transcriptDraft = windowTranscriptDraft(name);
   const followTranscriptSave = (result) => moveCutsBase(result?.prior_cuts_version, result?.cuts_version);
 
   const markEditing = (event) => {
@@ -575,7 +576,8 @@ export async function renderJobDetail(match, { signal } = {}) {
       } else if (!isEditingClips) {
         cutsEditorVersion = cutsSnapshot.cuts_version;
       }
-      const transcriptSource = transcriptSources(name, transcriptSnapshot, job.transcript_save);
+      if (isFirstRender) transcriptDraft.open();
+      const transcriptSource = transcriptSources(name, transcriptSnapshot, job.transcript_save, transcriptDraft);
       const { transcript } = transcriptSource;
       const transcriptVersion = transcriptSnapshot?.transcript_version || null;
       // Rows being edited stay on the page, and with them the version they were loaded from.
@@ -616,7 +618,7 @@ export async function renderJobDetail(match, { signal } = {}) {
           bindDetailResizer(app),
           bindReviewActions(app, name, () => load(true)),
           bindJobActions(app, name, () => load(true)),
-          bindRevisionHistory(app, name, () => load(true), () => cutsEditorVersion, followTranscriptSave, () => transcriptVersions.saved),
+          bindRevisionHistory(app, name, () => load(true), () => cutsEditorVersion, followTranscriptSave, () => transcriptVersions.saved, () => transcriptDraft.settle()),
           // keepClipEdits: the rows hold unsaved edits made after a save, or a drag or delete is still running on
           // them, so the reload must not replace them.
           bindClipEditor(app, name, ({ keepClipEdits = false } = {}) => {
@@ -629,7 +631,7 @@ export async function renderJobDetail(match, { signal } = {}) {
             return load(true);
           }, (editing) => {
             isEditingTranscript = editing;
-          }, seekSourcePosition, followTranscriptSave, transcriptVersions),
+          }, seekSourcePosition, followTranscriptSave, transcriptVersions, transcriptDraft),
           bindCoverActions(app, name, () => load(true)),
           bindEnhancementActions(app, name, () => load(true), seekPreview),
           bindDownloadActions(app)
