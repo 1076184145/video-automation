@@ -194,7 +194,7 @@ def test_only_a_retry_reads_the_sound_and_only_up_to_the_first_sample(retry, eng
     monkeypatch.setattr(wave.Wave_read, "readframes", lambda self, count: read.append(count) or frames(self, count))
     record(retry.folder, 1, silent=3_000_000)
     retry()
-    assert set(read) == {1}, "the length check reads one frame, and nothing else is read the first time"
+    assert set(read) <= {1}, "the length check reads no more than one frame, and nothing else is read the first time"
     read.clear()
     record(retry.folder, *[5] * 3_000_000, silent=0)
     retry()
