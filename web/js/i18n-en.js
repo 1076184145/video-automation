@@ -221,7 +221,7 @@ export const en = {
   "new.profile_fast": "Fast Mode",
   "new.profile_analysis": "Analysis Only",
   "new.profile_douyin": "Douyin One-click",
-  "new.profile_bilibili": "Bilibili Landscape",
+  "new.profile_bilibili": "Bilibili (source framing + captions)",
   "new.profile_youtube_shorts": "YouTube Shorts",
   "new.pick_recording": "Recordings in input folder",
   "new.select_all_recordings": "Add all to batch",
@@ -1085,7 +1085,10 @@ Object.assign(en, {
   "settings.option.best": "Best quality",
   "settings.option.demucs": "Local Demucs separation",
   "settings.option.plan": "Plan only",
-  "settings.option.none": "No quantization",
+  "settings.option.none": "None",
+  "settings.option.LOCAL_COVER_QUANTIZATION.none": "No quantization",
+  "settings.option.covers.local_quantization.none": "No quantization",
+  "settings.option.optional_modules.audio_separation_engine.none": "No separation",
   "settings.option.blur": "Blurred background fill",
   "settings.option.crop": "Centered crop"
 });

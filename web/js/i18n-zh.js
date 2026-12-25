@@ -461,7 +461,7 @@ Object.assign(zh, {
   "new.profile_fast": "极速模式",
   "new.profile_analysis": "只分析",
   "new.profile_douyin": "抖音一键出片",
-  "new.profile_bilibili": "B站横屏成片",
+  "new.profile_bilibili": "B站（原画幅 + 字幕）",
   "new.profile_youtube_shorts": "YouTube Shorts",
   "new.pick_recording": "录播目录中的文件",
   "new.select_all_recordings": "全选加入批量",
@@ -1088,7 +1088,10 @@ Object.assign(zh, {
   "settings.option.best": "最佳画质",
   "settings.option.demucs": "Demucs 本地分离",
   "settings.option.plan": "仅生成计划",
-  "settings.option.none": "不量化",
+  "settings.option.none": "无",
+  "settings.option.LOCAL_COVER_QUANTIZATION.none": "不量化",
+  "settings.option.covers.local_quantization.none": "不量化",
+  "settings.option.optional_modules.audio_separation_engine.none": "不分离",
   "settings.option.blur": "模糊背景填充",
   "settings.option.crop": "居中裁切"
 });
