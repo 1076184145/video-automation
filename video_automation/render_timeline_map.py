@@ -32,6 +32,11 @@ _TRANSLATED = re.compile(r'final_translated_\w+\.mp4')
 _TIMING_FIELDS = ('source_start', 'source_end', 'output_start', 'output_end')
 # How long a finished video waits for another program, such as a player, to let go of the one it replaces.
 REPLACE_WAIT_SECONDS = 20.0
+# File times to try, in ms from its own, for a finished video that has the size and time of another one. Some file systems
+# count in steps of 2 s. Previews, packages and segments are made from the final or the review video, and note its time in
+# whole seconds: it gets a later one, so that what was made from the last video is outdated. Any other video gets an earlier
+# one, so that it never looks newer than a video that is rendered next.
+_LATER, _EARLIER = (1000, 2000, 4000), (-1, -20, -1000, -2000, -4000)
 
 
 def _sidecar(media: Path) -> str | None:
@@ -96,10 +101,13 @@ def _is_valid_payload(payload: Any, identity: dict) -> bool:
 
 def read_timeline_map(media: Path) -> dict | None:
     identity = media_identity(media)
-    if identity is None:
-        return None
+    return None if identity is None else _record_of(identity, timeline_map_path(media))
+
+
+def _record_of(identity: dict, path: Path) -> dict | None:
+    """What a record file says about the video of this identity."""
     try:
-        payload = read_json_file(timeline_map_path(media))
+        payload = read_json_file(path)
     except (OSError, ValueError, TypeError):
         return None
     # While one video replaces another, and after a program that ended in that moment, the file holds the records of both.
@@ -128,6 +136,7 @@ def put_in_place(finished: Path, output: Path, record: dict[str, Any] | None, *,
     Two files cannot be replaced in one step. The new record is written first and keeps the one of the video that is still
     there, so the video in place is described by its own record at any moment. If the video cannot be replaced, the last
     one stays, with its record. ``check`` is called while waiting and can raise to give up."""
+    _tell_apart(finished, output, record)
     with suppress(PermissionError), finished.open('r+b') as handle:
         os.fsync(handle.fileno())  # its content is on the disk before it takes the place of a good video
     if record is None:
@@ -155,6 +164,30 @@ def put_in_place(finished: Path, output: Path, record: dict[str, Any] | None, *,
             write_json_atomic(path, {**payload, 'media': identity})
         except OSError:
             _LOG.warning('unable to update timeline map %s', path, exc_info=True)
+
+
+def _tell_apart(finished: Path, output: Path, record: dict[str, Any] | None) -> None:
+    """Give a finished video another file time if a record would take it for another video, because both have the same size
+    and time: for the one still in place or, when nothing is known about its own clips, for any the record file knows.
+    Raises if it cannot get another time; nothing in the job has changed then."""
+    def is_mistaken() -> bool:
+        identity = media_identity(finished, name=output.name)
+        if identity is None:
+            return False
+        return _record_of(identity, timeline_map_path(output)) is not None if record is None else identity == media_identity(output)
+
+    if not is_mistaken():
+        return
+    stat = finished.stat()
+    with suppress(OSError):
+        for step in _LATER if output.name in ('final.mp4', 'review.mp4') else _EARLIER:
+            os.utime(finished, ns=(stat.st_atime_ns, stat.st_mtime_ns + step * 1_000_000))
+            if not is_mistaken():  # asked again, as the file system may have rounded it
+                return
+    raise RuntimeError(
+        f'The finished {output.name} has the same size and time as an earlier video and could not be given another time. '
+        'The last video was kept. Render it again.'
+    )
 
 
 def _replace(finished: Path, output: Path, check: Callable[[], None]) -> None:
