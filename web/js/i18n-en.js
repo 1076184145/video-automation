@@ -24,6 +24,7 @@ export const en = {
   "projects.unassigned": "No project",
   "projects.use": "Use for new job",
   "projects.delete_confirm": "Delete this item? Job files will not be deleted.",
+  "projects.delete_failed": "Could not delete:",
   "kits.title": "Creator Kits",
   "kits.subtitle": "Reuse platform, aspect ratio, subtitle, and cover preferences.",
   "kits.platform": "Platform",
@@ -90,6 +91,7 @@ export const en = {
   "publish.manual_fallback": "Manual package retained",
   "publish.start": "Start upload",
   "publish.sync": "Sync status",
+  "publish.download_manifest": "Download publish manifest (JSON)",
   "publish.action_failed": "Publish action failed:",
   "publish.status_draft": "Draft",
   "publish.status_validating": "Validating",
@@ -593,7 +595,7 @@ Object.assign(en, {
   "common.edit": "Edit",
   "common.copy_path": "Copy local path",
   "common.copy_path_failed": "Copy path failed: ",
-  "common.copied": "OK",
+  "common.copied": "Copied",
   "common.close": "Close",
   "job.play_clip": "Play this clip",
   "job.clips_reordered": "Clip order changed. Save cuts to apply.",
@@ -644,6 +646,11 @@ Object.assign(en, {
   "job.redo": "Redo",
   "job.undo_hint": "Undo clip edits (Ctrl/Cmd+Z)",
   "job.redo_hint": "Redo clip edits (Ctrl/Cmd+Shift+Z)",
+  "job.add_clip_hint": "Add a 5-second row that starts where the last row ends",
+  "job.batch_keep_hint": "Turn Keep on for the selected rows only",
+  "job.batch_drop_hint": "Turn Keep off for the selected rows only. They stay in the list.",
+  "job.batch_delete_hint": "Remove the selected rows after you confirm. The source video is not changed.",
+  "job.save_cuts_hint": "Save cuts. The preview usually updates automatically.",
   "job.undo_done": "Clip edit undone.",
   "job.redo_done": "Clip edit redone.",
   "job.undo_redo_changed": "Clip edits restored. Save cuts to apply."
@@ -759,6 +766,7 @@ Object.assign(en, {
   "enhance.publish_description": "Description",
   "enhance.publish_tags": "Tags",
   "enhance.publish_hashtags": "Hashtags",
+  "enhance.manual_upload": "Manual upload",
   "enhance.publish_copied": "Publishing text copied."
 });
 

@@ -24,6 +24,7 @@ export const zh = {
   "projects.unassigned": "未归入项目",
   "projects.use": "用于新任务",
   "projects.delete_confirm": "确定删除？任务文件不会被删除。",
+  "projects.delete_failed": "删除失败：",
   "kits.title": "创作者套件",
   "kits.subtitle": "复用平台、画幅、字幕和封面偏好。",
   "kits.platform": "平台",
@@ -90,6 +91,7 @@ export const zh = {
   "publish.manual_fallback": "保留手动包",
   "publish.start": "开始上传",
   "publish.sync": "同步状态",
+  "publish.download_manifest": "下载发布清单（JSON）",
   "publish.action_failed": "发布操作失败：",
   "publish.status_draft": "草稿",
   "publish.status_validating": "检查中",
@@ -647,6 +649,11 @@ Object.assign(zh, {
   "job.redo": "重做",
   "job.undo_hint": "撤销剪辑点改动（Ctrl/Cmd+Z）",
   "job.redo_hint": "重做剪辑点改动（Ctrl/Cmd+Shift+Z）",
+  "job.add_clip_hint": "在末尾添加一行 5 秒的片段，从最后一行的结束时间开始",
+  "job.batch_keep_hint": "只把选中的行设为保留",
+  "job.batch_drop_hint": "只把选中的行取消保留，这些行仍在列表中",
+  "job.batch_delete_hint": "确认后移除选中的行，源视频不受影响",
+  "job.save_cuts_hint": "保存剪辑点，通常会自动更新预览",
   "job.undo_done": "已撤销剪辑改动。",
   "job.redo_done": "已重做剪辑改动。",
   "job.undo_redo_changed": "剪辑点已恢复，保存后生效。"
@@ -762,6 +769,7 @@ Object.assign(zh, {
   "enhance.publish_description": "简介",
   "enhance.publish_tags": "标签",
   "enhance.publish_hashtags": "话题",
+  "enhance.manual_upload": "手动上传",
   "enhance.publish_copied": "发布文案已复制。"
 });
 
