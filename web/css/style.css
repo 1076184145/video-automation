@@ -1384,6 +1384,8 @@ canvas.timeline.is-panning { cursor: grabbing; }
 .batch-remove-button svg { width: 14px; height: 14px; }
 .batch-remove-button:hover { color: var(--danger-text); background: var(--danger-bg); }
 .inline-input { display: grid; grid-template-columns: 1fr auto; gap: var(--space-2); }
+.compact-inline { display: flex; flex-wrap: wrap; align-items: end; }
+.compact-inline .field { flex: 1 1 220px; }
 .profile-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 .inline-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
 .upload-progress { margin-top: 0; }
