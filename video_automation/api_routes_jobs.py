@@ -41,7 +41,7 @@ from .cuts_version import (
 )
 from .job_save_lock import JobSaveLock, job_save_lock
 from .events import deferred_events
-from .io_utils import read_json_file, write_json_atomic
+from .io_utils import move_file, read_json_file, write_json_atomic
 from .job_options import check_switches, render_choices, with_changes, with_records
 from .jobs import Job, flow_job_payload, list_jobs, load_job, safe_job_dir
 from .library import new_revision_id
@@ -298,7 +298,9 @@ class JobRoutes:
                 cuts, revision = apply_cuts_save(settings, job, payload.get("clips", []))
                 saved_version = read_cuts_snapshot(job.job_dir).version
             except Exception as exc:
-                self._json({"error": str(exc)}, status=400)
+                logging.getLogger(__name__).warning("Could not save the clips of %s", job.job_dir.name, exc_info=True)
+                body, status = _save_failure_response(exc)
+                self._json(body, status=status)
                 return
             finally:
                 _end_cuts_save(key)
@@ -539,9 +541,11 @@ class JobRoutes:
                     settings, job, segments
                 )
             except Exception as exc:
+                logging.getLogger(__name__).warning("Could not save the transcript of %s", job.job_dir.name, exc_info=True)
                 if not transcript_save_is_held(job):
-                    _record_transcript_save_outcome(key, {"state": "failed", "error": str(exc)})
-                self._json({"error": str(exc)}, status=400)
+                    _record_transcript_save_outcome(key, {"state": "failed", **_save_failure(exc)})
+                body, status = _save_failure_response(exc)
+                self._json(body, status=status)
                 return
             # A held edit this save supersedes, or one reported failed, is no longer stored either, whichever API
             # process holds it (its claim then fails and it is dropped there).
@@ -1279,7 +1283,8 @@ class _TranscriptFilesBackup:
                 "job": job_dir.name, "revision_id": revision_id, "files": self.files, "videos": self.videos,
             })
             for name in self.videos:
-                (job_dir / name).replace(self.folder / name)
+                # Windows moves no file that is open, and the page opens a new video to check it when a render ends.
+                move_file(job_dir / name, self.folder / name)
         except BaseException:
             if self._owner is not None:
                 self._abandon()
@@ -1517,6 +1522,12 @@ HELD_TRANSCRIPT_REPLACED = (
     "the transcript was replaced while this edit waited, so it was not saved; load the saved transcript and edit it again"
 )
 CUTS_SAVE_BUSY = "a clips save is still being applied; try again in a moment"
+VIDEO_IN_USE = "The video is in use. Your edit wasn't saved. Close the player or editor using the video, then save again."
+# Windows refused to move a video that is open (_TranscriptFilesBackup).
+_VIDEO_SHARING_VIOLATION = re.compile(r"""\[WinError 32\].*[\\/](?:review|final)\.mp4['"]""", re.DOTALL)
+# A path in an error is quoted as Python writes it, or stands in the text.
+_QUOTED_PATH = re.compile(r"""(['"])(?:[A-Za-z]:)?[\\/](?:(?:(?!\1)[^\n])*[\\/])?((?:(?!\1)[^\\/\n])+)\1""")
+_BARE_PATH = re.compile(r"""(?<![\w.:\\/])(?:[A-Za-z]:[\\/]|\\\\|/(?=[^\s/]))(?:[^'"\n:;]*[\\/])?([^\\/'"\n:;]+)""")
 _held_transcripts: dict[str, dict[str, Any]] = {}
 _transcript_save_outcomes: dict[str, dict[str, Any]] = {}
 _transcript_save_generations: dict[str, int] = {}
@@ -1531,6 +1542,24 @@ def _held_transcript_key(job: Job) -> str:
 
 def _transcript_apply_lock(key: str) -> JobSaveLock:
     return job_save_lock(Path(key))
+
+
+def _save_failure(error: BaseException | str) -> dict[str, Any]:
+    """What clients are told of a save that failed: the message with the names of the files, but not their folders, and a code
+    if the page has words of its own for it. The log has the whole error. A message an earlier version stored, with the paths
+    in it, is told in the same way."""
+    text = str(error)
+    if text == VIDEO_IN_USE or _VIDEO_SHARING_VIOLATION.search(text):
+        return {"error": VIDEO_IN_USE, "code": "video_in_use"}
+    text = _BARE_PATH.sub(r"\1", _QUOTED_PATH.sub(r"\1\2\1", text))
+    return {"error": re.sub(r"""(?P<name>(['"]).+?\2) -> (?P=name)""", r"\g<name>", text)}
+
+
+def _save_failure_response(error: BaseException) -> tuple[dict[str, Any], int]:
+    failure = _save_failure(error)
+    if "code" in failure:
+        return structured_error(failure["code"], failure["error"], retryable=True), 409
+    return failure, 400
 
 
 def _clear_transcript_save_state(key: str) -> None:
@@ -1638,7 +1667,7 @@ def resume_held_transcript_saves(api_context: Any) -> None:
             _hold_transcript_in_memory(api_context, job, item["segments"], item["hold_id"], item.get("base_version"))
         else:
             _record_transcript_save_outcome(
-                _held_transcript_key(job), {"state": "failed", "error": item.get("error") or HELD_APPLY_INTERRUPTED}
+                _held_transcript_key(job), {"state": "failed", **_save_failure(item.get("error") or HELD_APPLY_INTERRUPTED)}
             )
 
 
@@ -1748,12 +1777,12 @@ def _apply_held_transcript_when_idle(api_context: Any, job_dir: Any, key: str) -
                 logging.getLogger(__name__).exception(
                     "Could not apply the held transcript save for %s", job_dir.name
                 )
-                outcome = {"state": "failed", "error": str(exc)}
+                outcome = {"state": "failed", **_save_failure(exc)}
                 # Kept, marked failed (still "applying" if this write fails too): a restart reports it, the
                 # client keeps its draft and saves it again.
                 try:
                     repository_for(api_context.settings).mark_held_transcript_save_failed(
-                        job_dir.name, hold_id, str(exc)
+                        job_dir.name, hold_id, outcome["error"]
                     )
                 except Exception:
                     logging.getLogger(__name__).warning(

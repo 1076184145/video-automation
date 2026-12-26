@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
-from .io_utils import read_json_file, replace_file, valid_json_file, write_json_atomic, write_text_atomic
+from .io_utils import move_file, read_json_file, replace_file, valid_json_file, write_json_atomic, write_text_atomic
 from .profanity import apply_replacements, censor_text, censor_transcript_payload
 from .resources import GPU_EXECUTION_GATE, transcription_uses_gpu
 from .task_queue import QueueControlRequested
@@ -25,6 +25,8 @@ from .transcribe_runtime import (
     _backend_attempt_timeout,
     _ensure_faster_whisper_cuda_ready,
     _ensure_funasr_cuda_ready,
+    _has_text,
+    _is_digital_silence,
     _language_code,
     _project_python,
     _remove_partial_transcripts,
@@ -63,6 +65,10 @@ _NOT_SENT_TO_THE_COMMAND = (
 )
 
 
+class EarlierTranscriptKept(RuntimeError):
+    """A retry had nothing that could take the place of the text the job has, so all of its files are as they were."""
+
+
 def unused_transcription_settings(settings: Settings) -> list[str]:
     """The settings that make no difference with the backend in use, by their names in ``Settings``."""
     return list(_NOT_SENT_TO_THE_COMMAND) if settings.whisper_backend == "cli" else []
@@ -83,12 +89,18 @@ def transcribe_audio(
     json_path = job_dir / "transcript.json"
     if txt_path.exists() and srt_path.exists() and valid_json_file(json_path) and not force:
         return
+    max_wait_seconds = _transcribe_timeout(settings, audio_path)  # a damaged file is refused here
+    if _has_text(job_dir) and _is_digital_silence(audio_path):
+        # A model may well return a line for it, such as "You" or "Thank you". The text counts, not whether all files are there.
+        raise EarlierTranscriptKept(
+            "The extracted audio is completely silent, so the transcription was not started. The earlier transcript was kept."
+        )
     with GPU_EXECUTION_GATE.slot(
         enabled=transcription_uses_gpu(settings),
         on_wait=resource_wait_callback,
         on_acquired=resource_acquired_callback,
         control_callback=control_callback,
-        max_wait_seconds=_transcribe_timeout(settings, audio_path),
+        max_wait_seconds=max_wait_seconds,
         owner=f"transcription:{job_dir.name}",
     ):
         _transcribe_audio_unlocked(
@@ -166,7 +178,8 @@ def _transcribe_with_model(
             )
     except BaseException:
         if _transcript_outputs_complete(work_dir):  # its work was done when it was stopped, or failed on its way out
-            with suppress(OSError):  # the earlier transcript is there then, and what ended the run is the error to report
+            # The earlier transcript is there if this one is not saved, and what ended the run is the error to report.
+            with suppress(OSError, EarlierTranscriptKept):
                 _save_model_transcript(settings, job_dir, work_dir)
         raise
     if not _transcript_outputs_complete(work_dir):
@@ -251,7 +264,11 @@ def _transcribe_with_command(
 
 
 def _save_transcript(settings: Settings, job_dir: Path, work_dir: Path) -> None:
-    """Put the complete transcript in ``work_dir`` in place, together with the settings it was made with."""
+    """Put the complete transcript in ``work_dir`` in place, together with the settings it was made with.
+
+    One without any text does not take the place of one with text: nothing else keeps that, unless the user edited it."""
+    if not _has_text(work_dir, srt=False) and _has_text(job_dir):
+        raise EarlierTranscriptKept("The transcription found no speech this time. The earlier transcript was kept.")
     _write_transcription_settings_snapshot(settings, work_dir)
     names = ("transcript.json", "transcript.txt", "transcription_settings.json", "transcript.srt")
     _put_in_place(work_dir, [job_dir / name for name in names])
@@ -273,7 +290,7 @@ def _put_in_place(work_dir: Path, paths: list[Path]) -> None:
             if path != srt_path:
                 shutil.copy2(path, earlier / path.name)  # with its time: some translations and exports go by it
         if srt_path in had:
-            _move_file(srt_path, earlier / srt_path.name)
+            move_file(srt_path, earlier / srt_path.name)
         changed.append(srt_path)
         for path in paths:
             replace_file(work_dir / path.name, path)
@@ -282,7 +299,7 @@ def _put_in_place(work_dir: Path, paths: list[Path]) -> None:
         try:
             for path in reversed(changed):  # the SRT last again
                 if path in had:
-                    _move_file(earlier / path.name, path)
+                    move_file(earlier / path.name, path)
                 else:
                     path.unlink(missing_ok=True)
         except OSError:
@@ -294,18 +311,6 @@ def _put_in_place(work_dir: Path, paths: list[Path]) -> None:
         shutil.rmtree(earlier, ignore_errors=True)
         raise
     shutil.rmtree(earlier, ignore_errors=True)
-
-
-def _move_file(source: Path, target: Path) -> None:
-    """Like ``replace_file``, but for a file that may be the only copy: if it cannot be moved, it stays where it is."""
-    for attempt in range(12):
-        try:
-            os.replace(source, target)
-            return
-        except PermissionError:
-            if attempt == 11:
-                raise
-            time.sleep(0.05 * (attempt + 1))
 
 
 def _read_command_transcript(base: Path, output: str) -> dict[str, Any]:

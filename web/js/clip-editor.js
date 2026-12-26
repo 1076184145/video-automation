@@ -46,17 +46,17 @@ export function renderClips(cuts, feedback, llmStatus = { configured: true }) {
     </details>
     <div class="clip-toolbar">
       <div class="clip-toolbar-group" role="group" aria-label="${t("job.clip_tools_edit")}">
-        <button class="button compact-button" id="add-clip" type="button">${t("job.add_clip")}</button>
+        <button class="button compact-button" id="add-clip" type="button" title="${t("job.add_clip_hint")}">${t("job.add_clip")}</button>
         <button class="button compact-button" id="undo-clips" type="button" disabled title="${t("job.undo_hint")}">${t("job.undo")}</button>
         <button class="button compact-button" id="redo-clips" type="button" disabled title="${t("job.redo_hint")}">${t("job.redo")}</button>
       </div>
       <div class="clip-toolbar-group" role="group" aria-label="${t("job.clip_tools_selection")}">
         <button class="button compact-button" id="clear-clip-selection" type="button">${t("job.batch_clear_selection")}</button>
-        <button class="button compact-button" id="batch-keep-clips" type="button">${t("job.batch_keep")}</button>
-        <button class="button compact-button" id="batch-drop-clips" type="button">${t("job.batch_drop")}</button>
-        <button class="button compact-button danger" id="batch-delete-clips" type="button">${t("job.batch_delete")}</button>
+        <button class="button compact-button" id="batch-keep-clips" type="button" title="${t("job.batch_keep_hint")}">${t("job.batch_keep")}</button>
+        <button class="button compact-button" id="batch-drop-clips" type="button" title="${t("job.batch_drop_hint")}">${t("job.batch_drop")}</button>
+        <button class="button compact-button danger" id="batch-delete-clips" type="button" title="${t("job.batch_delete_hint")}">${t("job.batch_delete")}</button>
       </div>
-      <button class="button primary clip-toolbar-save" id="save-cuts" type="button">${t("job.save_cuts")}</button>
+      <button class="button primary clip-toolbar-save" id="save-cuts" type="button" title="${t("job.save_cuts_hint")}">${t("job.save_cuts")}</button>
       <div id="clip-editor-message" role="status"></div>
     </div>
     <div class="clip-editor-horizontal-control">
@@ -338,7 +338,7 @@ export function bindClipEditor(root, jobName, reload, setEditing, seekPreview = 
           if (!disposed) setClipMessage(`${escapeHtml(message)} <button type="button" id="reload-latest-cuts" class="button compact-button">${escapeHtml(t("job.cuts_version_reload"))}</button>`, true);
           showToast(message, "error");
         } else {
-          const message = `${t("job.save_cuts_failed")}${error.message}`;
+          const message = code === "video_in_use" ? t("job.save_video_in_use") : `${t("job.save_cuts_failed")}${error.message}`;
           if (!disposed) setClipMessage(escapeHtml(message), true);
           showToast(message, "error");
         }

@@ -71,14 +71,16 @@ def finite_time(value: Any) -> float:
 
 def normalize_sentences(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Split at word-timed punctuation; keep untimed ASR segments atomic."""
-    from .subtitles import _join_word_texts
+    from .subtitles import _join_word_texts, _words_with_spaces
 
     result: list[dict[str, Any]] = []
     for segment in segments:
         start, end = finite_time(segment["start"]), finite_time(segment["end"])
+        text = str(segment.get("text", "")).strip()
+        if 0 <= start == end and not text and not _words_with_spaces(segment):
+            continue  # Whisper empties a line it is not sure of, and leaves it in its list without a length.
         if start < 0 or end <= start:
             raise ValueError("Invalid transcript interval.")
-        text = str(segment.get("text", "")).strip()
         if not text:
             continue
         words = segment.get("words") or []

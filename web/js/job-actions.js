@@ -117,7 +117,7 @@ export function bindJobActions(root, jobName, reload) {
         await API.deleteJob(jobName);
         location.hash = "#/";
       } catch (error) {
-        setActionMessage(`${t("common.delete")} failed: ${escapeHtml(error.message)}`, true);
+        setActionMessage(`${t("dashboard.delete_completed_failed")} ${escapeHtml(error.message)}`, true);
       }
     }
   };
@@ -284,7 +284,7 @@ export function bindDownloadActions(root) {
   return () => root.removeEventListener("click", handler);
 }
 
-async function copyText(text) {
+export async function copyText(text) {
   if (!text) return;
   if (navigator.clipboard?.writeText && window.isSecureContext) {
     await navigator.clipboard.writeText(text);

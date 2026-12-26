@@ -32,6 +32,8 @@ export function lazyView(importer, exportName) {
   return async (...args) => {
     modulePromise ||= importer();
     const module = await modulePromise;
+    // The user has gone to another page in the meantime: this one would write its "Loading..." over it and stop.
+    if (args[1]?.signal?.aborted) return undefined;
     const render = module?.[exportName];
     if (typeof render !== "function") {
       throw new Error(`Route module does not export ${exportName}`);

@@ -92,5 +92,14 @@ def file_record(path: Path) -> dict[str, Any]:
     return {"name": path.name, "size_bytes": stat.st_size, "modified_at": int(stat.st_mtime)}
 
 
+def video_record(video: Path) -> dict[str, Any]:
+    """The ``file_record`` of a video, with its exact time: two renders can end within one second and have the same size."""
+    stat = video.stat()
+    return {"name": video.name, "size_bytes": stat.st_size, "modified_at": int(stat.st_mtime), "modified_at_ns": str(stat.st_mtime_ns)}
+
+
 def made_from(record: Any, video: Path) -> bool:
-    return isinstance(record, dict) and all(record.get(key) == value for key, value in file_record(video).items())
+    """Whether a ``video_record`` describes this video. Records of older versions know its time in whole seconds only."""
+    if not isinstance(record, dict):
+        return False
+    return all(record.get(key) == value for key, value in video_record(video).items() if key != "modified_at_ns" or key in record)

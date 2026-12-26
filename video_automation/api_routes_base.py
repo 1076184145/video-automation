@@ -66,6 +66,18 @@ def _file_identity(handle: BinaryIO) -> str:
     return hashlib.sha256(f"{info.st_dev}:{info.st_ino}".encode()).hexdigest()[:16]
 
 
+def _is_still_the_file(first: os.stat_result, now: os.stat_result, *, grows: bool) -> bool:
+    """Whether what was opened ``now`` is the file that was opened ``first`` under the same path, with the same contents.
+
+    Another number is another file, also if its size and time are the same. The same number proves less: ext4 gives that of a
+    deleted file to the next one, and some network drives have none. A video is never added to, so there a change of its size
+    or time says that it is another one. A log ``grows`` and is still the same file, unless it got shorter.
+    """
+    if not os.path.samestat(first, now):
+        return False
+    return now.st_size >= first.st_size if grows else (now.st_size, now.st_mtime_ns) == (first.st_size, first.st_mtime_ns)
+
+
 def _query_int(params: dict[str, list[str]], name: str) -> int | None:
     """A non-negative integer query parameter, or None when it is missing or malformed."""
     values = params.get(name)
@@ -330,12 +342,17 @@ class CoreHTTPRoutes:
         job_dir = self._safe_job_dir(job_name)
         if job_dir is None:
             return None
-        try:
-            path = (job_dir / filename).resolve()
-            path.relative_to(job_dir)
-        except (OSError, RuntimeError, ValueError):
-            self._json({"error": "invalid file"}, status=400)
-            return None
+        for attempt in range(3):
+            try:
+                path = (job_dir / filename).resolve()
+                path.relative_to(job_dir)
+                break
+            except (OSError, RuntimeError, ValueError):
+                # A file that is moved at this moment also looks as if it were elsewhere (Windows). Only a link that leads
+                # out does so every time.
+                if attempt == 2:
+                    self._json({"error": "invalid file"}, status=400)
+                    return None
         if not path.is_file():
             self._json({"error": "file not found"}, status=404)
             return None
@@ -469,10 +486,23 @@ class CoreHTTPRoutes:
         attachment: bool,
         cache_control: str | None = None,
     ) -> None:
-        stat = path.stat()
-        size = stat.st_size
         range_header = self.headers.get("Range")
-        byte_range = parse_range(range_header, size) if range_header else None
+        try:
+            with path.open("rb") as handle:
+                stat = os.fstat(handle.fileno())
+                size = stat.st_size
+                byte_range = parse_range(range_header, size) if range_header else None
+                # Without a Range the whole file is sent, bytes 0 to size - 1: an empty file has a length of 0 and no body.
+                start, end = byte_range if byte_range else (0, size - 1)
+                # Read before the answer begins: a file that cannot be read any more can still be answered with an error.
+                handle.seek(start)
+                chunk = handle.read(max(0, min(CHUNK_SIZE, end - start + 1)))
+        except FileNotFoundError:  # a save or a render moved it since it was found
+            self._json({"error": "file not found"}, status=404)
+            return
+        except OSError:  # no access, or another program keeps it to itself
+            self._json({"error": "the file cannot be read at the moment"}, status=503)
+            return
         if range_header and byte_range is None:
             self.send_response(416)
             self._cors_headers()
@@ -480,8 +510,6 @@ class CoreHTTPRoutes:
             self.send_header("Accept-Ranges", "bytes")
             self.end_headers()
             return
-        # Without a Range the whole file is sent, bytes 0 to size - 1: an empty file has a length of 0 and no body.
-        start, end = byte_range if byte_range else (0, size - 1)
         content_length = end - start + 1
         self.send_response(206 if byte_range else 200)
         self._cors_headers()
@@ -497,21 +525,19 @@ class CoreHTTPRoutes:
         self.end_headers()
         # A player reads a video in small steps and keeps the connection open while it is paused. The file is open only
         # while a piece of it is read: on Windows a new render could not replace it otherwise. Bytes of another file are
-        # never added to those of the first one; the answer ends early instead, and players ask again. (A log that grows
-        # meanwhile is still the same file.)
+        # never added to those of the first one; the answer ends early instead, and players ask again.
         position = start
         try:
-            while position <= end:
+            while chunk:
+                self.wfile.write(chunk)
+                position += len(chunk)
+                if position > end:
+                    break
                 with path.open("rb") as handle:
-                    now = os.fstat(handle.fileno())
-                    if now.st_ino != stat.st_ino and (now.st_size, now.st_mtime_ns) != (size, stat.st_mtime_ns):
+                    if not _is_still_the_file(stat, os.fstat(handle.fileno()), grows=path.suffix == ".log"):
                         break
                     handle.seek(position)
                     chunk = handle.read(min(CHUNK_SIZE, end - position + 1))
-                if not chunk:
-                    break
-                self.wfile.write(chunk)
-                position += len(chunk)
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 

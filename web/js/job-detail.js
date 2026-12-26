@@ -12,14 +12,14 @@ import { bindTranscriptEditor, setTranscriptSaveLock, showTranscriptSaveState } 
 import { errorHintHtml } from "./error-hints.js";
 import { language, t } from "./i18n.js";
 import { bindDownloadActions, bindJobActions, bindReviewActions } from "./job-actions.js";
-import { isIdleFinishedJobEvent, isJobEventForName, isTypingTarget, loadHealthSafe, loadJobFile, shouldApplyLiveJobEvent } from "./job-detail-data.js";
+import { isIdleFinishedJobEvent, isJobEventForName, isTypingTarget, loadHealthSafe, loadJobFile, loadTranscript, shouldApplyLiveJobEvent, transcriptSources } from "./job-detail-data.js";
 import { renderJobDetailShell, selectPreviewName, updateJobDetailView } from "./job-detail-view.js";
 import { deriveLiveProgress, updateLiveStatus } from "./job-status.js";
 import { restoreNativeVideoControls } from "./preview-player.js";
 import {
   formatPreviewSeconds, mappingAtOutput, matchingCutRows, readPreviewTimeline, renderOccurrenceButtons, sourceOccurrences
 } from "./preview-time-map.js";
-import { clearReviewDraft, isCutsVersion, loadReviewDraft, rebaseCutsDraft, transcriptDraftConfirmed } from "./review-drafts.js";
+import { isCutsVersion, loadReviewDraft, rebaseCutsDraft, windowTranscriptDraft } from "./review-drafts.js";
 import { bindRevisionHistory } from "./revision-history.js";
 import {
   bindStagePath, createStageUiState, loadStageRecordings, renderSingleStepNote, renderStageBody, renderStageHeader,
@@ -111,6 +111,7 @@ export async function renderJobDetail(match, { signal } = {}) {
   };
   // The saved transcript this window's editor was loaded from, see bindTranscriptEditor.
   const transcriptVersions = { saved: null, held: null };
+  const transcriptDraft = windowTranscriptDraft(name);
   const followTranscriptSave = (result) => moveCutsBase(result?.prior_cuts_version, result?.cuts_version);
 
   const markEditing = (event) => {
@@ -538,10 +539,7 @@ export async function renderJobDetail(match, { signal } = {}) {
           if (isAbortError(error, signal)) throw error;
           return { cuts: await loadJobFile(name, files, "cuts.json", { signal }), cuts_version: null, speech_removed: true };
         }),
-        files.has("transcript.json") ? API.getTranscriptSnapshot(name, { signal }).catch(async (error) => {
-          if (isAbortError(error, signal)) throw error;
-          return { transcript: await loadJobFile(name, files, "transcript.json", { signal }), transcript_version: null };
-        }) : Promise.resolve(null),
+        loadTranscript(name, files, { signal }),
         loadJobFile(name, files, "silence.json", { signal }),
         loadJobFile(name, files, "freeze.json", { signal }),
         loadJobFile(name, files, "scene.json", { signal }),
@@ -578,23 +576,14 @@ export async function renderJobDetail(match, { signal } = {}) {
       } else if (!isEditingClips) {
         cutsEditorVersion = cutsSnapshot.cuts_version;
       }
-      let transcript = transcriptSnapshot?.transcript ?? null;
-      let transcriptDraft = loadReviewDraft(name, "transcript");
-      if (transcriptDraft && transcriptDraftConfirmed(transcriptDraft.data, transcript?.segments, job.transcript_save)) {
-        // The server confirmed the deferred save, and the saved transcript holds exactly these edits.
-        clearReviewDraft(name, "transcript");
-        transcriptDraft = null;
-      }
+      if (isFirstRender) transcriptDraft.open();
+      const transcriptSource = transcriptSources(name, transcriptSnapshot, job.transcript_save, transcriptDraft);
+      const { transcript } = transcriptSource;
       const transcriptVersion = transcriptSnapshot?.transcript_version || null;
       // Rows being edited stay on the page, and with them the version they were loaded from.
-      if (!isEditingTranscript) {
-        Object.assign(transcriptVersions, { saved: transcriptVersion, held: null }, transcriptDraft ? { saved: null, ...transcriptDraft.transcript_versions } : {});
-      }
+      if (!isEditingTranscript) Object.assign(transcriptVersions, transcriptSource.versions);
       if (transcriptVersions.held && transcriptVersions.held === transcriptVersion) {
         Object.assign(transcriptVersions, { saved: transcriptVersion, held: null });  // this window's held save was applied
-      }
-      if (transcriptDraft) {
-        transcript = { ...(transcript || {}), segments: transcriptDraft.data };
       }
 
       stageFlow = jobFlow(job);
@@ -609,7 +598,7 @@ export async function renderJobDetail(match, { signal } = {}) {
       previewSpans = readPreviewTimeline(timelineMap, previewFile);
       mappedMediaVersion = previewSpans.length ? mediaVersion : "";
       cutRows = matchingCutRows(previewSpans, cuts?.clips);
-      const payload = { manifest, corrupt, cuts, speechRemoved: cutsSnapshot.speech_removed, transcript, silence, freeze, scene, waveform, stageTimings, cover, segments, metadata, highlights, highlightCut, highlightRender, publishPackage, projectExport, health, revisions, quality };
+      const payload = { manifest, corrupt, cuts, speechRemoved: cutsSnapshot.speech_removed, transcript, transcriptError: transcriptSource.error, earlierEdit: transcriptSource.earlier, silence, freeze, scene, waveform, stageTimings, cover, segments, metadata, highlights, highlightCut, highlightRender, publishPackage, projectExport, health, revisions, quality };
 
       if (isFirstRender) {
         app.innerHTML = renderJobDetailShell({ staged: Boolean(stageFlow) });
@@ -629,7 +618,7 @@ export async function renderJobDetail(match, { signal } = {}) {
           bindDetailResizer(app),
           bindReviewActions(app, name, () => load(true)),
           bindJobActions(app, name, () => load(true)),
-          bindRevisionHistory(app, name, () => load(true), () => cutsEditorVersion, followTranscriptSave, () => transcriptVersions.saved),
+          bindRevisionHistory(app, name, () => load(true), () => cutsEditorVersion, followTranscriptSave, () => transcriptVersions.saved, () => transcriptDraft.settle()),
           // keepClipEdits: the rows hold unsaved edits made after a save, or a drag or delete is still running on
           // them, so the reload must not replace them.
           bindClipEditor(app, name, ({ keepClipEdits = false } = {}) => {
@@ -642,7 +631,7 @@ export async function renderJobDetail(match, { signal } = {}) {
             return load(true);
           }, (editing) => {
             isEditingTranscript = editing;
-          }, seekSourcePosition, followTranscriptSave, transcriptVersions),
+          }, seekSourcePosition, followTranscriptSave, transcriptVersions, transcriptDraft),
           bindCoverActions(app, name, () => load(true)),
           bindEnhancementActions(app, name, () => load(true), seekPreview),
           bindDownloadActions(app)
@@ -661,7 +650,7 @@ export async function renderJobDetail(match, { signal } = {}) {
       refreshPreviewLocator();
       showTranscriptSaveState(job.transcript_save);
       if (cutsDraft) setClipEditing(true);
-      if (transcriptDraft) isEditingTranscript = true;
+      if (transcriptSource.draft) isEditingTranscript = true;
       syncTranscriptSaveLock(job.status);
       renderedKey = nextKey;
 

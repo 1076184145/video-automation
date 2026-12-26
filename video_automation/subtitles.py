@@ -21,7 +21,7 @@ from .caption_text import may_be_spaced
 from .clipped_captions import pauses_of, remap_captions
 from .config import Settings
 from .io_utils import read_json_file, write_text_atomic
-from .profanity import apply_replacements, blocked_spans, censor_parts, censor_text
+from .profanity import apply_replacements, blocked_spans, censor_parts, censor_text, ordinary_spans
 from .render_timeline_map import final_video_is_vertical
 from .timeline_mapping import CUE_NOTES, remap_segments, timeline_spans
 from .timeline_mapping import kept_clips as _kept_clips
@@ -82,7 +82,8 @@ def segments_from_transcript(
     separate words. Without it the text has no space after a punctuation mark. Saved translations are recognised by
     exactly that text, so only the captions of the video put the spaces back (``spaced``, below).
 
-    No caption ends within one of the words of ``whole``, so the word filter finds them in one piece.
+    No caption ends within one of the words of ``whole``, so the word filter finds them in one piece. Nor, unless there is
+    a pause, within an everyday word it leaves readable: of 操作, 操 alone would be hidden.
     """
     return _segments_from_transcript(transcript, as_written=as_written, whole=whole)
 
@@ -414,8 +415,15 @@ def _segments_from_words(
         ]
 
     places = list(accumulate((len(text) for text in shown(words)), initial=0))
-    joined = blocked_spans("".join(shown(words)), whole)
+    line = "".join(shown(words))
+    joined, ordinary = blocked_spans(line, whole), ordinary_spans(line, whole)
     inseparable = {number for number, place in enumerate(places) if any(start < place < end for start, end in joined)}
+    # The words that go on with the everyday word the one before them began. All of it goes to the next caption if it does not fit.
+    goes_on = {
+        number for number, place in enumerate(places)
+        if any(start < place < end for start, end in ordinary)
+        and float(words[number]["start"]) - float(words[number - 1]["end"]) < MAX_GAP_SECONDS
+    }
 
     def flush() -> None:
         if not current:
@@ -439,13 +447,17 @@ def _segments_from_words(
         start = float(word["start"])
         end = float(word["end"])
         text = str(word["text"])
-        if current and number not in inseparable:
+        if current and number not in inseparable and number not in goes_on:
             gap = start - current_end
+            last = number
+            while last + 1 in goes_on:
+                last += 1
             next_text = join([str(item["text"]) for item in current] + [text])
+            whole_text = join([str(item["text"]) for item in [*current, *words[number:last + 1]]])
             should_split = (
                 gap >= MAX_GAP_SECONDS
-                or end - current_start > max_duration
-                or _visual_width(next_text) > max_width
+                or float(words[last]["end"]) - current_start > max_duration
+                or _visual_width(whole_text) > max_width
                 or (_ends_sentence(str(current[-1]["text"])) and _visual_width(next_text) >= 16)
             )
             if should_split:

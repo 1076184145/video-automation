@@ -19,23 +19,25 @@ from dataclasses import replace
 from http.client import HTTPConnection
 from pathlib import Path
 from subprocess import CompletedProcess
+from types import SimpleNamespace
 from typing import Any, Callable
 
 import pytest
 
-from video_automation import publish, render, render_timeline_map, segments
+from video_automation import io_utils, publish, render, render_timeline_map, segments
 from video_automation.api import _execute_managed_job_command, create_server
 from video_automation.api_job_utils import job_files
 from video_automation.cleanup import cleanup_jobs
 from video_automation.error_advisor import advise_error
 from video_automation.jobs import Job
-from video_automation.render_timeline_map import read_timeline_map, timeline_map_path
+from video_automation.render_timeline_map import media_identity, read_timeline_map, timeline_map_path
 from video_automation.task_queue import QueueControlRequested
 
-from mp4_files import START, box, index, mp4, track
+from mp4_files import START, box, index, mp4, text_of, track
 from pipeline_support import read_json
 
 DAMAGED = "The video file is damaged or incomplete"
+refresh_web_preview = render._refresh_web_preview  # most tests do without the preview (see ``ffmpeg``)
 
 
 WHOLE = {
@@ -90,6 +92,9 @@ def clip(start: float, end: float) -> dict[str, Any]:
 
 
 PLAN, OTHER_PLAN = [clip(0.0, 4.0), clip(10.0, 14.0)], [clip(4.0, 8.0), clip(10.0, 14.0)]
+# A record knows its video by size and time. Two fake videos can be written in one tick of the clock, so that of the other plan
+# has another size, as two encodes of different pictures have.
+OF_OTHER_PLAN = mp4(8.0, "second", pad=4001)
 
 
 def write_plan(job: Job, clips: list[dict[str, Any]]) -> None:
@@ -407,6 +412,7 @@ def test_a_disk_that_is_full_to_the_last_byte_does_not_cost_the_record(job, rend
     run()
     before = video.read_bytes()
     write_plan(job, OTHER_PLAN)
+    ffmpeg.last = OF_OTHER_PLAN
     record, full = timeline_map_path(video), False
     real_replace, real_json, real_bytes = os.replace, render_timeline_map.write_json_atomic, Path.write_bytes
 
@@ -442,7 +448,7 @@ def test_the_video_in_place_has_its_own_record_at_any_moment(job, renders, ffmpe
     run()
     first = video.read_bytes()
     write_plan(job, OTHER_PLAN)
-    ffmpeg.last = mp4(8.0, "second")
+    ffmpeg.last = OF_OTHER_PLAN
     seen: list[tuple[bytes, Any]] = []
     real = os.replace
 
@@ -495,6 +501,506 @@ def test_the_notes_about_the_final_video_are_those_of_the_one_in_place(settings,
         render.render_final_video(settings, job.job_dir, job.source_path, force=True, vertical=False)
     assert notes.read_bytes() == before
     assert render_timeline_map.final_video_is_vertical(job.job_dir) is True
+
+
+# ----- a new video with the size and the time of another one -----
+
+@pytest.fixture
+def twin(job, renders, ffmpeg) -> tuple[Path, Callable[..., Path]]:
+    """A video in place, and the render of another plan, which ends with a file of the same size and time."""
+    video, run = renders
+    run()
+    write_plan(job, OTHER_PLAN)
+    ffmpeg.last, ffmpeg.ends = mp4(8.0, "second"), lambda: same_time(ffmpeg.outputs[-1], video)
+    return video, run
+
+
+def same_time(finished: Path, video: Path) -> None:
+    stat = video.stat()
+    os.utime(finished, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert finished.read_bytes() != video.read_bytes()
+    assert media_identity(finished, name=video.name) == media_identity(video)
+
+
+def test_a_twin_and_the_last_video_have_their_own_records_at_any_moment(twin, ffmpeg, monkeypatch):
+    video, run = twin
+    first, time = video.read_bytes(), video.stat().st_mtime
+    seen: list[tuple[bytes, Any]] = []
+    real = os.replace
+
+    def watched(source: Any, target: Any) -> None:
+        seen.append((video.read_bytes(), shown(video)))
+        real(source, target)
+        seen.append((video.read_bytes(), shown(video)))
+
+    monkeypatch.setattr(os, "replace", watched)
+    run()
+    assert (video.read_bytes(), shown(video)) == (ffmpeg.last, spans_of(OTHER_PLAN))
+    assert {repr(state) for state in seen} == {repr((first, spans_of(PLAN))), repr((ffmpeg.last, spans_of(OTHER_PLAN)))}
+    if video.name in ("final.mp4", "review.mp4"):  # packages and segments note the time of their video in whole seconds
+        assert int(video.stat().st_mtime) > int(time)
+
+
+@pytest.mark.parametrize("restored", [True, False], ids=["record-restored", "record-not-restored"])
+def test_a_twin_that_does_not_take_its_place_leaves_the_last_video_outdated(settings, job, twin, ffmpeg, monkeypatch, restored):
+    video, run = twin
+    before, during = (video.read_bytes(), video.stat().st_mtime_ns), []
+    real_replace, real_json = os.replace, render_timeline_map.write_json_atomic
+
+    def held(source: Any, target: Any) -> None:
+        if Path(target) == video:
+            during.append(shown(video))
+            disk_error()
+        real_replace(source, target)
+
+    def write_json(path: Path, payload: Any) -> None:
+        if during and not restored and path == timeline_map_path(video):
+            disk_error()
+        real_json(path, payload)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", held)
+        patch.setattr(render_timeline_map, "write_json_atomic", write_json)
+        with pytest.raises(RuntimeError, match="No space left on device"):
+            run()
+    assert during == [spans_of(PLAN)]
+    assert ((video.read_bytes(), video.stat().st_mtime_ns), shown(video)) == (before, spans_of(PLAN))
+    if video.name in ("final.mp4", "review.mp4"):
+        for force in (False, True):
+            with pytest.raises(RuntimeError, match="does not match the current clips"):
+                publish.generate_publish_package(settings, job.job_dir, force=force)
+        execute(settings, job, "generate_project_export", targets=["jianying"])
+        assert not (job.job_dir / "project_exports" / "jianying_package" / video.name).exists()
+    run()
+    assert (video.read_bytes(), shown(video)) == (ffmpeg.last, spans_of(OTHER_PLAN))
+
+
+def test_a_waiting_twin_says_nothing_about_a_video_without_a_record(twin, monkeypatch):
+    """Such a video is used as before, but not as one that is known to show the new clips."""
+    video, run = twin
+    timeline_map_path(video).unlink()
+    during = []
+
+    def held(*_: Any) -> None:
+        during.append(shown(video))
+        disk_error()
+
+    monkeypatch.setattr(render_timeline_map, "_replace", held)
+    with pytest.raises(RuntimeError, match="No space left on device"):
+        run()
+    assert during == [None] and shown(video) is None
+
+
+@pytest.mark.parametrize("known", ["in-place", "one-video-ago", "replaced-by-one-with-a-record", "of-a-removed-video"])
+def test_a_video_without_a_record_does_not_get_the_one_of_another(job, monkeypatch, known):
+    """The record file can still know a video that is not there any more."""
+    video, finished = job.job_dir / "web_preview.mp4", job.job_dir / "finished.mp4"
+
+    def put(text: str, clips: Any, pad: int = 4000) -> None:
+        finished.write_bytes(mp4(8.0, text, pad=pad))
+        render_timeline_map.put_in_place(finished, video, clips and render_timeline_map.clip_record(clips))
+
+    put("first", PLAN)
+    first, time = media_identity(video), video.stat().st_mtime_ns
+    if known == "one-video-ago":
+        put("between", None, pad=4020)
+    elif known == "replaced-by-one-with-a-record":
+        real, written = render_timeline_map.write_json_atomic, []
+
+        def once(path: Path, payload: Any) -> None:
+            if written:
+                disk_error()  # the record of the first video cannot be dropped after it was replaced
+            written.append(real(path, payload))
+
+        with monkeypatch.context() as patch:
+            patch.setattr(render_timeline_map, "write_json_atomic", once)
+            put("between", OTHER_PLAN, pad=4020)
+        assert shown(video) == spans_of(OTHER_PLAN) and read_json(timeline_map_path(video))["previous"]["media"] == first
+    elif known == "of-a-removed-video":
+        video.unlink()
+
+    finished.write_bytes(mp4(8.0, "second"))
+    os.utime(finished, ns=(time, time))
+    assert media_identity(finished, name=video.name) == first
+    render_timeline_map.put_in_place(finished, video, None)
+    assert (video.read_bytes(), read_timeline_map(video)) == (mp4(8.0, "second"), None)
+
+
+@pytest.mark.parametrize("name", ["final.mp4", "web_preview.mp4"])
+@pytest.mark.parametrize("system", ["rounds-down", "rounds-up", "ignores-it", "denies-it"])
+def test_the_file_system_decides_which_times_a_twin_can_get(job, monkeypatch, name, system):
+    video, finished = job.job_dir / name, job.job_dir / "finished.mp4"
+    even, two, real = 1_790_000_000_000_000_000, 2_000_000_000, os.utime
+    finished.write_bytes(mp4(8.0, "first"))
+    real(finished, ns=(even, even))
+    render_timeline_map.put_in_place(finished, video, render_timeline_map.clip_record(PLAN))
+    finished.write_bytes(mp4(8.0, "second"))
+    real(finished, ns=(even - 5 * two, even))
+    before = contents(job)
+    record = render_timeline_map.clip_record(OTHER_PLAN) if name == "final.mp4" else None
+
+    def utime(path: Any, *, ns: tuple[int, int]) -> None:
+        assert ns[0] == finished.stat().st_atime_ns, "when the file was last read stays as it is"
+        if system == "denies-it":
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        if system != "ignores-it":
+            real(path, ns=(ns[0], (ns[1] + (two - 1 if system == "rounds-up" else 0)) // two * two))
+
+    monkeypatch.setattr(os, "utime", utime)
+    if system.startswith("rounds"):
+        render_timeline_map.put_in_place(finished, video, record)
+        assert video.stat().st_mtime_ns == even + (two if name == "final.mp4" else -two)
+    else:
+        with pytest.raises(RuntimeError, match="could not be given another time"):
+            render_timeline_map.put_in_place(finished, video, record)
+        assert contents(job) == before and shown(video) == spans_of(PLAN)
+        finished.write_bytes(mp4(8.0, "second"))  # rendered again, it has a time of its own
+        render_timeline_map.put_in_place(finished, video, record)
+    assert (video.read_bytes(), shown(video)) == (mp4(8.0, "second"), record and spans_of(OTHER_PLAN))
+
+
+def test_what_was_made_from_the_last_video_is_not_taken_for_that_of_its_twin(settings, job, ffmpeg):
+    video, preview = job.job_dir / "final.mp4", job.job_dir / "web_preview.mp4"
+    render.render_final_video(settings, job.job_dir, job.source_path)
+    time = video.stat().st_mtime_ns  # a slow clock gives the preview the same one
+    ffmpeg.last, ffmpeg.ends = mp4(8.0, "preview of the first"), lambda: os.utime(ffmpeg.outputs[-1], ns=(time, time))
+    render.render_web_preview(settings, job.job_dir)
+    for command in ("generate_segments", "generate_publish_package"):
+        execute(settings, job, command, platforms=["douyin"])
+    write_plan(job, OTHER_PLAN)
+    ffmpeg.last, ffmpeg.ends = mp4(8.0, "second"), lambda: same_time(ffmpeg.outputs[-1], video)
+    render.render_final_video(settings, job.job_dir, job.source_path)
+    assert {"publish_package.json", "segments_manifest.json", "web_preview.mp4"} <= set(marked(job))
+
+    ffmpeg.last, ffmpeg.ends = mp4(8.0, "preview of the second"), lambda: None
+    render.render_web_preview(settings, job.job_dir)
+    assert (preview.read_bytes(), shown(preview)) == (ffmpeg.last, spans_of(OTHER_PLAN))
+    package = publish.generate_publish_package(settings, job.job_dir, platforms=["douyin"])
+    assert package["source_video"]["modified_at"] == int(video.stat().st_mtime) and not package["segments_manifest"]
+
+
+def test_the_time_of_a_twin_preview_does_not_hide_the_next_video(settings, job, ffmpeg):
+    """A preview is made again when it is older than its video, so it must never look younger than it is."""
+    preview = job.job_dir / "web_preview.mp4"
+    render.render_final_video(settings, job.job_dir, job.source_path)
+    ffmpeg.last = mp4(8.0, "preview 1")
+    render.render_web_preview(settings, job.job_dir)
+    time = preview.stat().st_mtime_ns
+    ffmpeg.last, ffmpeg.ends = mp4(8.0, "preview 2"), lambda: same_time(ffmpeg.outputs[-1], preview)
+    render.render_web_preview(settings, job.job_dir, force=True)
+    assert text_of(preview.read_bytes()) == "preview 2" and time - 1_000_000_000 < preview.stat().st_mtime_ns < time
+
+    ffmpeg.last, ffmpeg.ends = mp4(8.0, "third"), lambda: os.utime(ffmpeg.outputs[-1], ns=(time, time + 1_000_000))
+    render.render_final_video(settings, job.job_dir, job.source_path, force=True)
+    ffmpeg.last, ffmpeg.ends = mp4(8.0, "preview 3"), lambda: None
+    render.render_web_preview(settings, job.job_dir)
+    assert text_of(preview.read_bytes()) == "preview 3"
+
+
+def test_any_other_video_keeps_its_own_time(renders, ffmpeg):
+    video, run = renders
+    run()
+    time = video.stat().st_mtime_ns + 5_000_000
+    for content in (mp4(8.0, "second"), OF_OTHER_PLAN):  # one size and another time, then another size and one time
+        ffmpeg.last, ffmpeg.ends = content, lambda: os.utime(ffmpeg.outputs[-1], ns=(time, time))
+        run()
+        assert (video.read_bytes(), video.stat().st_mtime_ns) == (content, time)
+
+
+# ----- a record that another program has open -----
+
+class Locked:
+    """The record of a video cannot be read ``left`` more times. Time passes only where the app waits."""
+
+    def __init__(self, video: Path, monkeypatch, left: int = 0, known: str = "") -> None:
+        self.path, self.left, self.reads, self.waited = timeline_map_path(video), left, 0, 0.0
+        self.error = OSError(errno.EIO, "Input/output error") if known == "disk-error" else PermissionError(errno.EACCES, "Permission denied")
+        real = Path.open
+
+        def opened(path: Path, mode: str = "r", *args: Any, **options: Any) -> Any:
+            if path == self.path and "r" in mode:
+                self.reads += 1
+                if self.left > 0:
+                    self.left -= 1
+                    raise self.error
+            return real(path, mode, *args, **options)
+
+        def sleep(seconds: float) -> None:
+            self.waited += seconds
+
+        monkeypatch.setattr(Path, "open", opened)
+        monkeypatch.setattr(render_timeline_map, "time", SimpleNamespace(monotonic=lambda: self.waited, sleep=sleep))
+
+
+KNOWN = pytest.mark.parametrize("known", ["in-place", "of-a-removed-video", "of-two-videos", "disk-error"])
+RECORDED = pytest.mark.parametrize("clips", [None, OTHER_PLAN], ids=["without-a-record", "with-one"])
+
+
+@pytest.fixture(params=["final.mp4", "web_preview.mp4"])
+def first(request, job) -> Path:
+    """A video of the first plan with its record."""
+    video, finished = job.job_dir / request.param, job.job_dir / "finished.mp4"
+    finished.write_bytes(mp4(8.0, "first"))
+    render_timeline_map.put_in_place(finished, video, render_timeline_map.clip_record(PLAN))
+    return video
+
+
+def second_of(video: Path, known: str = "in-place") -> Path:
+    """A finished video that has the size and the time of the one the record file knows, and what else is there."""
+    finished = video.with_name("finished.mp4")
+    finished.write_bytes(mp4(8.0, "second"))
+    same_time(finished, video)
+    if known == "of-a-removed-video":
+        video.unlink()
+    elif known == "of-two-videos":  # the first one was replaced, and its record could not be dropped any more
+        between = video.with_name("between.mp4")
+        between.write_bytes(OF_OTHER_PLAN)
+        os.replace(between, video)
+        old = read_json(timeline_map_path(video))
+        record = {"version": 1, "media": media_identity(video), **render_timeline_map.clip_record(OTHER_PLAN), "previous": old}
+        timeline_map_path(video).write_text(json.dumps(record), encoding="utf-8")
+        assert shown(video) == spans_of(OTHER_PLAN)
+    return finished
+
+
+@KNOWN
+@RECORDED
+def test_a_record_that_cannot_be_read_for_a_moment_is_waited_for(first, monkeypatch, clips, known):
+    finished = second_of(first, known)
+    locked = Locked(first, monkeypatch, 3, known)
+    render_timeline_map.put_in_place(finished, first, clips and render_timeline_map.clip_record(clips))
+    assert (first.read_bytes(), shown(first)) == (mp4(8.0, "second"), clips and spans_of(clips))
+    assert 0 < locked.waited < 1
+
+
+@pytest.mark.parametrize("ending", ["held", "canceled"])
+@KNOWN
+@RECORDED
+def test_a_record_that_stays_unreadable_keeps_the_last_video_and_its_record(job, first, monkeypatch, clips, known, ending):
+    finished = second_of(first, known)
+    record = clips and render_timeline_map.clip_record(clips)
+    before, says = {name: state for name, state in contents(job).items() if name != "finished.mp4"}, shown(first)
+    locked = Locked(first, monkeypatch, 10**6, known)
+
+    def check() -> None:
+        if ending == "canceled" and locked.waited > 0.3:
+            stop()
+
+    with pytest.raises(QueueControlRequested if ending == "canceled" else RuntimeError) as failure:
+        render_timeline_map.put_in_place(finished, first, record, check=check)
+    if ending == "canceled":
+        assert locked.waited < 0.5
+    else:
+        assert render_timeline_map.RECORD_WAIT_SECONDS <= locked.waited < render_timeline_map.RECORD_WAIT_SECONDS + 0.2
+        assert timeline_map_path(first).name in str(failure.value) and str(job.job_dir) not in str(failure.value)
+        assert advise_error(failure.value)["code"] == ("generic" if known == "disk-error" else "video_in_use")
+
+    locked.left = 0
+    assert {name: state for name, state in contents(job).items() if name != "finished.mp4"} == before
+    assert shown(first) == says == {"of-a-removed-video": None, "of-two-videos": spans_of(OTHER_PLAN)}.get(known, spans_of(PLAN))
+    render_timeline_map.put_in_place(finished, first, record)
+    assert (first.read_bytes(), shown(first)) == (mp4(8.0, "second"), clips and spans_of(clips))
+
+
+def test_a_record_that_could_not_be_read_at_first_is_put_back(first, monkeypatch):
+    """The new video cannot take its place after all: the record of the last one must not be lost."""
+    before = read_json(timeline_map_path(first))
+    finished = first.with_name("finished.mp4")
+    finished.write_bytes(OF_OTHER_PLAN)
+    Locked(first, monkeypatch, 2)
+    during = []
+
+    def held(*_: Any) -> None:
+        during.append(shown(first))
+        disk_error()
+
+    monkeypatch.setattr(render_timeline_map, "_replace", held)
+    with pytest.raises(RuntimeError, match="No space left on device"):
+        render_timeline_map.put_in_place(finished, first, render_timeline_map.clip_record(OTHER_PLAN))
+    assert during == [spans_of(PLAN)] and shown(first) == spans_of(PLAN)
+    assert read_json(timeline_map_path(first)) == before
+
+
+@pytest.mark.parametrize("content", ["readable", "none", "broken", "not-text", "a-list"])
+@RECORDED
+def test_nothing_is_waited_for_when_the_record_can_be_read_or_is_not_there(first, monkeypatch, clips, content):
+    path, finished = timeline_map_path(first), second_of(first)
+    if content == "none":
+        path.unlink()
+    elif content != "readable":
+        path.write_bytes({"broken": b'{"version": 1', "not-text": b"\xff\xfe\x00", "a-list": b"[1]"}[content])
+    locked = Locked(first, monkeypatch)
+    render_timeline_map.put_in_place(finished, first, clips and render_timeline_map.clip_record(clips))
+    assert locked.reads and not locked.waited
+    assert (first.read_bytes(), shown(first)) == (mp4(8.0, "second"), clips and spans_of(clips))
+
+
+def test_everybody_else_still_gets_an_answer_at_once(job, first, monkeypatch):
+    locked = Locked(first, monkeypatch, 1)
+    assert (read_timeline_map(first), locked.reads, locked.waited) == (None, 1, 0.0)
+    highlight, finished = job.job_dir / "highlight.mp4", job.job_dir / "finished.mp4"  # there are no records of highlights
+    finished.write_bytes(mp4(8.0, "highlight"))
+    render_timeline_map.put_in_place(finished, highlight, None)
+    assert (text_of(highlight.read_bytes()), locked.reads, locked.waited) == ("highlight", 1, 0.0)
+
+
+def test_a_preview_that_cannot_be_replaced_does_not_fail_the_final_video(settings, job, ffmpeg, monkeypatch):
+    monkeypatch.setattr(render, "_refresh_web_preview", refresh_web_preview)
+    video, preview, notes = (job.job_dir / name for name in ("final.mp4", "web_preview.mp4", "web_preview.json"))
+    render.render_final_video(settings, job.job_dir, job.source_path)
+    assert (shown(video), shown(preview), read_json(notes)["status"]) == (spans_of(PLAN), spans_of(PLAN), "done")
+    before = [(path.read_bytes(), path.stat().st_mtime_ns) for path in (preview, timeline_map_path(preview))]
+    write_plan(job, OTHER_PLAN)
+    ffmpeg.last = OF_OTHER_PLAN
+    locked = Locked(preview, monkeypatch, 10**6)
+    assert render.render_final_video(settings, job.job_dir, job.source_path) == video
+    assert (video.read_bytes(), shown(video)) == (OF_OTHER_PLAN, spans_of(OTHER_PLAN))
+    failed = read_json(notes)
+    assert failed["status"] == "failed" and "is open in another program" in failed["error"] and str(job.job_dir) not in failed["error"]
+
+    locked.left = 0
+    assert [(path.read_bytes(), path.stat().st_mtime_ns) for path in (preview, timeline_map_path(preview))] == before
+    assert shown(preview) == spans_of(PLAN) and marked(job).keys() == {"web_preview.mp4", "web_preview_timeline_map.json"}
+    os.utime(preview, ns=(0, video.stat().st_mtime_ns - 1_000_000))  # the clock of a fast test can stand still
+    render.render_final_video(settings, job.job_dir, job.source_path)  # the video is there: only its preview is made
+    assert (preview.read_bytes(), shown(preview), read_json(notes)["status"]) == (OF_OTHER_PLAN, spans_of(OTHER_PLAN), "done")
+
+
+# ----- web_preview.json, which only describes the preview, open in another program -----
+
+@pytest.fixture
+def notes_held(job, monkeypatch) -> set[str]:
+    """The states that cannot be written to web_preview.json: another program has it open at that moment."""
+    held: set[str] = set()
+    real = os.replace
+
+    def replace_file(source: Any, target: Any) -> None:
+        if Path(target) == job.job_dir / "web_preview.json" and read_json(Path(source))["status"] in held:
+            raise PermissionError(errno.EACCES, "Permission denied", str(source), None, str(target))
+        real(source, target)
+
+    monkeypatch.setattr(os, "replace", replace_file)
+    monkeypatch.setattr(io_utils, "time", SimpleNamespace(sleep=lambda seconds: None))
+    return held
+
+
+HELD = pytest.mark.parametrize("states", [["ready"], ["done"], ["ready", "done"]], ids="+".join)
+
+
+@pytest.fixture
+def previewed(settings, job, ffmpeg, monkeypatch) -> tuple[Path, Path]:
+    """The final video of the first plan with its preview; the next ones are of another plan."""
+    monkeypatch.setattr(render, "_refresh_web_preview", refresh_web_preview)
+    render.render_final_video(settings, job.job_dir, job.source_path)
+    video, preview = job.job_dir / "final.mp4", job.job_dir / "web_preview.mp4"
+    assert (shown(video), shown(preview), marked(job)) == (spans_of(PLAN), spans_of(PLAN), {})
+    write_plan(job, OTHER_PLAN)
+    ffmpeg.last = OF_OTHER_PLAN
+    return video, preview
+
+
+def pair(preview: Path) -> list[tuple[bytes, int]]:
+    return [(path.read_bytes(), path.stat().st_mtime_ns) for path in (preview, timeline_map_path(preview))]
+
+
+def preview_fails(ffmpeg: FakeFFmpeg) -> None:
+    ffmpeg.ends = lambda: setattr(ffmpeg, "code", int("web_preview" in ffmpeg.outputs[-1].name))
+
+
+@HELD
+def test_a_final_video_and_its_preview_do_not_fail_for_the_notes(settings, job, previewed, notes_held, caplog, states):
+    video, preview = previewed
+    notes_held.update(states)
+    assert render.render_final_video(settings, job.job_dir, job.source_path) == video
+    assert [(path.read_bytes(), shown(path)) for path in previewed] == [(OF_OTHER_PLAN, spans_of(OTHER_PLAN))] * 2
+    assert marked(job) == {} and not list(job.job_dir.glob("*.tmp")) and not list(job.job_dir.glob(".web_preview*"))
+    warnings = [record.getMessage() for record in caplog.records if "web_preview.json" in record.getMessage()]
+    assert [state for state in ("ready", "done") for text in warnings if state in text] == states and len(warnings) == len(states)
+    assert str(job.job_dir) not in caplog.text
+
+
+def test_a_failed_preview_whose_notes_are_held_does_not_fail_the_final_video(settings, job, previewed, notes_held, ffmpeg, caplog):
+    video, preview = previewed
+    before = pair(preview)
+    preview_fails(ffmpeg)
+    notes_held.add("failed")
+    assert render.render_final_video(settings, job.job_dir, job.source_path) == video
+    assert (video.read_bytes(), shown(video), pair(preview)) == (OF_OTHER_PLAN, spans_of(OTHER_PLAN), before)
+    assert marked(job).keys() == {"web_preview.mp4", "web_preview_timeline_map.json"}, "the last preview does not pass for the new one"
+    assert "failed" in caplog.text and str(job.job_dir) not in caplog.text
+
+
+@pytest.fixture
+def run_renders(run_job, fake_media, job, monkeypatch) -> Callable[..., Job]:
+    """The stages of a rerun as the worker runs them: final video and preview are stages of their own."""
+    fake_media.hooks.update(render_final_video=render.render_final_video, render_web_preview=render.render_web_preview)
+
+    def run(*stages: str, **options: Any) -> Job:
+        job.set_status("queued")
+        return run_job(job, selected_stages=list(stages), expand_selected_dependencies=False, render_final_enabled=True, force=True, **options)
+
+    return run
+
+
+@HELD
+def test_a_job_does_not_fail_for_the_notes_of_its_preview(job, previewed, notes_held, run_renders, states):
+    video, preview = previewed
+    notes_held.update(states)
+    run_renders("render_final", "render_web_preview")
+    assert (job.status, job.error) == ("done", None)
+    assert [(path.read_bytes(), shown(path)) for path in previewed] == [(OF_OTHER_PLAN, spans_of(OTHER_PLAN))] * 2
+
+    notes_held.clear()
+    before = video.read_bytes(), video.stat().st_mtime_ns
+    run_renders("render_web_preview", completion_status="needs_review")
+    assert (job.status, (video.read_bytes(), video.stat().st_mtime_ns)) == ("needs_review", before)
+    assert (shown(preview), read_json(job.job_dir / "web_preview.json")["status"]) == (spans_of(OTHER_PLAN), "done")
+
+
+@pytest.mark.parametrize("held", [[], ["ready", "done"]], ids=["free", "held"])
+def test_a_preview_that_really_fails_is_still_a_failure_of_its_stage(job, previewed, notes_held, run_renders, ffmpeg, held):
+    video, preview = previewed
+    before = pair(preview)
+    notes_held.update(held)
+    preview_fails(ffmpeg)
+    run_renders("render_final", "render_web_preview")
+    assert job.status == "failed" and "ffmpeg web preview render failed: No space left on device" in job.error
+    assert (shown(video), pair(preview)) == (spans_of(OTHER_PLAN), before)
+
+
+@pytest.mark.parametrize("held", [[], ["ready", "done"]], ids=["free", "held"])
+def test_a_canceled_preview_is_still_canceled(job, previewed, notes_held, run_renders, ffmpeg, held):
+    video, preview = previewed
+    before = pair(preview)
+    notes_held.update(held)
+    ffmpeg.ends = lambda: stop() if "web_preview" in ffmpeg.outputs[-1].name else None
+    with pytest.raises(QueueControlRequested):
+        run_renders("render_final", "render_web_preview")
+    assert (job.status, shown(video), pair(preview)) == ("canceled", spans_of(OTHER_PLAN), before)
+
+
+@pytest.mark.parametrize("state", ["ready", "done"])
+def test_a_full_disk_is_not_taken_for_a_held_file(settings, job, previewed, monkeypatch, state):
+    real = render.write_json_atomic
+
+    def full(path: Path, payload: Any) -> None:
+        if path.name == "web_preview.json" and payload["status"] == state:
+            disk_error()
+        real(path, payload)
+
+    monkeypatch.setattr(render, "write_json_atomic", full)
+    with pytest.raises(OSError, match="No space left on device"):
+        render.render_web_preview(settings, job.job_dir, force=True)
+
+
+def test_a_held_timeline_still_keeps_the_last_preview_when_the_notes_are_held_too(settings, job, previewed, notes_held, monkeypatch):
+    video, preview = previewed
+    before = pair(preview)
+    notes_held.update(["ready", "done", "failed"])
+    locked = Locked(preview, monkeypatch, 10**6)
+    assert render.render_final_video(settings, job.job_dir, job.source_path) == video
+    locked.left = 0
+    assert (shown(video), pair(preview)) == (spans_of(OTHER_PLAN), before)
 
 
 # ----- what counts as a video -----

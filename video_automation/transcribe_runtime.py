@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from .transcribe_worker import WorkerInfrastructureError
 
 MAX_TRANSCRIPTION_PROCESS_OUTPUT_BYTES = 256 * 1024
 TRANSCRIPT_FILES = ("transcript.txt", "transcript.srt", "transcript.json")  # the JSON is written last
+_CUE_TIMES = re.compile(r"\d+:\d\d:\d\d[,.]\d+\s*-->\s*\d+:\d\d:\d\d[,.]\d+")
 
 
 def _run_transcription_process(
@@ -116,6 +118,55 @@ def _transcript_outputs_complete(job_dir: Path) -> bool:
     )
 
 
+def _has_text(job_dir: Path, *, srt: bool = True) -> bool:
+    """Whether the transcript in this folder says anything, complete or not (that is ``_transcript_outputs_complete``). A command
+    that writes no JSON leaves its text in the TXT only, and a damaged JSON file does not hide the TXT. The SRT is read last, when
+    neither has any; ``srt=False`` leaves it out, for a new transcript: cues without lines or a text are no whole one."""
+    lines = (read_json_file(job_dir / "transcript.json") or {}).get("segments")
+    if isinstance(lines, list) and any(isinstance(line, dict) and str(line.get("text") or "").strip() for line in lines):
+        return True
+    try:
+        if (job_dir / "transcript.txt").read_text(encoding="utf-8", errors="replace").strip():
+            return True
+    except OSError:
+        pass
+    return srt and _srt_has_text(job_dir / "transcript.srt")
+
+
+def _srt_has_text(path: Path) -> bool:
+    """Whether a cue of this SRT file says anything; the first one that does ends the reading. Numbers and times of cues are no
+    text. A number below the times of a cue is, unless the next cue follows at once: then it is the number of that one."""
+    in_cue = number = False
+    try:
+        with path.open(encoding="utf-8-sig", errors="replace") as lines:
+            for line in map(str.strip, lines):
+                if _CUE_TIMES.match(line):
+                    in_cue, number = True, False
+                elif number or (in_cue and line and not line.isdecimal()):
+                    return True
+                else:
+                    number = in_cue and bool(line)
+                    in_cue = number
+    except OSError:
+        return False
+    return number
+
+
+def _is_digital_silence(audio_path: Path) -> bool:
+    """Whether every sample of the whole file is zero. This is no volume threshold: any sound, however quiet, is a sound, and
+    ends the reading at once."""
+    try:
+        with wave.open(str(audio_path), "rb") as handle:
+            if handle.getsampwidth() == 1 or not handle.getnframes():
+                return False  # the middle of 8-bit samples is not zero; the app writes 16 bits
+            while data := handle.readframes(1 << 19):
+                if data.count(0) != len(data):
+                    return False
+        return True
+    except (OSError, EOFError, wave.Error, RuntimeError):
+        return False
+
+
 def _project_python(settings: Settings) -> Path:
     candidates = [
         settings.root / "venv" / "Scripts" / "python.exe",
@@ -166,13 +217,23 @@ def _backend_attempt_timeout(settings: Settings, audio_path: Path) -> int:
 
 
 def _wav_duration_seconds(audio_path: Path) -> float:
+    """How long the audio is. An empty or cut off file is an error, before any model is started; one that this module cannot
+    read is left to the engine."""
     try:
         with wave.open(str(audio_path), "rb") as handle:
             frames = handle.getnframes()
             rate = handle.getframerate()
-            return frames / float(rate or 1)
-    except (OSError, wave.Error):
+            # The header says how much sound there should be, also when the rest of the file is missing. The last frame is
+            # there only if all of them are.
+            handle.setpos(max(0, frames - 1))
+            if len(handle.readframes(1)) == handle.getnchannels() * handle.getsampwidth():
+                return frames / float(rate or 1)
+            what = "cut off" if frames else "empty"
+    except EOFError:  # it ends before its sound begins
+        what = "cut off" if audio_path.stat().st_size else "empty"
+    except (OSError, wave.Error, RuntimeError):  # RuntimeError: the sizes in its header contradict each other
         return 0.0
+    raise RuntimeError(f"The extracted audio file is {what}. Re-run audio extraction, then retry transcription.")
 
 
 def _language_code(language: str) -> str | None:
@@ -181,4 +242,6 @@ def _language_code(language: str) -> str | None:
         return None
     if value in {"chinese", "zh", "zh-cn", "cn"}:
         return "zh"
+    if value in {"english", "en", "en-us", "en-gb"}:
+        return "en"  # the page sends "English"; the whisper command knows "en" and "English", but not "english"
     return value

@@ -168,12 +168,16 @@ export const API = {
   async getTranscriptSnapshot(name, options) {
     return requestJson(`/jobs/${encodeURIComponent(name)}/transcript`, options);
   },
-  // `expectedVersion` names the saved transcript the edit was made in; without one nothing is compared.
+  // `expectedVersion` names the saved transcript the edit was made in. The server compares nothing for a client that names
+  // none, and a newer transcript could be undone, so the page never sends such an edit.
   async updateTranscript(name, segments, expectedVersion = null) {
+    if (!expectedVersion) {
+      throw Object.assign(new Error("The version of the saved transcript is not known"), { payload: { error: { code: "transcript_version_required" } } });
+    }
     return requestJson(`/jobs/${encodeURIComponent(name)}/transcript`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ segments, ...(expectedVersion ? { expected_version: expectedVersion } : {}) })
+      body: JSON.stringify({ segments, expected_version: expectedVersion })
     });
   },
   async saveClipFeedback(name, payload) {

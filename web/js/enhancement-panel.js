@@ -238,12 +238,13 @@ function renderPublishPlatformCard(jobName, files, platform) {
   const name = String(platform.name || "");
   const preview = platform.metadata_preview || {};
   const prefix = `publish-${name}`;
+  const mode = platform.handoff?.mode || "manual_upload";
   const handoffFiles = (platform.handoff?.files || []).map((file) => file.relative_path || file.name).filter(Boolean);
   return `
     <details class="publish-platform-card" data-motion-item data-motion-key="publish-platform:${escapeHtml(name)}">
       <summary class="publish-platform-head">
         <strong>${t(`platform.${name}`) || escapeHtml(name)}</strong>
-        <span class="badge optional">${escapeHtml(platform.handoff?.mode || "manual_upload")}</span>
+        <span class="badge optional">${mode === "manual_upload" ? t("enhance.manual_upload") : escapeHtml(mode)}</span>
       </summary>
       <div class="publish-platform-body">
       <div class="publish-checks">

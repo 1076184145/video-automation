@@ -80,7 +80,7 @@ export function renderProjectsView({ projects = [], kits = [] } = {}) {
       </div>
       <form class="library-create-form compact" id="create-kit-form">
         <div class="field"><label for="kit-name">${t("projects.name")}</label><input id="kit-name" name="name" required maxlength="120" /></div>
-        <div class="field"><label for="kit-platform">${t("kits.platform")}</label><select id="kit-platform" name="platform"><option value="douyin">Douyin</option><option value="bilibili">Bilibili</option><option value="youtube_shorts">YouTube Shorts</option></select></div>
+        <div class="field"><label for="kit-platform">${t("kits.platform")}</label><select id="kit-platform" name="platform">${["douyin", "bilibili", "youtube_shorts"].map((platform) => `<option value="${platform}">${platformLabel(platform)}</option>`).join("")}</select></div>
         <div class="field"><label for="kit-aspect">${t("kits.aspect")}</label><select id="kit-aspect" name="aspect"><option value="9:16">9:16</option><option value="16:9">16:9</option><option value="1:1">1:1</option></select></div>
         <button class="button primary" type="submit">${t("kits.create")}</button>
       </form>
@@ -109,12 +109,19 @@ function renderProjectRow(project, kitById) {
     </article>`;
 }
 
+/** The name of a platform in the interface language; one it has no name for is shown as it is stored. Not escaped. */
+function platformLabel(platform) {
+  const key = `platform.${platform}`;
+  const label = platform ? t(key) : "—";
+  return label === key ? platform : label;
+}
+
 function renderKitRow(kit) {
   return `
     <article class="library-row" data-motion-item data-motion-key="kit:${escapeHtml(kit.id)}">
       <div class="library-row-main">
         <strong>${escapeHtml(kit.name)}</strong>
-        <p>${escapeHtml(kit.platform || "—")} · ${escapeHtml(kit.aspect || "—")}</p>
+        <p>${escapeHtml(platformLabel(kit.platform))} · ${escapeHtml(kit.aspect || "—")}</p>
       </div>
       <div class="library-row-actions">
         <button class="button compact-button danger" type="button" data-delete-kit="${escapeHtml(kit.id)}">${t("common.delete")}</button>
@@ -185,7 +192,7 @@ function bindProjectActions(root, { refresh, isActive }) {
       await refresh();
     } catch (error) {
       if (!isActive()) return;
-      showToast(error.message, "error");
+      showToast(`${t("projects.delete_failed")} ${error.message}`, "error");
       setButtonLoading(button, false);
     }
   };

@@ -210,7 +210,7 @@ function renderAttempt(attempt) {
         ${attempt.status === "draft" ? `<button class="button compact-button primary" type="button" data-publish-action="start">${t("publish.start")}</button>` : ""}
         ${attempt.status === "failed" && attempt.retryable ? `<button class="button compact-button" type="button" data-publish-action="retry">${t("common.retry")}</button>` : ""}
         ${attempt.status === "processing" ? `<button class="button compact-button" type="button" data-publish-action="sync">${t("publish.sync")}</button>` : ""}
-        ${attempt.action === "open_manual_package" || attempt.status === "failed" ? `<a class="button compact-button" href="${manualUrl}">publish_package.json</a>` : ""}
+        ${attempt.action === "open_manual_package" || attempt.status === "failed" ? `<a class="button compact-button" href="${manualUrl}">${t("publish.download_manifest")}</a>` : ""}
       </div>
     </article>`;
 }

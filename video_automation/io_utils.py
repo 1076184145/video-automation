@@ -44,6 +44,18 @@ def replace_file(tmp_path: Path, path: Path) -> None:
             raise last_error
 
 
+def move_file(source: Path, target: Path) -> None:
+    """Like ``replace_file``, but for a file that may be the only copy: if it cannot be moved, it stays where it is."""
+    for attempt in range(12):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == 11:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
 def valid_json_file(path: Path) -> bool:
     return read_json_file(path) is not None
 
