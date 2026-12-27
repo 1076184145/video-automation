@@ -91,9 +91,14 @@ jobs:
           $slim[$env:PACKAGE_SWITCH] = $true
           .\tools\package_desktop.ps1 -SkipBuild -Version $env:RELEASE_VERSION @slim
 
-      - name: Install Inno Setup
+      - name: Install Inno Setup if missing
         shell: pwsh
-        run: choco install innosetup --no-progress -y
+        run: |
+          # The hosted image normally includes the same compiler that build_installer.ps1 looks for.
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
+            choco install innosetup --no-progress -y
+          }
 
       - name: Build Windows installer
         shell: pwsh
