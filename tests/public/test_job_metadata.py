@@ -16,7 +16,7 @@ from video_automation.jobs import create_job, list_jobs, load_job
 @pytest.fixture
 def request_job(settings):
     server = create_server(replace(settings, api_host="127.0.0.1", api_port=0), start_queue_worker=False)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
 
     def request(source=None):
