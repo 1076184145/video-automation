@@ -29,7 +29,7 @@ if str(ROOT) not in sys.path:
 
 from pipeline_support import FAKED_STEPS, PROCESS_OPTIONS, FakeMedia, job_logger  # noqa: E402
 
-from video_automation import config, pipeline_executor  # noqa: E402
+from video_automation import config, events, pipeline_executor  # noqa: E402
 from video_automation.jobs import Job  # noqa: E402
 
 FORBID_SKIPS_ENV = "VA_TESTS_FORBID_SKIPS"
@@ -71,6 +71,14 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     skipped = reporter.stats.get("skipped", []) if reporter is not None else []
     if _skips_forbidden() and skipped and session.exitstatus == 0:
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
+
+
+@pytest.fixture(autouse=True)
+def reset_event_store() -> Iterator[None]:
+    # create_server binds a process-wide SQLite store. Later job saves must not write
+    # to a previous test's database, even when both tests run on the same worker.
+    yield
+    events.configure_event_store(None)
 
 
 @pytest.fixture
