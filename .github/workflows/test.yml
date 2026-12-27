@@ -27,15 +27,15 @@ jobs:
         # pytest-shard uses zero-based IDs. Keep all shards of each OS in the matrix.
         target:
           - {os: ubuntu-latest, shard: 0, total: 1}
-          - {os: windows-latest, shard: 0, total: 3}
-          - {os: windows-latest, shard: 1, total: 3}
-          - {os: windows-latest, shard: 2, total: 3}
+          - {os: windows-latest, shard: 0, total: 4}
+          - {os: windows-latest, shard: 1, total: 4}
+          - {os: windows-latest, shard: 2, total: 4}
+          - {os: windows-latest, shard: 3, total: 4}
     env:
-      # Fail on skips in both environments. The suite also checks which extension is installed.
+      # Fail on skips in both environments, including collection-time skips.
       VA_TESTS_FORBID_SKIPS: "1"
-      # Each standard public runner has four CPUs. Share uneven test batches across them.
+      # One pytest process per runner keeps concurrent HTTP and SQLite tests isolated.
       PYTEST_ADDOPTS: >-
-        -n 4 --dist=worksteal
         --num-shards=${{ matrix.target.total }} --shard-id=${{ matrix.target.shard }}
     steps:
       - uses: actions/checkout@v4
@@ -46,7 +46,7 @@ jobs:
         with:
           node-version: "24.22.1"
       - name: Install check dependencies
-        run: python -m pip install -r requirements-core.txt Pillow ruff==0.17.6 pytest==9.0.2 pytest-xdist==3.9.0 pytest-shard==0.1.2
+        run: python -m pip install -r requirements-core.txt Pillow ruff==0.17.6 pytest==9.0.2 pytest-shard==0.1.2
       - name: Build and install native extension
         if: matrix.backend == 'native'
         shell: bash
