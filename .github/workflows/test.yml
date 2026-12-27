@@ -18,12 +18,18 @@ permissions:
 # auto-version.yml runs after this workflow succeeds on main; keep the workflow name "Tests".
 jobs:
   test:
-    name: Tests (${{ matrix.os }})
+    name: Tests (${{ matrix.os }}, ${{ matrix.backend }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        backend: [native, fallback]
+    env:
+      # Fail on skips in both environments. The suite also checks which extension is installed.
+      VA_TESTS_FORBID_SKIPS: "1"
+      # Each standard public runner has four CPUs. Share uneven test batches across them.
+      PYTEST_ADDOPTS: "-n 4 --dist=worksteal"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,36 +39,37 @@ jobs:
         with:
           node-version: "24.22.1"
       - name: Install check dependencies
-        run: python -m pip install -r requirements-core.txt Pillow ruff==0.17.6 pytest==9.0.2
+        run: python -m pip install -r requirements-core.txt Pillow ruff==0.17.6 pytest==9.0.2 pytest-xdist==3.9.0
       - name: Build and install native extension
+        if: matrix.backend == 'native'
         shell: bash
         run: |
           rustc --version
           python -m pip install -r requirements-native.txt
           python -c "import video_automation_native"
       - name: Lint Python
+        if: matrix.backend == 'fallback'
         # Rules come from [tool.ruff.lint] in pyproject.toml. Ruff skips gitignored files, so "."
         # means every tracked Python file: the package, entrypoints, tools and tests/public.
         run: ruff check .
       - name: Compile Python
+        if: matrix.backend == 'fallback'
         run: python -m compileall -q video_automation run_worker.py desktop_app.py tools
       - name: Smoke-test modules, CLI and local API
+        if: matrix.backend == 'native'
         run: python tools/ci_smoke.py
       - name: Run public behavior tests (native extension)
+        if: matrix.backend == 'native'
         env:
-          # A skipped test fails the run, so a missing dependency cannot pass green.
-          VA_TESTS_FORBID_SKIPS: "1"
           VA_EXPECT_NATIVE: "1"
         run: python -m pytest tests/public -q -rsx -p no:cacheprovider
       - name: Run public behavior tests (pure-Python fallback)
-        shell: bash
+        if: matrix.backend == 'fallback'
         env:
-          VA_TESTS_FORBID_SKIPS: "1"
           VA_EXPECT_NATIVE: "0"
-        run: |
-          python -m pip uninstall -y video-automation-native
-          python -m pytest tests/public -q -rsx -p no:cacheprovider -m "not native"
+        run: python -m pytest tests/public -q -rsx -p no:cacheprovider -m "not native"
       - name: Check frontend module syntax
+        if: matrix.backend == 'fallback'
         shell: bash
         run: |
           for file in web/js/*.js; do

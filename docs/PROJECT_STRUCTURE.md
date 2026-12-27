@@ -137,7 +137,7 @@ web/
 
 ## CI Workflows
 
-- `.github/workflows/test.yml` (workflow "Tests"): Ubuntu and Windows checks with Python 3.11 and Node 24; builds the native extension, runs a pinned Ruff over every tracked Python file with the rules in `pyproject.toml`, byte-compiles the Python sources, runs `tools/ci_smoke.py` (module imports, CLI help, local API), runs the public behavior tests in `tests/public` twice with `VA_TESTS_FORBID_SKIPS=1` (a skipped test fails the run): with the native extension, all of them including the native/Python parity tests (marker `native`), then after uninstalling it with `-m "not native"`, so the pure-Python fallback is tested too; it then syntax-checks `web/js`. Only `tests/public` is part of the repository; the rest of `tests/` stays local.
+- `.github/workflows/test.yml` (workflow "Tests") checks Ubuntu and Windows with Python 3.11 and Node 24. On each OS two independent jobs run `tests/public` with four pytest-xdist workers and `VA_TESTS_FORBID_SKIPS=1`. The native job builds and imports the extension, smoke-tests the modules, CLI and local API, and runs all tests including native/Python parity. The fallback job starts without the extension, runs the pinned Ruff rules over tracked files, byte-compiles the Python sources, runs `-m "not native"` and syntax-checks `web/js`. Both jobs verify the expected extension state. Only `tests/public` is tracked and the rest of `tests/` stays local.
 - `.github/workflows/auto-version.yml`: runs after successful main-branch Tests, verifies the tested commit is still current, then updates the version and dispatches the release build.
 - `.github/workflows/release.yml`: builds and publishes the Windows desktop release.
 
