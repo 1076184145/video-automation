@@ -1,7 +1,7 @@
 """The pure-Python fallback behind the optional native extension.
 
 These tests run with and without the extension. CI runs them twice: once with it installed
-(VA_EXPECT_NATIVE=1) and once after uninstalling it (VA_EXPECT_NATIVE=0), and the first test
+(VA_EXPECT_NATIVE=1) and once in a clean job without it (VA_EXPECT_NATIVE=0), and the first test
 makes sure each run really exercises the path it claims to.
 """
 
