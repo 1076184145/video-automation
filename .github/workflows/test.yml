@@ -18,18 +18,25 @@ permissions:
 # auto-version.yml runs after this workflow succeeds on main; keep the workflow name "Tests".
 jobs:
   test:
-    name: Tests (${{ matrix.os }}, ${{ matrix.backend }})
-    runs-on: ${{ matrix.os }}
+    name: Tests (${{ matrix.target.os }}, ${{ matrix.backend }}, shard ${{ matrix.target.shard }})
+    runs-on: ${{ matrix.target.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
         backend: [native, fallback]
+        # pytest-shard uses zero-based IDs. Keep all shards of each OS in the matrix.
+        target:
+          - {os: ubuntu-latest, shard: 0, total: 1}
+          - {os: windows-latest, shard: 0, total: 3}
+          - {os: windows-latest, shard: 1, total: 3}
+          - {os: windows-latest, shard: 2, total: 3}
     env:
       # Fail on skips in both environments. The suite also checks which extension is installed.
       VA_TESTS_FORBID_SKIPS: "1"
       # Each standard public runner has four CPUs. Share uneven test batches across them.
-      PYTEST_ADDOPTS: "-n 4 --dist=worksteal"
+      PYTEST_ADDOPTS: >-
+        -n 4 --dist=worksteal
+        --num-shards=${{ matrix.target.total }} --shard-id=${{ matrix.target.shard }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,7 +46,7 @@ jobs:
         with:
           node-version: "24.22.1"
       - name: Install check dependencies
-        run: python -m pip install -r requirements-core.txt Pillow ruff==0.17.6 pytest==9.0.2 pytest-xdist==3.9.0
+        run: python -m pip install -r requirements-core.txt Pillow ruff==0.17.6 pytest==9.0.2 pytest-xdist==3.9.0 pytest-shard==0.1.2
       - name: Build and install native extension
         if: matrix.backend == 'native'
         shell: bash
@@ -47,16 +54,20 @@ jobs:
           rustc --version
           python -m pip install -r requirements-native.txt
           python -c "import video_automation_native"
-      - name: Lint Python
+      - name: Verify fallback environment
         if: matrix.backend == 'fallback'
+        run: python -c "import importlib.util as u; assert u.find_spec('video_automation_native') is None"
+      # Run each unsharded check once per OS.
+      - name: Lint Python
+        if: matrix.backend == 'fallback' && matrix.target.shard == 0
         # Rules come from [tool.ruff.lint] in pyproject.toml. Ruff skips gitignored files, so "."
         # means every tracked Python file: the package, entrypoints, tools and tests/public.
         run: ruff check .
       - name: Compile Python
-        if: matrix.backend == 'fallback'
+        if: matrix.backend == 'fallback' && matrix.target.shard == 0
         run: python -m compileall -q video_automation run_worker.py desktop_app.py tools
       - name: Smoke-test modules, CLI and local API
-        if: matrix.backend == 'native'
+        if: matrix.backend == 'native' && matrix.target.shard == 0
         run: python tools/ci_smoke.py
       - name: Run public behavior tests (native extension)
         if: matrix.backend == 'native'
@@ -69,7 +80,7 @@ jobs:
           VA_EXPECT_NATIVE: "0"
         run: python -m pytest tests/public -q -rsx -p no:cacheprovider -m "not native"
       - name: Check frontend module syntax
-        if: matrix.backend == 'fallback'
+        if: matrix.backend == 'fallback' && matrix.target.shard == 0
         shell: bash
         run: |
           for file in web/js/*.js; do
