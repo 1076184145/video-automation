@@ -6,26 +6,26 @@
 
 **中文说明：[README.zh-CN.md](README.zh-CN.md)** · **Website: [video-automation.net](https://www.video-automation.net)**
 
-Turn a long local recording into a reviewed short video with transcript, subtitles, cover images, and export files. Everything runs on your computer unless you choose an external AI service.
+Turn long local recordings into reviewable short videos—trim long pauses automatically and generate transcripts, subtitles, cover images, and editor exports. Everything runs on your computer unless you choose to connect an external AI service.
 
 ![Video Automation dashboard](docs/assets/dashboard.png)
 
-> Video Automation accepts local video files. URL downloading and livestream recording are not included. Original files are never modified, and platform login or automatic publishing is disabled by default. For confirmed damage, use the clip editor's **Exclude damaged time range**, enter source start/end times, then save cuts to rebuild the preview. Undo is available; regenerate existing final outputs separately. Timestamp warnings alone are not proof of damaged frames. **Kept clip text** follows edits immediately; expand the source transcript to edit the full text. Partially retained sentences without word timing are labeled for review.
+> Video Automation works with local video files only. It does not download videos from URLs or record livestreams. Your original files are never modified, and platform login and automatic publishing are off by default.
 
 ## Start in 5 Minutes
 
 ### Windows app (recommended)
 
-1. Download the latest Windows Standard package (`VideoAutomationStandard-*`) from [GitHub Releases](https://github.com/1076184145/video-automation/releases).
+1. Download the latest Windows Standard installer or portable ZIP (`VideoAutomationStandard-*`) from [GitHub Releases](https://github.com/1076184145/video-automation/releases).
 2. Install or unzip it, then run `VideoAutomationStandard.exe` (named `VideoAutomationLite.exe` in v0.2.26 and earlier).
-3. Open **Health**. If FFmpeg or FFprobe is missing, click **Auto-fix Dependencies**.
-4. Open **New Job** and add one local video, or use **Add all to batch** in the recordings list (up to 30 files; duplicates are skipped). Delete individually with ×, or check/select all files and use **Delete selected**. After confirmation, unreferenced files move to `.deleted_recordings`; failures are kept and reported. Restore `payload.deleted` manually to the path in `restore.json`. This does not free disk space.
-5. Choose a profile such as **Fast**, **Douyin**, or **Bilibili**, then start processing.
-6. Open the finished job, review it, and download `final.mp4`.
+3. Open **Health**. If FFmpeg or FFprobe is missing, click **Auto-fix Dependencies** to download them. If you also want automatic subtitles, follow the guidance in **Health** / **Settings** to connect a local Whisper installation (you can skip this if you only need rough cuts).
+4. Open **New Job** and drag in a local video, or click **Add all to batch** in the recordings list (up to 30 files at a time; duplicates are skipped automatically).
+5. Pick a profile such as **Fast**, **Douyin**, or **Bilibili**, then start processing.
+6. When the job finishes, open it to review the result and download `final.mp4`.
 
-The basic workflow does not require an API key. The responsive workspace supports light/dark themes, compact review filters, and separate batch-add and deletion controls in New Job.
+The basic editing and local subtitle workflow requires no API key. The interface supports light and dark themes as well as narrow windows, with separate batch-add and delete buttons in **New Job** to prevent accidental clicks.
 
-CPU transcription can take longer than the video, and the first use of a model may download its weights. Open **Health** before your first job and check the GPU settings for transcription and encoding. [Windows GPU setup guide](docs/DESKTOP_README.md#check-processing-speed)
+> **Speed and GPU note:** Transcribing on the CPU can take longer than the video itself, and the first run of a speech model downloads model files over the internet. Before your first job, open **Health** and check the GPU settings for transcription and video encoding. [Windows GPU setup guide](docs/DESKTOP_README.md#check-processing-speed)
 
 ### Run from source
 
@@ -34,7 +34,7 @@ Requirements:
 - Python 3.11 or newer
 - FFmpeg and FFprobe available on `PATH`
 - Git
-- Optional: an NVIDIA GPU for faster transcription and rendering
+- Optional: an NVIDIA GPU for faster transcription and video export
 
 Windows PowerShell:
 
@@ -58,182 +58,183 @@ python3 -m venv venv
 ./venv/bin/python run_worker.py --serve
 ```
 
-The recommended command installs the leaner Faster-Whisper runtime used by the default configuration. `requirements.txt` keeps the compatible OpenAI Whisper CLI fallback. FunASR with Faster-Whisper fallback uses `requirements-transcription-funasr.txt`; desktop packaging, Pillow, Demucs, and other extras remain in `requirements-optional.txt`.
+- The commands above install the lightweight **Faster-Whisper** transcription setup used by default.
+- Use `requirements.txt` for the OpenAI Whisper CLI fallback, `requirements-transcription-funasr.txt` for FunASR with Faster-Whisper fallback, and `requirements-optional.txt` for desktop packaging, Pillow (local covers), Demucs (vocal separation), and other extras.
+- Inside WSL, create a separate Linux virtual environment—do not reuse a Windows virtual environment.
 
-Create a separate Linux virtual environment inside WSL. A Windows virtual
-environment cannot be reused by WSL Python.
+Open [http://127.0.0.1:8765/#/](http://127.0.0.1:8765/#/) in your browser, and keep the terminal window open while using the app.
 
-Open [http://127.0.0.1:8765/#/](http://127.0.0.1:8765/#/) in your browser. Keep the terminal window open while using the app.
+### Optional: local open-source AI models (Hugging Face)
 
-### Optional local Hugging Face AI
+Basic cutting and subtitles do **not** need these models. If you want fully offline AI titles, highlights, or cover images, choose models based on your GPU's available VRAM (conservative starting points for running one model at a time with 1–2 GB of VRAM left free):
 
-Choose models from available VRAM rather than copying one machine's configuration. These are conservative starting points for one active model at a time with 1–2 GB of VRAM left free:
-
-| Free VRAM | Local text model | Local reference-image model | System RAM |
+| Free VRAM | Local text model (titles / highlights) | Local reference-image model (covers) | Suggested RAM |
 |---|---|---|---|
-| CPU or under 6 GB | 1B–3B GGUF, Q4 | CPU offload or external service; 512–768 px | 16 GB+ |
+| CPU only or under 6 GB | 1B–3B GGUF, Q4 | Run on CPU or use an external service; 512–768 px | 16 GB+ |
 | 8 GB | 7B–8B GGUF, Q4 | 2B–4B, 4-bit; up to 768 px | 24–32 GB |
 | 12–16 GB | 12B–14B GGUF, Q4/Q5 | 4B–8B, 4-bit; 768–1024 px | 32 GB+ |
 | 24 GB+ | 20B–32B GGUF, Q4/Q5 | 8B–12B, 4/8-bit; up to 1024 px | 64 GB+ |
 
-Browse [text-generation models](https://huggingface.co/models?pipeline_tag=text-generation&sort=trending) and [image-to-image models](https://huggingface.co/models?pipeline_tag=image-to-image&sort=trending), verify each model's license and runtime compatibility, then install `requirements-local-ai.txt` and [llama.cpp](https://github.com/ggml-org/llama.cpp/releases). Keep the selected IDs, paths, weights, manifests, caches, logs, and benchmarks in the ignored local `.env`, `models/`, `config/`, and runtime folders; only generic guidance belongs in Git.
+Browse [text-generation models](https://huggingface.co/models?pipeline_tag=text-generation&sort=trending) and [image-to-image models](https://huggingface.co/models?pipeline_tag=image-to-image&sort=trending), check each model's license and compatibility, and install `requirements-local-ai.txt` plus [llama.cpp](https://github.com/ggml-org/llama.cpp/releases). Actual model IDs, weights, caches, and logs stay in local git-ignored folders (`.env`, `models/`, `config/`, and runtime directories).
 
 ## Daily Workflow
 
-**3 steps (recommended).** Each video gets a page with a ①②③ stepper:
-1. **Rough cut:** pick a recording on **New Job**. The app removes pauses (no transcription yet) and renders a horizontal MP4; then export the **Jianying / CapCut asset pack**: the rough-cut video, its cut list, and optional per-segment clips for manual import. It is not an editable draft or timeline.
-2. **Your edit:** import those files into Jianying / CapCut by hand, edit, export an MP4, and bring it back on step ②.
-3. **Vertical finish:** the app transcribes your edit, fits it into 9:16, burns in subtitles, and renders the vertical video. If your edit already has captions, turn off **Burn subtitles into the picture** when you bring it back; the transcript and SRT are still made. Subtitle look and pause tuning are global defaults that change only through **Save as default for future videos**; **Rerun this stage** reruns one stage, then returns the video to review.
+### Option 1: 3-step workflow (recommended for hands-on editing)
 
-**Full Auto** runs the whole pipeline in one pass with a profile below, and the profile decides whether it stops for review: **Fast**, **Douyin**, **Bilibili** and **YouTube Shorts** render the final video directly; **Analysis**, or a run with **Render Final Video** off, stops for review without one. A very short clip stops the job for review only when no speech was confirmed in it; **Approve** then asks about that clip and keeps the video as it is. If a new plan keeps no clips, packages, segments, project exports and translated renders are refused until you change the cuts; files from the earlier plan stay under Downloads → **From an earlier cut plan**. The activity bar at the bottom shows the queue and any video's log. In both paths, **New Job** takes a dragged-in local video or one from `input/recordings`, and every video's page keeps the review tools: preview clips, edit cuts or transcript text, and download the final video, subtitles, cover, or manual publish package.
+Each video has a ①②③ stepper page:
 
-Profiles are starting points; a switch you turn on or off under **New Job** keeps your choice:
+1. **① Rough cut:** Choose a recording in **New Job**. The app detects silence and frozen frames, shortens long pauses, and renders a rough-cut MP4 in the original aspect ratio (no transcription yet). Export the **Jianying / CapCut asset pack**—a folder with the rough-cut video, cut list, and optional separate clips for manual import (not an editable draft or timeline).
+2. **② Your edit:** Import those files manually into Jianying / CapCut (or export XML for Premiere Pro), edit the way you like, export an MP4, and bring it back in step ②.
+3. **③ Vertical finish:** The app transcribes your edit, fits it into 9:16 vertical video, burns in subtitles, and renders the final video.
+   - **Already have captions in the video?** Turn off **Burn subtitles into the picture** when bringing your edit back so captions are not doubled. The transcript and SRT file are still generated.
+   - **Defaults and reruns:** Subtitle styling and pause settings apply globally only when you click **Save as default for future videos**. **Rerun this stage** reruns just the current step and then returns the video to review.
 
-| Profile | Use it for |
+### Option 2: Full Auto (all in one pass)
+
+Pick a profile below to run the whole pipeline automatically. Whether it pauses for your approval depends on the profile:
+
+- **Fast**, **Douyin**, **Bilibili**, and **YouTube Shorts**: render the final video directly.
+- **Analysis** (or turning off **Render Final Video**): runs transcription and cut detection, then stops for review without rendering a final video.
+
+Profiles are starting points—any switch you change under **New Job** overrides the preset:
+
+| Profile | Best for |
 |---|---|
-| **Fast** | A quick final video with less optional analysis |
-| **Analysis** | Transcript and detection results without a full export |
-| **Douyin** | Vertical short-video output |
-| **Bilibili** | Standard Bilibili-oriented output |
-| **YouTube Shorts** | Vertical Shorts output |
+| **Fast** | Getting a final video quickly with less extra analysis |
+| **Analysis** | Reading the transcript and inspecting cuts before exporting |
+| **Douyin** | 9:16 vertical short videos |
+| **Bilibili** | Standard Bilibili uploads |
+| **YouTube Shorts** | 9:16 vertical Shorts |
+
+### Reviewing and fine-tuning (available in both workflows)
+
+In both workflows, **New Job** accepts dragged-in local files or recordings from `input/recordings`. The activity bar at the bottom shows the queue and live logs, and every video page lets you preview cuts, adjust clip boundaries, fix transcript text, and download outputs:
+
+- **Skip damaged footage:** If a section of your source video is visibly corrupted, open the clip editor's **Exclude damaged time range**, enter the original start and end times, and save cuts to rebuild the preview. Undo is supported and your original file is never changed (already-rendered final videos need to be rendered again). Note: timestamp warnings alone do not necessarily mean damaged frames—check the footage first.
+- **Live transcript sync:** **Kept clip text** updates immediately as you edit cuts; expand the full source transcript whenever you want to edit the full text. If a sentence is partially cut and lacks word-level timing, it is labeled for review.
+- **Short clips and empty cut plans:** Very short clips pause for your confirmation only when no speech was confirmed in them; clicking **Approve** lets you confirm them while keeping the video as is. If your cut plan removes every clip, you must keep at least one clip before exporting packages, platform segments, project files, or translated videos. Earlier exports stay available under Downloads → **From an earlier cut plan**.
 
 ## Features
 
-Included in the local workflow:
+### Included in the local workflow (free, no API key needed)
 
-- Single and batch video import
-- Job progress, restart recovery, and a persistent task queue
-- Stage-aware progress, durable retries, and cooperative cancel/delete controls
-- Speech transcription with Whisper-compatible local backends
-- Silence, freeze, scene, and damaged-frame checks. Freeze results only narrow the cuts to pauses with a still picture; if none are found (FFmpeg 8 gives none the app can read), cuts follow the sound alone
-- Suggested cuts, transcript editing (correcting a word keeps the timing of all the others), line-bounded subtitles, and a horizontally scrollable clip editor
-- Bounded local clip-boundary refinement that avoids partial words without increasing invalid-media coverage
-- Browser preview plus full-quality `final.mp4`
-- Vertical `1080x1920` output and subtitle burn-in. New vertical videos show the whole picture over a blurred copy of it (`VERTICAL_MODE=blur`), also in an installation without that setting, which used to crop. The subject is smaller and rendering takes longer than with `crop`, which fills the frame but cuts off the sides; `pad` adds black bars. Choose the framing of one video under **New Job** (Full Auto) or when you bring your edit back; set `VERTICAL_MODE` in `.env`, for example to `crop`, for all new ones. Videos that were already framed stay as they are
-- Projects, reusable recipes, creator settings, and review revisions
-- Purposeful enter/exit motion for routes, dialogs, lists, and disclosures, with reduced-motion support
-- Premiere Pro XML and a Jianying/CapCut asset pack (media for manual import, not an editable draft); after the clips, transcript or video change, the old files are no longer offered as current and the next export updates them
-- Manual upload packages for supported platforms
+- **Batch import and crash recovery:** Import one video or batches of up to 30, track progress stage by stage, retry failed steps, cancel or delete jobs cleanly, and resume your queue after a restart.
+- **Automatic pause removal without cutting mid-word:** Detects silence, frozen frames, scene changes, and damaged frames. Cut-boundary adjustments try not to slice words in half and avoid pulling in blank or damaged frames. *(Note: freeze detection only narrows cuts to pauses where the picture is still; if your FFmpeg build such as FFmpeg 8 does not report freeze data the app can read, cutting falls back to audio silence alone.)*
+- **Local speech transcription and subtitle cleanup:** Works with local Whisper / Faster-Whisper backends and detects language automatically by default. Set a fixed language (`zh`, `en`, `ja`, or `ko`) only when every recording in the job or batch uses that language—forcing the wrong language can create plausible-looking but wrong subtitles. Before building subtitles, the app strips garbled characters, stops repeated-phrase loops, and drops low-confidence text hallucinated over silence. Fixing individual typos keeps the timing of all other words intact.
+- **Stall protection and subtitle safety:** Transcription runs in its own isolated process, so if a model stalls or crashes, it shuts down cleanly and switches to your fallback model instead of blocking the whole queue. If a retry finds no speech (for example, completely silent audio), it never overwrites your previous subtitles. To clear old subtitles on purpose, delete the lines in the transcript editor, save, and retry.
+- **Vertical `1080×1920` framing (three modes):** New vertical videos keep the full picture over a blurred background by default (`VERTICAL_MODE=blur`), including installations without that setting (older versions cropped by default). Compared with `crop` (fills the screen but trims the sides), `blur` makes the subject smaller and takes longer to render; `pad` adds plain black bars. Pick the framing per video in **New Job** (Full Auto) or when bringing your edit back, or set `VERTICAL_MODE` (such as `crop`) in `.env` for all new videos. Already-framed videos stay unchanged.
+- **Editor exports and manual upload packages:** Export Premiere Pro XML, Jianying / CapCut asset packs (media files for manual import, not editable drafts), and manual upload packages for supported platforms. Whenever your clips, transcript, or video change, older exports are no longer offered as current—just export again to refresh them.
+- **Projects and workspace tools:** Organize projects, save reusable settings recipes, keep review history, scroll through clips in a clip editor, preview in the browser, export full-quality `final.mp4`, and respect your system's reduced-motion setting.
 
-Optional features:
+### Optional AI and advanced features
 
-- AI covers, translation, titles, descriptions, and semantic highlights. If both the cover API key and local cover model are absent, **Generate frame covers** uses the existing fallback on your machine when it is enabled and Pillow is installed. OpenRouter covers (selected by provider or by `COVER_BASE_URL`) use only `COVER_API_KEY` or the **Cover API key** in Settings and never send `OPENAI_API_KEY`; [`.env.example`](.env.example) explains how to move an OpenRouter key out of `OPENAI_API_KEY`. With `COVER_PROVIDER=openrouter`, set `COVER_BASE_URL` to `https://openrouter.ai/api/v1` or your compatible endpoint; the default OpenAI address is refused before any request. Metadata can also fall back to local rules. A translated video shows the saved translation; after you correct the transcript, translate the subtitles again before you render it. A translation has no word times, so a translated line stays whole where you cut some of its words, and a line the translation left out stays in the spoken language: check the translated video before you publish it.
-- NVIDIA CUDA/NVENC acceleration, serialized across processes by a kernel file lock
-- Opt-in per-platform aspect variants and segment-parallel final rendering (`PLATFORM_VARIANTS_ENABLED`, `RENDER_SEGMENT_PARALLEL_ENABLED`)
-- Faster-Whisper local transcription (`medium` primary, `small` fallback by default); legacy FunASR configurations remain supported
-- Demucs audio separation
-- A separately configured publishing connector; manual packages remain the fallback
+- **AI covers, titles, descriptions, translation, and highlights:**
+  - **Smart highlight selection and cover frames:** AI reviews the full transcript to find exact highlight time ranges and uses them directly for highlight cuts and cover context. With reference-capable OpenRouter image models, the app compares top-scoring segments locally to pick a clear, centered frame (avoiding split-screen or duplicate layouts) and sends that frame with your prompt only when you explicitly run the external cover feature. Once speech has been cut out, new covers draw only from the kept video, transcript, and highlights; old saved titles/descriptions are ignored and the title box starts empty (leave it blank to fall back to the file name).
+  - **Local fallbacks without an API key:** If neither a cover API key nor a local cover model is set up, **Generate frame covers** can build covers locally when fallback is enabled and Pillow is installed. Titles and descriptions can also fall back to local rules.
+  - **OpenRouter cover note:** When using OpenRouter for covers, the app uses only `COVER_API_KEY` (or **Cover API key** in Settings) and never sends `OPENAI_API_KEY` (see [`.env.example`](.env.example) if you need to move an OpenRouter key out of `OPENAI_API_KEY`). With `COVER_PROVIDER=openrouter`, set `COVER_BASE_URL` to `https://openrouter.ai/api/v1` or your compatible endpoint—keeping the default OpenAI URL is blocked before any request is sent.
+  - **Translated videos note:** Translated renders use your saved translated subtitles, so translate again after editing the source transcript. Translations do not have word-level timing: trimming part of a sentence leaves the whole translated line visible, and untranslated lines stay in the original language—check translated videos before publishing.
+  - **Failure safety:** If a semantic AI call fails, your last good `highlights.json` is kept and only non-sensitive status/error details are written to `highlights_attempt.json` (no prompts, transcripts, or API keys). Structured outputs support validation retries and an optional fallback provider (`LLM_FALLBACK_PROVIDER`).
+- **NVIDIA GPU acceleration:** Use CUDA for faster transcription and NVENC for faster encoding. Concurrent jobs automatically take turns on the GPU so they do not collide or crash.
+- **Additional options:** Per-platform aspect variants (`PLATFORM_VARIANTS_ENABLED`), segment-parallel rendering (`RENDER_SEGMENT_PARALLEL_ENABLED`), Faster-Whisper local transcription (`medium` primary and `small` fallback by default; legacy FunASR setups still work), Demucs vocal separation, and an optional publishing connector (manual packages always remain available).
 
-External AI features require a provider key; local Hugging Face mode does not. Keys entered in
-**Settings** use the OS credential store, while `.env` contains only a reference. Plaintext
-migration deletes the source only after verified readback and preserves it on failure. **Health**
-shows resolved paths; editable directory and tool values are in **Settings**. See [`.env.example`](.env.example).
+### API keys and where settings live
 
-Semantic highlight analysis samples the full transcript and returns precise intervals; those intervals drive the highlight cut and cover context instead of expanding back to whole structural clips. With OpenRouter image models that support references, cover generation locally extracts one frame from the top-ranked semantic intervals, preferring a clear centered subject over repeated or split-screen layouts, and sends it with the cover prompt only when you explicitly run the external cover feature. Once speech has been cut out, a new cover uses only what the edited video keeps: its pictures, transcript and highlights. Titles and descriptions saved for the job are then not used, and the title field starts empty: enter a title, or the cover shows the file name.
-Failed semantic-provider attempts preserve the last good `highlights.json` and write only provider, model, status, and a stable error code to
-`highlights_attempt.json`; prompts, transcripts, and API keys are not stored there. Structured output is schema-validated with repair retries and an optional fallback provider (`LLM_FALLBACK_PROVIDER`).
+External AI features require a key from your chosen provider; local Hugging Face mode does not. Keys entered in **Settings** are stored securely in your operating system's credential store, leaving only a reference in `.env`. Existing plaintext keys in `.env` can be migrated from Settings (the plaintext copy is deleted only after verified readback, and kept untouched if migration fails). **Health** shows the exact tool paths detected on your computer, while editable folders and tool paths live in **Settings**. See [`.env.example`](.env.example) for all options.
 
-Transcription runs in an isolated process with phase heartbeats, a no-progress
-timeout, process-tree cleanup, and a temporary backend circuit breaker. A failed
-model attempt therefore advances to the configured fallback instead of blocking
-the queue for the full duration-derived timeout. A retry that finds no speech never replaces an earlier transcript; to remove that text on purpose, clear its lines in the transcript editor, save, and retry.
+## Where Output Files Live
 
-Transcription language defaults to automatic detection. Choose a fixed language
-only when every recording in the job or batch uses that language; forcing the
-wrong language can produce plausible-looking but incorrect subtitles. Before subtitle
-generation, invalid Unicode markers, decoder loops, and repeated-phrase degeneration
-are removed from ASR output, and segments emitted over probable silence with poor
-decoder confidence are dropped.
+Each job is saved in `processing/jobs/<job-name>/`:
 
-## Important Outputs
-
-Each job is stored under `processing/jobs/<job-name>/`.
-
-| File | What it is |
+| File or folder | Purpose |
 |---|---|
-| `final.mp4` | Full-quality finished video (plus `variants/<platform>.mp4` when aspect variants are enabled) |
-| `web_preview.mp4` | Smaller browser preview |
-| `transcript.txt` / `.srt` | Transcript and subtitles |
+| `final.mp4` | Full-quality finished video (plus `variants/<platform>.mp4` if multi-aspect export is enabled) |
+| `web_preview.mp4` | Smaller preview video for quick browser playback |
+| `transcript.txt` / `.srt` | Transcript text and SRT subtitles |
 | `cuts.json` | Suggested or edited clip ranges |
-| `highlights.json` / `highlight_cut.json` | Semantic highlight decisions and the duration-bounded render cut |
-| `highlights_attempt.json` | Last semantic-provider attempt status and privacy-safe error code |
-| `clip_refinement.json` | Deterministic boundary-check attempts, scores, and recovery state |
-| `highlight_thumbnail.jpg` | Local reference frame selected for grounded cover generation |
-| `cover_*.jpg` | Generated or selected covers |
-| `publish_packages/` | Files and text for manual upload |
-| `project_exports/` | Premiere Pro XML or the Jianying/CapCut asset pack (manual import) |
+| `highlights.json` / `highlight_cut.json` | AI highlight results and the duration-bounded highlight edit |
+| `highlights_attempt.json` | Status and privacy-safe error code from the last highlight AI attempt |
+| `clip_refinement.json` | Log of cut-boundary adjustment checks |
+| `highlight_thumbnail.jpg` | Reference frame picked locally for cover generation |
+| `cover_*.jpg` | Generated or chosen cover images |
+| `publish_packages/` | Video and copy ready for manual upload |
+| `project_exports/` | Premiere Pro XML or Jianying / CapCut asset pack (manual import) |
 
 ## Troubleshooting
 
-Open **Settings → Report an Issue** on the Python server. Review the redacted preview, omit logs or edit a saved text file before sharing. **Report on GitHub** copies the report and opens an empty form; paste it there and submit. Filling in the form for you is optional, because it puts the report in the page address.
-
 **The app says FFmpeg or FFprobe is missing**
 
-Open **Health** and use **Auto-fix Dependencies**. Source users can run:
+Open **Health** and click **Auto-fix Dependencies**. Source users can also check with:
 
 ```powershell
 .\venv\Scripts\python.exe .\run_worker.py --health
 ```
 
-Missing Python AI runtimes show copyable install commands and safe fallback actions in **Health**; they are not installed silently.
+If Python AI packages are missing, **Health** shows copyable install commands and safe fallback options rather than silently installing heavy dependencies in the background.
 
 **The first job is slow**
 
-Speech models may download and initialize on first use. Later jobs reuse local model files and can start faster.
+Speech models download and initialize the first time you use them. Later jobs reuse the local files and start much faster.
 
 **A running job does not stop immediately after I click Cancel**
 
-Cancellation is cooperative: the job first changes to **Canceling** while the active transcription or render subprocess is terminated and its resources are released. The last finished video stays in place until a new render is complete. If the app was interrupted, restart it and use the recovery or delete action shown for the stale job.
+To avoid leaving corrupted files behind, the app changes the status to **Canceling** while it safely stops the active transcription or rendering process and frees resources. Your previously completed video stays intact until a new render finishes completely. If the app was force-closed, restart it and use the recovery or delete buttons on the job page to clean up stale jobs.
 
 **CUDA or GPU processing fails**
 
-Choose a smaller speech model or switch transcription/rendering to CPU in **Settings**. For one failed render, **Use libx264 (CPU) and retry** on the video's page reruns that stage on the CPU for that video only.
+Pick a smaller speech model or switch transcription and encoding to CPU in **Settings**. If just one video failed to render, click **Use libx264 (CPU) and retry** on that video's page to rerun that step on the CPU for that video only.
 
-**An AI button reports a missing key**
+**An AI button says an API key is missing**
 
-The local editing workflow still works. Configure a provider key only if you want that AI feature.
+Your local editing and subtitle workflow still works normally. You only need an API key if you want to use that specific cloud AI feature.
 
-**Where are my jobs?**
+**How do I recover a deleted recording from the list?**
 
-Open `processing/jobs/`. Do not commit this folder, `.env`, logs, private videos, or generated exports to Git.
+Clicking × or **Delete selected** moves unreferenced files into the `.deleted_recordings` folder rather than freeing disk space right away (any files that fail to delete stay in place and are reported). To restore one, check the original path recorded in `restore.json`, move `payload.deleted` back to that path, and rename it to its original filename.
+
+**Where are my jobs stored?**
+
+Inside `processing/jobs/`. Do not commit this folder, `.env`, logs, private videos, or exports to Git.
+
+**How do I report a bug?**
+
+On the Python server, open **Settings → Report an Issue** to inspect a redacted preview first. You can uncheck recent logs or save and edit the text before sharing. **Report on GitHub** copies the report and opens an empty issue form for you to paste and submit; pre-filling the form automatically is optional because it places the report text in the URL.
 
 ## Developer Commands
 
+The CLI also includes an optional unattended highlight clipper (`--unattended-highlights`) that exports separate 30–75 second vertical MP4 clips (see [docs/UNATTENDED_HIGHLIGHTS.md](docs/UNATTENDED_HIGHLIGHTS.md)). You can optionally enable `HIGHLIGHT_GRAPH_ENABLED=true` (multi-angle candidate selection) and `HIGHLIGHT_LLM_CHECKER_ENABLED=true` (full-text review before final deduplication); both are off by default and keep failure states visible.
+
 ```powershell
-# Show every CLI option
+# Show all CLI options
 .\venv\Scripts\python.exe .\run_worker.py --help
 
-# Machine-readable health check
+# Output health check results as JSON
 .\venv\Scripts\python.exe .\run_worker.py --health --json
 
-# Process one local file
+# Process a single local video
 .\venv\Scripts\python.exe .\run_worker.py --once "D:\path\video.mp4" --profile douyin --progress
 
-# Preview old completed-job cleanup without deleting anything
+# Preview temporary files older than 30 days that can be cleaned up (no deletion)
 .\venv\Scripts\python.exe .\run_worker.py --cleanup-days 30 --cleanup-mode intermediates --dry-run
 
-# Reclaim only audio caches and temporary files from completed jobs
+# Clean up audio caches and temporary files from completed jobs
 .\venv\Scripts\python.exe .\run_worker.py --cleanup-days 30 --cleanup-mode intermediates
 
-# Run the repository smoke checks (module imports, CLI help, local API)
+# Run basic smoke tests (module imports, CLI help, local API)
 .\venv\Scripts\python.exe .\tools\ci_smoke.py
 ```
 
-The local Web server binds to `127.0.0.1:8765` by default. Non-loopback bindings
-are rejected unless `API_ALLOW_REMOTE=true` is set explicitly. That flag is not
-authentication: remote use still requires a firewall, authenticated reverse
-proxy, and HTTPS. For a reverse proxy to a loopback server, add its public origin to `API_ALLOWED_ORIGINS` so the Host check accepts it. Contribution guidance is in [CONTRIBUTING.md](CONTRIBUTING.md). Opt-in [unattended highlights](docs/UNATTENDED_HIGHLIGHTS.md) (`--unattended-highlights`) produce separate 30–75s MP4s. Optional `HIGHLIGHT_GRAPH_ENABLED=true` adds multi-angle candidates; `HIGHLIGHT_LLM_CHECKER_ENABLED=true` adds full-text review before final deduplication. Both default off; failures remain visible.
+By default, the local web server only accepts connections from your own computer (`127.0.0.1:8765`), and binding to external addresses is blocked unless `API_ALLOW_REMOTE=true` is set explicitly. Note that this flag is **not** authentication—remote access still requires a firewall, an authenticated reverse proxy, and HTTPS. When using a reverse proxy in front of the local server, add its public origin to `API_ALLOWED_ORIGINS` so Host validation succeeds. Read [CONTRIBUTING.md](CONTRIBUTING.md) before contributing.
 
 ## Privacy and Boundaries
 
-- Videos, jobs, and provider keys stay on your computer by default.
-- External AI features send only the required request and credential directly to the provider you choose.
-- The project does not operate an intermediary server or a remote self-update service.
-- Manual publish packages do not log in or upload automatically. After the cuts change, render the video again before you make a package, segments or a publish draft; files made from the earlier video stay in the job folder and are listed separately under Downloads.
-- You are responsible for the rights to process and publish your media.
+- Videos, jobs, and provider API keys stay on your computer by default.
+- External AI features send only the necessary data and credentials directly to the provider you choose.
+- This project does not run a relay server or a remote auto-updater.
+- Manual publish packages never log in or upload automatically. After changing your cuts, render the video again before creating publish packages, platform segments, or drafts; files from an earlier render stay in the job folder and are listed separately under Downloads.
+- You are responsible for ensuring you have the rights to process and publish your media.
 
-Report security issues privately as described in [SECURITY.md](SECURITY.md).
+Please report security vulnerabilities privately following [SECURITY.md](SECURITY.md).
 
 ## License
 
-Video Automation is available under the [MIT License](LICENSE). Third-party tools, models, fonts, and APIs may have separate terms; see [NOTICE](NOTICE).
+Video Automation is released under the [MIT License](LICENSE). Third-party tools, models, fonts, and APIs may have their own licenses—see [NOTICE](NOTICE).
