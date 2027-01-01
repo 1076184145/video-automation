@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/review-markers]
     paths-ignore:
       - "README.md"
       - "README.zh-CN.md"
