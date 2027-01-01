@@ -28,6 +28,7 @@ import {
 } from "./stage-path.js";
 import { FLOW_EDIT, FLOW_FINISH, finishOfRough, jobFlow } from "./flow.js";
 import { renderTimeline } from "./timeline.js";
+import { createReviewMarkerController } from "./review-markers.js";
 import { showToast } from "./toast.js";
 import { errorState, loadingState } from "./ui-states.js";
 import { fileMap, formatTime, isTerminal, jobName as nameOfJob } from "./utils.js";
@@ -77,7 +78,8 @@ export async function renderJobDetail(match, { signal } = {}) {
   let disposed = false;
   let loadVersion = 0;
   const actionCleanups = [];
-  const hasUnsavedChanges = () => isEditingClips || isEditingTranscript;
+  const reviewMarkers = createReviewMarkerController(app, name);
+  const hasUnsavedChanges = () => isEditingClips || isEditingTranscript || reviewMarkers.dirty();
 
   app.innerHTML = loadingState(t("common.loading"));
 
@@ -125,6 +127,11 @@ export async function renderJobDetail(match, { signal } = {}) {
   };
   app.addEventListener("input", markEditing, true);
   app.addEventListener("change", markEditing, true);
+  const openFinalReview = (event) => {
+    const entry = event.target?.closest?.("[data-review-final]");
+    if (entry && app.contains(entry)) reviewMarkers.open(name, "final.mp4", entry);
+  };
+  app.addEventListener("click", openFinalReview);
 
   // The page listens while it is visible, also when the job is finished and idle: a render started
   // outside this page must lock Save transcript and update the badge (see isIdleFinishedJobEvent).
@@ -209,6 +216,7 @@ export async function renderJobDetail(match, { signal } = {}) {
   document.addEventListener("click", guardNavigation, true);
 
   const handleKeydown = (event) => {
+    if (reviewMarkers.handleKeydown(event)) return;
     if (!event.defaultPrevented && !event.altKey && (event.ctrlKey || event.metaKey) && event.key?.toLowerCase?.() === "z") {
       const body = document.getElementById("clip-editor-body");
       if (body && !event.target?.closest?.(".transcript-editor")) {
@@ -648,6 +656,7 @@ export async function renderJobDetail(match, { signal } = {}) {
         staged: Boolean(stageFlow),
       });
       renderStageSection(job, files, payload);
+      reviewMarkers.bindEntry(app.querySelector("#section-preview"), name, selectPreviewName(files));
       refreshPreviewLocator();
       showTranscriptSaveState(job.transcript_save);
       if (cutsDraft) setClipEditing(true);
@@ -783,6 +792,10 @@ export async function renderJobDetail(match, { signal } = {}) {
     const slot = target.querySelector("[data-stage-media-slot]");
     const media = slot ? stageMediaElement(job, files) : null;
     if (slot && media && media.parentElement !== slot) slot.replaceChildren(media);
+    if (slot && media) {
+      const reviewFile = stageStep === FLOW_FINISH && files.has("final.mp4") ? "final.mp4" : stageMediaFile(stageStep, files);
+      reviewMarkers.bindEntry(slot, nameOfJob(job), reviewFile, reviewFile === "final.mp4");
+    }
     if (slot && !media && !slot.querySelector(".stage-media-empty")) {
       slot.innerHTML = `<div class="stage-media-empty">${t("job.no_preview")}</div>`;
     }
@@ -834,6 +847,7 @@ export async function renderJobDetail(match, { signal } = {}) {
   }, 10000);
   return () => {
     disposed = true;
+    reviewMarkers.dispose();
     loadVersion += 1;
     stopEvents();
     clearTimeout(resizeTimer);
@@ -847,6 +861,7 @@ export async function renderJobDetail(match, { signal } = {}) {
     document.removeEventListener("keydown", handleKeydown);
     app.removeEventListener("input", markEditing, true);
     app.removeEventListener("change", markEditing, true);
+    app.removeEventListener("click", openFinalReview);
     app.removeEventListener("focusout", handleStageFocusOut);
     app.removeEventListener("toggle", handleStageToggle, true);
     stageMedia?.querySelector("video")?.pause();

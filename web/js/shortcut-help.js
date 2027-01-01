@@ -92,6 +92,8 @@ function shortcutRows() {
   const mod = navigator.platform.toLowerCase().includes("mac") ? "Cmd" : "Ctrl";
   return [
     [["Space"], t("shortcuts.play_pause")],
+    [["M"], t("review_markers.add") + " · " + t("review_markers.title")],
+    [[mod, "Enter"], t("review_markers.save")],
     [["Left", "Right"], t("shortcuts.seek")],
     [["["], t("shortcuts.mark_in")],
     [["]"], t("shortcuts.mark_out")],

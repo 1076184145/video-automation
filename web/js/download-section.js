@@ -86,6 +86,7 @@ function link(jobName, files, name, primary = false) {
   const localPath = info?.path || "";
   return `<span class="download-segment" data-motion-item data-motion-key="download:${escapeHtml(name)}">
     <a class="button download-link ${fileKind(name)} ${primary ? "primary" : ""}" download href="${API.jobFileUrl(jobName, name, true)}">${fileIcon(name)} ${t("common.download")} ${escapeHtml(name)}</a>
+    ${primary && name === "final.mp4" ? `<button class="button compact-button" type="button" data-review-final>${t("review_markers.enter")}</button>` : ""}
     ${localPath ? `<button class="button copy-path-button" type="button" data-copy-path="${escapeHtml(localPath)}" title="${t("common.copy_path")}" aria-label="${t("common.copy_path")}">${t("common.copy")}</button>` : ""}
   </span>`;
 }
