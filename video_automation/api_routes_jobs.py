@@ -242,6 +242,62 @@ class JobRoutes:
         self._add_file_capabilities(job.job_dir.name, payload["files"])
         self._json(payload)
 
+    def _review_job_dir(self, matched: RouteMatch) -> Path | None:
+        job_dir = self._safe_job_dir(matched.params.get("job_name", ""))
+        if job_dir is not None and load_job(job_dir / "job.json") is None:
+            self._json({"error": "job not found"}, status=404)
+            return None
+        return job_dir
+
+    def _review_response(self, matched: RouteMatch, operation: str, payload: dict) -> None:
+        from .review_markers import ReviewError, mutate_review, read_review_snapshot, require_snapshot_current
+
+        job_dir = self._review_job_dir(matched)
+        if job_dir is None:
+            return
+        settings = self.api_context.settings
+        try:
+            with job_save_lock(job_dir):
+                if load_job(job_dir / "job.json") is None:
+                    raise ReviewError("review_job_missing", "The job no longer exists.", 404)
+                if operation == "get":
+                    result = read_review_snapshot(settings, job_dir, payload.get("video"))
+                elif operation == "mutate":
+                    result = mutate_review(settings, job_dir, payload)
+                else:
+                    from .review_export import export_review_markers
+
+                    video_name = payload.get("video")
+                    snapshot = read_review_snapshot(settings, job_dir, video_name)
+                    expected, version = payload.get("expected_revision"), payload.get("video_version")
+                    require_snapshot_current(snapshot, expected, version)
+                    result = export_review_markers(settings, job_dir, video_name, snapshot,
+                                                   expected_revision=expected, video_version=version)
+        except ReviewError as exc:
+            self._json(structured_error(exc.code, str(exc)), status=exc.status)
+            return
+        except (OSError, RuntimeError, ValueError):
+            # Do not expose command output, absolute paths or damaged document data.
+            self._json(structured_error("review_unavailable", "The review operation could not be completed safely."), status=409)
+            return
+        self._json(result)
+
+    def _route_get_review_markers(self, matched: RouteMatch, query: str) -> None:
+        from urllib.parse import parse_qs
+
+        videos = parse_qs(query, keep_blank_values=True).get("video", [])
+        self._review_response(matched, "get", {"video": videos[0] if len(videos) == 1 else None})
+
+    def _route_mutate_review_markers(self, matched: RouteMatch, _query: str) -> None:
+        payload = self._read_json()
+        if payload is not None:
+            self._review_response(matched, "mutate", payload)
+
+    def _route_export_review_markers(self, matched: RouteMatch, _query: str) -> None:
+        payload = self._read_json()
+        if payload is not None:
+            self._review_response(matched, "export", payload)
+
     def _route_get_job_cuts(self, matched: RouteMatch, _query: str) -> None:
         job_dir = self._safe_job_dir(matched.params.get("job_name", ""))
         if job_dir is None:
