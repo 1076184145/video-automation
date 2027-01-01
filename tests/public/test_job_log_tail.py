@@ -6,7 +6,7 @@ import os
 import re
 import threading
 from dataclasses import replace
-from http.client import HTTPConnection
+from auth_test_support import AuthenticatedConnection
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from urllib.parse import urlencode
@@ -34,7 +34,7 @@ def server(settings):
 @pytest.fixture
 def get(server):
     def send(path, headers=None):
-        connection = HTTPConnection(*server.server_address, timeout=5)
+        connection = AuthenticatedConnection(server, timeout=5)
         try:
             connection.request("GET", path, headers=headers or {})
             response = connection.getresponse()
@@ -224,7 +224,7 @@ def test_the_identity_is_opaque_and_names_the_file_that_was_read(follow, log, mo
     rotate(log, b"new log\n")
     open_file = Path.open
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "open", lambda path, *args: open_file(path.with_name("job.log.1"), *args))
+        patch.setattr(Path, "open", lambda path, *args, **kwargs: open_file(path.with_name("job.log.1") if path == log else path, *args, **kwargs))
         assert follow.poll() == (False, b"")
         assert follow.log_id == old_id
     assert follow.poll() == (True, b"new log\n")
@@ -358,27 +358,30 @@ def test_a_log_link_out_of_the_job_folder_is_rejected(get, link_log, tmp_path, r
     assert "x-log-size" not in headers
 
 
-def test_a_log_link_inside_the_job_folder_is_served(get, log, link_log):
+def test_a_log_link_inside_the_job_folder_is_rejected_before_following(get, log, link_log):
+    # Even an apparently internal alias is no longer accepted: its target may
+    # be a junction/network path, and normal logs are always regular files.
     target = log.with_name("job.20261218.log")
     target.write_bytes(b"linked\n")
     link_log(target)
-    assert tail(get) == (0, 7, True, b"linked\n")
+    assert get("/jobs/job-log-tail/log")[0] == 400
+    assert target.read_bytes() == b"linked\n"
     target.unlink()
-    assert get("/jobs/job-log-tail/log")[0] == 404
+    assert get("/jobs/job-log-tail/log")[0] == 400
 
 
 @pytest.mark.parametrize("error", [OSError, RuntimeError, ValueError])
 @pytest.mark.parametrize("route", ["/log", "/files/job.log"])
-def test_a_log_path_that_cannot_be_resolved_is_rejected(get, log, monkeypatch, route, error):
-    """A link loop, for example. The client gets an answer, not a dropped connection."""
-    resolve = Path.resolve
+def test_a_log_path_that_cannot_be_checked_is_rejected(get, log, monkeypatch, route, error):
+    """The no-follow check fails: the client gets an answer without following a target."""
+    lstat = Path.lstat
 
-    def fail_for_the_log(path, strict=False):
+    def fail_for_the_log(path, *args, **kwargs):
         if path.name == "job.log":
-            raise error("cannot resolve")
-        return resolve(path, strict)
+            raise error("cannot check")
+        return lstat(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "resolve", fail_for_the_log)
+    monkeypatch.setattr(Path, "lstat", fail_for_the_log)
     status, _, body = get("/jobs/job-log-tail" + route)
     assert (status, json.loads(body)) == (400, {"error": "invalid file"})
 

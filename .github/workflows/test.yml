@@ -15,7 +15,7 @@ permissions:
 
 # The full test suite is kept outside the repository; tests/public is the tracked, self-contained
 # behavior suite (no keys, credentials or media). Every check here uses tracked files only.
-# auto-version.yml runs after this workflow succeeds on main; keep the workflow name "Tests".
+# A manual batch release requires a successful Tests run for the exact main commit.
 jobs:
   test:
     name: Tests (${{ matrix.target.os }}, ${{ matrix.backend }}, shard ${{ matrix.target.shard }})
@@ -38,11 +38,13 @@ jobs:
       PYTEST_ADDOPTS: >-
         --num-shards=${{ matrix.target.total }} --shard-id=${{ matrix.target.shard }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.11"
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: "24.22.1"
       - name: Install check dependencies

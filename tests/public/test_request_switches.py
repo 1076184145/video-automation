@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import threading
 from dataclasses import replace
-from http.client import HTTPConnection
+from auth_test_support import AuthenticatedConnection
 from pathlib import Path
 
 import pytest
@@ -33,7 +33,7 @@ def request_api(settings):
     thread.start()
 
     def request(route, payload):
-        client = HTTPConnection(*server.server_address, timeout=10)
+        client = AuthenticatedConnection(server, timeout=10)
         try:
             client.request("POST", route, json.dumps(payload), {"Content-Type": "application/json"})
             response = client.getresponse()
@@ -186,6 +186,7 @@ def test_a_highlight_cut_with_an_invalid_switch_is_not_made(settings, request_ap
 def installer(settings, monkeypatch) -> list[list[str]]:
     started: list[list[str]] = []
     monkeypatch.setattr(api_routes_system, "run_tools_install", lambda settings, command: started.append(command))
+    monkeypatch.setattr(api_routes_system, "trusted_windows_powershell", lambda: r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
     (Path(settings.root) / "tools").mkdir(parents=True, exist_ok=True)
     (Path(settings.root) / "tools" / "install_desktop_tools.ps1").write_text("# never run in a test\n", encoding="utf-8")
     before = tools_install_snapshot()["status"]
@@ -199,9 +200,12 @@ def test_the_tool_install_refuses_an_invalid_switch(request_api, installer):
             status, body = request_api("/health/install-tools", {"install_ffmpeg": True, name: value})
             assert (status, body["error"]) == (400, f"{name} must be true, false or null")
     assert installer == []
+    assert request_api("/health/install-tools", {"install_ffmpeg": True, "force": True})[0] == 403
+    assert installer == []
     assert request_api("/health/install-tools", {"install_ffmpeg": True, "force": False})[0] == 202
     for _ in range(100):
         if installer:
             break
         threading.Event().wait(0.02)
     assert installer and "-Force" not in installer[0]
+    assert installer[0][0] == r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"

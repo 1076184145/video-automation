@@ -138,8 +138,8 @@ web/
 ## CI Workflows
 
 - `.github/workflows/test.yml` (workflow "Tests") checks Ubuntu and Windows with Python 3.11 and Node 24. On each OS the native and fallback suites run independently. Each suite uses one job on Ubuntu and four test shards on Windows. Each job runs its share of `tests/public` with one pytest process and `VA_TESTS_FORBID_SKIPS=1`. Native jobs build and import the extension and include native/Python parity tests. Fallback jobs verify that the extension is absent and run `-m "not native"`. The first shard on each OS also smoke-tests the modules, CLI and local API (native) or runs pinned Ruff, byte compilation and frontend syntax checks (fallback). Only `tests/public` is tracked and the rest of `tests/` stays local.
-- `.github/workflows/auto-version.yml`: runs after successful main-branch Tests, verifies the tested commit is still current, then updates the version and dispatches the release build.
-- `.github/workflows/release.yml`: builds and publishes the Windows desktop release.
+- Merging pull requests does not bump the version, create tags, or publish desktop packages. The Windows package verification workflow builds and retains artifacts for reviewed PRs and main commits without release permissions.
+- `.github/workflows/release.yml`: a maintainer manually publishes a separately selected, verified release tag. The release consumes the successful build artifact for the exact tested main commit and refuses to overwrite existing releases. See [Release policy](RELEASE_POLICY.md).
 
 ## Examples
 

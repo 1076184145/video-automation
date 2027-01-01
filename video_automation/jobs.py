@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import stat
 import threading
 import time
 import uuid
@@ -11,7 +12,7 @@ from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from .config import Settings
@@ -19,6 +20,7 @@ from .error_advisor import advise_error
 from .events import publish_event
 from .io_utils import write_json_atomic
 from .pipeline_spec import PIPELINE_STAGE_SPECS
+from .path_security import checked_local_directory, checked_local_source, local_absolute_path, nofollow_stat, regular_file
 from .resources import CrossProcessFileLock
 
 
@@ -263,22 +265,18 @@ def find_existing_job(
     its own job even when another flow used the file since, and an edit brought back for a regenerated rough cut
     never gets the earlier rough cut's finish.
     """
-    if not settings.jobs_dir.exists():
+    try:
+        root = checked_local_directory(settings.jobs_dir)
+    except (OSError, ValueError):
         return None
-    source_text = str(source_path.resolve())
+    source_text = str(checked_local_source(source_path))
     wanted = (flow_id, flow_stage, parent_job) if flow_id else (None, None, None)
-    for state_path in sorted(settings.jobs_dir.glob("*/job.json"), reverse=True):
-        if state_path.parent.name.startswith("."):
+    for entry in sorted(root.iterdir(), reverse=True):
+        directory = safe_job_dir(root, entry.name)
+        job = load_job(directory / "job.json") if directory is not None else None
+        if job is None or str(job.source_path) != source_text:
             continue
-        try:
-            data = json.loads(state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(data, dict) or data.get("source_path") != source_text:
-            continue
-        stored = stored_flow_fields(data)
-        if (stored["flow_id"], stored["flow_stage"], stored["parent_job"]) == wanted:
-            job = _job_from_state(state_path, data, stored)
+        if (job.flow_id, job.flow_stage, job.parent_job) == wanted:
             if accept is None or accept(job):
                 return job
     return None
@@ -340,18 +338,69 @@ def flow_job_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return {**payload, "unattended_highlights": False}
 
 
-def safe_job_dir(jobs_dir: Path, job_name: str) -> Path | None:
-    """Resolve ``job_name`` underneath ``jobs_dir``.
+def _valid_path_component(name: str) -> bool:
+    """Accept one portable filename component, not path syntax from any OS."""
+    return (
+        bool(name)
+        and name not in {".", ".."}
+        and not name.endswith((".", " "))
+        and not any(char in '/\\:<>"|?*%' or ord(char) < 32 or ord(char) == 127 for char in name)
+        and not PureWindowsPath(name).is_reserved()
+    )
 
-    Route parameters arrive percent-decoded after path matching, so a name
-    such as ``..%2F..%2Foutside`` becomes a real traversal once unquoted.
-    Returns None when the resolved directory escapes ``jobs_dir``; callers
-    must treat None as a rejected request, never fall back to the raw name.
+
+def valid_job_name(job_name: str) -> bool:
+    """Validate an opaque directory name before any filesystem access.
+
+    Generated names can contain Unicode letters, digits, hyphens and underscores.
+    Preserve portable names from earlier jobs too, but never aliases, hidden jobs,
+    Windows drive/device paths, separators or encoded path syntax.
     """
+    return (
+        isinstance(job_name, str)
+        and 0 < len(job_name) <= 255
+        and not job_name.lstrip().startswith(".")
+        and not job_name.startswith(" ")
+        and _valid_path_component(job_name)
+    )
+
+
+def valid_relative_file_path(filename: str) -> bool:
+    """Validate slash-separated relative file paths before any resolve/stat.
+
+    Nested export files are legitimate. Empty, dot and dot-dot components,
+    Windows separators/drive qualifiers and device names are not.
+    """
+    return isinstance(filename, str) and all(_valid_path_component(part) for part in filename.split("/"))
+
+
+def safe_job_dir(jobs_dir: Path, job_name: str) -> Path | None:
+    """Resolve one opaque job name underneath jobs_dir; never resolve a bad input.
+
+    Route parameters arrive percent-decoded after path matching. Lexical validation
+    precedes filesystem access, so neither UNC paths nor traversal are probed.
+    The resolved job directory must be the intended direct child, not a link to
+    a different directory. Callers must not fall back to an unvalidated name.
+    """
+    if not valid_job_name(job_name):
+        return None
     try:
-        base = Path(jobs_dir).resolve()
-        job_dir = (base / job_name).resolve()
-        job_dir.relative_to(base)
+        base = local_absolute_path(Path(jobs_dir))
+        try:
+            base = checked_local_directory(base)
+        except FileNotFoundError:
+            # Not-yet-created jobs root: callers will report a missing job.
+            pass
+        candidate = base / job_name
+        # lstat inspects the directory entry rather than its target. Do not follow
+        # a job alias (including a Windows junction/reparse point) to another path.
+        try:
+            entry = nofollow_stat(candidate)
+            if not stat.S_ISDIR(entry.st_mode):
+                return None
+        except FileNotFoundError:
+            pass
+        job_dir = candidate
     except (OSError, ValueError, RuntimeError):
         return None
     return job_dir
@@ -359,6 +408,8 @@ def safe_job_dir(jobs_dir: Path, job_name: str) -> Path | None:
 
 def load_job(state_path: Path) -> Job | None:
     try:
+        if not stat.S_ISDIR(nofollow_stat(state_path.parent).st_mode) or not regular_file(state_path):
+            return None
         data = json.loads(_read_state(state_path))
     except (OSError, ValueError):
         return None
@@ -414,12 +465,15 @@ def _job_from_state(state_path: Path, data: dict[str, Any], flow: dict[str, Any]
 
 
 def list_jobs(settings: Settings) -> list[Job]:
-    if not settings.jobs_dir.exists():
+    try:
+        root = checked_local_directory(settings.jobs_dir)
+    except (OSError, ValueError):
         return []
     jobs = [
         job
-        for path in settings.jobs_dir.glob("*/job.json")
-        if not path.parent.name.startswith(".") and (job := load_job(path))
+        for path in root.iterdir()
+        if (directory := safe_job_dir(root, path.name)) is not None
+        and (job := load_job(directory / "job.json")) is not None
     ]
     return sorted(jobs, key=lambda job: job.updated_at, reverse=True)
 
@@ -473,7 +527,7 @@ def create_job(
     parent_job: str | None = None,
     accept: Callable[[Job], bool] | None = None,
 ) -> Job:
-    resolved = normalize_source_path(source_path).resolve()
+    resolved = checked_local_source(normalize_source_path(source_path))
     with job_creation_lock(settings.jobs_dir):
         if not force:
             existing = find_existing_job(

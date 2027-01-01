@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import shutil
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -8,6 +7,8 @@ from typing import Any
 
 from .config import Settings
 from .io_utils import read_json_file
+from .jobs import load_job, safe_job_dir
+from .path_security import checked_local_directory, has_linklike_entries, regular_file, nofollow_stat, walk_regular_files
 from .video_check import is_unfinished
 
 
@@ -34,8 +35,9 @@ def cleanup_jobs(
     skipped: list[dict[str, Any]] = []
     candidates: list[str] = []
     reclaimed_bytes = 0
-    jobs_dir = Path(settings.jobs_dir)
-    if not jobs_dir.is_dir():
+    try:
+        jobs_dir = checked_local_directory(settings.jobs_dir)
+    except (OSError, ValueError):
         return _cleanup_result(
             dry_run=dry_run,
             days=int(days),
@@ -47,8 +49,13 @@ def cleanup_jobs(
             reclaimed_bytes=0,
         )
 
-    for job_dir in sorted(jobs_dir.iterdir(), key=lambda path: path.name.lower()):
-        if not job_dir.is_dir() or job_dir.is_symlink() or job_dir.name.startswith("."):
+    for entry in sorted(jobs_dir.iterdir(), key=lambda path: path.name.lower()):
+        job_dir = safe_job_dir(jobs_dir, entry.name)
+        if job_dir is None or load_job(job_dir / "job.json") is None:
+            continue
+        # Don't descend into or remove a tree containing a junction/reparse point.
+        if has_linklike_entries(job_dir, recursive=True):
+            skipped.append({"job_dir": str(job_dir), "reason": "unsafe_link_or_reparse_point"})
             continue
         state = read_json_file(job_dir / "job.json")
         status = str(state.get("status") or "").strip().lower() if isinstance(state, dict) else ""
@@ -128,9 +135,7 @@ def _cleanup_result(
 
 def _intermediate_paths(job_dir: Path) -> list[Path]:
     paths: list[Path] = []
-    for path in job_dir.rglob("*"):
-        if path.is_symlink() or not path.is_file():
-            continue
+    for path in walk_regular_files(job_dir):
         name = path.name.lower()
         if name in INTERMEDIATE_FILE_NAMES or _is_temporary_name(name) or is_unfinished(path.relative_to(job_dir).as_posix()):
             paths.append(path)
@@ -156,24 +161,17 @@ def _remove_path(path: Path) -> None:
 
 
 def _path_size(path: Path) -> int:
-    if path.is_symlink():
-        return 0
-    if path.is_file():
+    if regular_file(path):
         try:
-            return int(path.stat().st_size)
-        except OSError:
+            return int(nofollow_stat(path).st_size)
+        except (OSError, ValueError):
             return 0
     total = 0
-    for root, directories, files in os.walk(path, followlinks=False):
-        directories[:] = [name for name in directories if not (Path(root) / name).is_symlink()]
-        for name in files:
-            file_path = Path(root) / name
-            if file_path.is_symlink():
-                continue
-            try:
-                total += int(file_path.stat().st_size)
-            except OSError:
-                continue
+    for file_path in walk_regular_files(path):
+        try:
+            total += int(nofollow_stat(file_path).st_size)
+        except (OSError, ValueError):
+            continue
     return total
 
 

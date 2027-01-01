@@ -47,7 +47,7 @@ def get(settings, video, monkeypatch):
 
     def get(range_header: str | None = None, name: str = "final.mp4", query: str = "") -> tuple[int, dict[str, str], bytes]:
         # Read as it comes, so that a second answer on the same connection or a short one is seen.
-        lines = [f"GET /jobs/{video.parent.name}/files/{name}{query} HTTP/1.1", f"Host: 127.0.0.1:{server.server_port}", "Connection: close"]
+        lines = [f"GET /jobs/{video.parent.name}/files/{name}{query} HTTP/1.1", f"Host: 127.0.0.1:{server.server_port}", f"Authorization: Bearer {server.session_token}", "Connection: close"]
         with socket.create_connection(server.server_address, timeout=15) as client:
             client.sendall("\r\n".join([*lines, *([f"Range: {range_header}"] if range_header else []), "", ""]).encode())
             answer = b""
@@ -57,7 +57,7 @@ def get(settings, video, monkeypatch):
         status, *headers = head.decode("latin-1").split("\r\n")
         return int(status.split()[1]) if status else 0, {k.lower(): v for k, v in (line.split(": ", 1) for line in headers)}, body
 
-    get.errors, get.address = errors, server.server_address
+    get.errors, get.address, get.token = errors, server.server_address, server.session_token
     yield get
     server.shutdown()
     server.server_close()
@@ -105,24 +105,26 @@ def test_a_video_moved_before_the_answer_begins_is_a_missing_file_until_it_is_ba
 
 
 def test_a_video_moved_while_it_is_looked_up_is_not_a_bad_path(get, video, monkeypatch):
-    plain, aside, looked = Path.resolve, video.parent.parent / "aside.mp4", []
+    plain, aside, looked = Path.lstat, video.parent.parent / "aside.mp4", []
 
-    def resolve(self: Path, *args: Any, **kwargs: Any) -> Path:
-        if self != video:
-            return plain(self, *args, **kwargs)
-        looked.append(self)
-        if len(looked) == 1:
-            os.replace(video, aside)
-            return aside  # Windows says where the file is now
+    def lstat(self: Path, *args: Any, **kwargs: Any):
+        if self == video:
+            looked.append(self)
+            if len(looked) == 1:
+                os.replace(video, aside)
         return plain(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(Path, "lstat", lstat)
     status, _, body = get()
     assert (status, json.loads(body)) == (404, {"error": "file not found"})
     looked.clear()
-    monkeypatch.setattr(Path, "resolve", lambda self, *args, **kwargs: (looked.append(self), aside)[1] if self == video else plain(self, *args, **kwargs))
+    # The new boundary refuses linklike entries without resolving even a target
+    # inside the job. Simulate a Windows reparse point without touching a link.
+    import stat
+    from types import SimpleNamespace
+    monkeypatch.setattr(Path, "lstat", lambda self, *args, **kwargs: (looked.append(self), SimpleNamespace(st_mode=stat.S_IFREG, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT))[1] if self == video else plain(self, *args, **kwargs))
     status, _, body = get()
-    assert (status, json.loads(body), len(looked)) == (400, {"error": "invalid file"}, 3), "a link that leads out of the job"
+    assert (status, json.loads(body), len(looked)) == (400, {"error": "invalid file"}, 1)
 
 
 @RANGES
@@ -218,7 +220,7 @@ def test_nothing_holds_a_video_that_a_client_reads_slowly(get, video):
     """On Windows an open file cannot be moved. A player that is paused keeps its connection, but not the file."""
     video.write_bytes(bytes(40 * 1024 * 1024))  # more than the connection takes in at once
     with socket.create_connection(get.address, timeout=15) as player:
-        player.sendall(f"GET /jobs/{video.parent.name}/files/final.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{get.address[1]}\r\n\r\n".encode())
+        player.sendall(f"GET /jobs/{video.parent.name}/files/final.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{get.address[1]}\r\nAuthorization: Bearer {get.token}\r\n\r\n".encode())
         assert b" 200 " in player.recv(4096)
         time.sleep(0.3)
         os.replace(video, video.with_name("aside.mp4"))

@@ -16,7 +16,7 @@ import os
 import re
 import threading
 from dataclasses import replace
-from http.client import HTTPConnection
+from auth_test_support import AuthenticatedConnection
 from pathlib import Path
 from subprocess import CompletedProcess
 from typing import Any
@@ -115,7 +115,7 @@ def api(settings):
     thread.start()
 
     def call(job, language: str) -> tuple[int, Any]:
-        client = HTTPConnection(*server.server_address, timeout=10)
+        client = AuthenticatedConnection(server, timeout=10)
         try:
             body = json.dumps({"target_language": language})
             client.request("POST", f"/jobs/{job.job_dir.name}/subtitles/render-translated", body, {"Content-Type": "application/json"})
@@ -412,7 +412,7 @@ def test_a_job_pinned_to_the_cpu_renders_its_translation_on_the_cpu(settings, jo
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     try:
-        client = HTTPConnection(*server.server_address, timeout=10)
+        client = AuthenticatedConnection(server, timeout=10)
         client.request("POST", f"/jobs/{job.job_dir.name}/subtitles/render-translated", '{"target_language": "en"}', {"Content-Type": "application/json"})
         assert client.getresponse().status == 202
         client.close()

@@ -1,22 +1,29 @@
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import re
 import socket
+import ssl
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from ..credentials import CredentialStore
 from ..provider_errors import (
     ProviderRequestError,
     provider_http_error,
     provider_network_error,
+    read_provider_error,
+    MAX_TEXT_PROVIDER_RESPONSE_BYTES,
 )
+
+
+from ..url_security import provider_origin
 
 
 class _NoRedirectHandler(HTTPRedirectHandler):
@@ -25,12 +32,21 @@ class _NoRedirectHandler(HTTPRedirectHandler):
 
 
 def _origin(url: str) -> tuple[str, str, int]:
-    parsed = urlsplit(url)
-    scheme = parsed.scheme.lower()
-    hostname = (parsed.hostname or "").lower()
-    if scheme not in {"http", "https"} or not hostname or parsed.username or parsed.password:
-        raise ValueError("Bilibili URL must be an HTTP(S) URL without embedded credentials")
-    return scheme, hostname, parsed.port or (443 if scheme == "https" else 80)
+    return provider_origin(url)
+
+
+class _PinnedUploadConnection(http.client.HTTPSConnection):
+    def __init__(self, host: str, port: int, address: str, timeout: float):
+        super().__init__(host, port, timeout=timeout, context=ssl.create_default_context())
+        self.address = address
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self.address, self.port), self.timeout, self.source_address)
+        try:
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
 
 
 class BilibiliHttpTransport:
@@ -53,9 +69,11 @@ class BilibiliHttpTransport:
         if not self.base_url.strip("/") or missing:
             raise ValueError(f"Bilibili transport configuration is incomplete: {', '.join(missing)}")
         self.base_origin = _origin(self.base_url)
+        self._default_request = request is None
         self.request = request or self._request_json
         self.resolve = resolve or socket.getaddrinfo
-        self.opener = build_opener(_NoRedirectHandler)
+        handlers = [ProxyHandler({}), _NoRedirectHandler] if self.base_origin[0] == "http" else [_NoRedirectHandler]
+        self.opener = build_opener(*handlers)
         self.timeout = max(1.0, float(timeout))
 
     def validate(self, token: str, client_id: str) -> dict[str, Any]:
@@ -94,12 +112,14 @@ class BilibiliHttpTransport:
         except ValueError as exc:
             raise RuntimeError("Bilibili upload URL must be HTTP(S)") from exc
         same_origin = self.base_origin == upload_origin
-        if not same_origin:
-            self._validate_public_upload_url(upload_url)
+        addresses = self._validate_public_upload_url(upload_url) if not same_origin else []
         headers = self._headers(token, include_authorization=same_origin)
         headers["Content-Type"] = "application/octet-stream"
         headers["Content-Range"] = f"bytes {offset}-{offset + len(chunk) - 1}/{total_bytes}"
-        result = self.request("PUT", upload_url, headers, bytes(chunk))
+        if addresses and self._default_request:
+            result = self._request_pinned_upload(upload_url, headers, bytes(chunk), addresses[0])
+        else:
+            result = self.request("PUT", upload_url, headers, bytes(chunk))
         return int(result.get("next_offset", offset + len(chunk)))
 
     def complete_upload(self, token: str, session: dict[str, Any]) -> dict[str, Any]:
@@ -137,7 +157,7 @@ class BilibiliHttpTransport:
         body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
         return self.request(method, url, self._headers(token), body)
 
-    def _validate_public_upload_url(self, url: str) -> None:
+    def _validate_public_upload_url(self, url: str) -> list[str]:
         parsed = urlsplit(url)
         if parsed.scheme.lower() != "https" or not parsed.hostname:
             raise RuntimeError("cross-origin Bilibili upload URL must use HTTPS")
@@ -147,13 +167,16 @@ class BilibiliHttpTransport:
             raise RuntimeError("Bilibili upload URL could not be resolved") from exc
         if not addresses:
             raise RuntimeError("Bilibili upload URL could not be resolved")
+        valid = []
         for *_, sockaddr in addresses:
             try:
                 address = ipaddress.ip_address(sockaddr[0])
             except ValueError as exc:
                 raise RuntimeError("Bilibili upload URL returned an invalid address") from exc
-            if not address.is_global:
+            if not address.is_global or address.is_multicast or address.is_reserved or address.is_unspecified:
                 raise RuntimeError("cross-origin Bilibili upload URL must resolve to a public address")
+            valid.append(str(address))
+        return valid
 
     @staticmethod
     def _headers(token: str, *, include_authorization: bool = True) -> dict[str, str]:
@@ -165,48 +188,56 @@ class BilibiliHttpTransport:
             headers["Authorization"] = f"Bearer {token}"
         return headers
 
-    def _request_json(
-        self, method: str, url: str, headers: dict[str, str], body: bytes | None
-    ) -> dict[str, Any]:
+    @staticmethod
+    def _parse_response(raw: bytes) -> dict[str, Any]:
+        if len(raw) > MAX_TEXT_PROVIDER_RESPONSE_BYTES:
+            raise ProviderRequestError("Bilibili", "API request", "response_invalid", "API response exceeds 2 MiB.")
+        try:
+            payload = json.loads(raw.decode("utf-8") or "{}")
+        except (ValueError, RecursionError):
+            raise ProviderRequestError(
+                "Bilibili", "API request", "response_invalid", "The API returned invalid JSON."
+            ) from None
+        if not isinstance(payload, dict):
+            raise ProviderRequestError(
+                "Bilibili", "API request", "response_invalid", "The API returned an invalid response."
+            )
+        return payload
+
+    def _request_json(self, method: str, url: str, headers: dict[str, str], body: bytes | None) -> dict[str, Any]:
         request = Request(url, data=body, headers=headers, method=method)
         try:
             with self.opener.open(request, timeout=self.timeout) as response:
-                raw = response.read()
+                raw = response.read(MAX_TEXT_PROVIDER_RESPONSE_BYTES + 1)
         except HTTPError as exc:
-            try:
-                detail = exc.read().decode("utf-8", errors="replace")
-            except Exception:
-                detail = ""
             raise provider_http_error(
-                "Bilibili",
-                "API request",
-                exc.code,
-                detail,
-                classify_model_errors=False,
-            ) from exc
-        except URLError as exc:
-            raise provider_network_error(
-                "Bilibili",
-                "API request",
-                exc,
-            ) from exc
+                "Bilibili", "API request", exc.code, read_provider_error(exc), classify_model_errors=False,
+            ) from None
+        except (URLError, OSError) as exc:
+            raise provider_network_error("Bilibili", "API request", exc) from None
+        return self._parse_response(raw)
+
+    def _request_pinned_upload(self, url: str, headers: dict[str, str], body: bytes, address: str) -> dict[str, Any]:
+        # CDN URLs are provider-returned, not trusted startup configuration.
+        # Connect to the already validated numeric IP and retain original TLS
+        # hostname verification/SNI, without a second DNS lookup or proxy.
+        parsed = urlsplit(url)
+        connection = _PinnedUploadConnection(parsed.hostname or "", parsed.port or 443, address, self.timeout)
+        target = parsed.path or "/"
+        if parsed.query:
+            target += "?" + parsed.query
         try:
-            payload = json.loads(raw.decode("utf-8") or "{}")
-        except ValueError as exc:
-            raise ProviderRequestError(
-                "Bilibili",
-                "API request",
-                "response_invalid",
-                "The API returned invalid JSON.",
-            ) from exc
-        if not isinstance(payload, dict):
-            raise ProviderRequestError(
-                "Bilibili",
-                "API request",
-                "response_invalid",
-                "The API returned an invalid response.",
-            )
-        return payload
+            connection.request("PUT", target, body=body, headers=headers)
+            response = connection.getresponse()
+            if not 200 <= response.status < 300:
+                # No redirects; error text is only transiently classified.
+                detail = response.read(8192).decode("utf-8", errors="replace")
+                raise provider_http_error("Bilibili", "upload", response.status, detail, classify_model_errors=False)
+            return self._parse_response(response.read(MAX_TEXT_PROVIDER_RESPONSE_BYTES + 1))
+        except (OSError, http.client.HTTPException) as exc:
+            raise provider_network_error("Bilibili", "upload", exc) from None
+        finally:
+            connection.close()
 
 
 # Which attempt of which job it is concerns only this app.
@@ -254,6 +285,12 @@ def _outbound_metadata(payload: dict[str, Any], video_path: Path) -> dict[str, A
     private = _PRIVATE_FOLDERS
     if len(video_path.parts) > 3:  # known, wherever the jobs are kept
         private = rf"(?<![A-Za-z0-9_:/.~\\-])(?i:{re.escape(video_path.parent.as_posix())})/+|{private}"
+        # A sibling-job cover may live under an owner-selected jobs root such
+        # as /workspace or /data, not a conventional home/tmp directory.
+        # Restrict this rule to the known root and file suffix; unrelated web
+        # paths and ordinary slash-separated descriptions remain unchanged.
+        jobs_root = re.escape(video_path.parent.parent.as_posix())
+        private = rf"(?<![A-Za-z0-9_:/.~\\-])(?i:{jobs_root})/+(?:{_WORDS}/+)*(?={_FILE})|{private}"
     pattern = re.compile(rf"(?P<web>{_WEB_ADDRESS})|{private}")
 
     def text(value: str) -> str:

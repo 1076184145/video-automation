@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import secrets
+import sys
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import replace
@@ -44,7 +47,7 @@ from .api_routes_base import CoreHTTPRoutes
 from .api_routes_enhancements import EnhancementRoutes
 from .api_routes_jobs import JobRoutes, recover_interrupted_saves, resume_held_transcript_saves
 from .api_routes_system import SystemRoutes
-from .api_security import require_safe_api_binding
+from .api_security import browser_launch_url, is_loopback_api_host, new_session_token, require_safe_api_binding
 from .api_settings import (
     normalize_env_updates as _normalize_env_updates,
     update_env_file as _update_env_file,
@@ -145,7 +148,33 @@ class AutomationHTTPServer(ThreadingHTTPServer):
         queue_worker: QueueWorkerProcess | None,
     ):
         self.queue_worker = queue_worker
+        self.session_token = new_session_token()
+        # A separate read-only media capability for browser elements that cannot send custom headers.
+        self.stream_capability_key = secrets.token_bytes(32)
+        self._launch_lock = threading.Lock()
+        self._launch_ticket: tuple[str, float] | None = None
         super().__init__(server_address, handler)
+
+    def new_launch_ticket(self) -> str:
+        # A browser command line must never carry the long-lived administrator secret.
+        with self._launch_lock:
+            ticket = secrets.token_urlsafe(32)
+            self._launch_ticket = (ticket, time.monotonic() + 60)
+            return ticket
+
+    def redeem_launch_ticket(self, candidate: str) -> bool:
+        with self._launch_lock:
+            ticket = self._launch_ticket
+            if ticket is None or ticket[1] <= time.monotonic() or not secrets.compare_digest(ticket[0], candidate):
+                return False
+            self._launch_ticket = None
+            return True
+
+    def get_request(self):
+        connection, address = super().get_request()
+        # Bound idle request headers/body and stalled clients; SSE heartbeats arrive every 15 seconds.
+        connection.settimeout(60)
+        return connection, address
 
     def server_close(self) -> None:
         if self.queue_worker is not None:
@@ -165,6 +194,7 @@ def create_server(settings: Settings, *, start_queue_worker: bool = True) -> Thr
     queue_worker = QueueWorkerProcess(settings) if start_queue_worker else None
     server = AutomationHTTPServer((settings.api_host, settings.api_port), handler, queue_worker)
     try:
+        handler.api_context.set_bound_port(server.server_port)
         # Only once this process holds the API port: a process that fails to bind (another API serves these
         # jobs) leaves their saves alone. Both run before the first request is served and the worker starts.
         recover_interrupted_saves(settings)  # before held edits resume, so they start from settled job files
@@ -179,7 +209,20 @@ def create_server(settings: Settings, *, start_queue_worker: bool = True) -> Thr
 
 def serve(settings: Settings) -> None:
     server = create_server(settings)
-    print(f"Video Automation API listening on http://{settings.api_host}:{settings.api_port}", flush=True)
+    host = settings.api_host
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    base = f"http://{host}:{server.server_port}"
+    print(f"Video Automation API listening on {base}", flush=True)
+    if sys.stdout.isatty():
+        if is_loopback_api_host(settings.api_host):
+            print("Open this private session link (do not share):", flush=True)
+            print(browser_launch_url(base, server.session_token), flush=True)
+        else:
+            print("Use your configured HTTPS reverse proxy; private session token (do not share):", flush=True)
+            print(server.session_token, flush=True)
+    else:
+        print("For headless API access, set VIDEO_AUTOMATION_API_TOKEN securely before startup.", flush=True)
     server.serve_forever()
 
 

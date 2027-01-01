@@ -1,3 +1,5 @@
+import { addFileToken, handleSessionUnauthorized, openSessionEvents, registerJobFileTokens, sessionAuthorization, sessionFetch } from "./session-auth.js";
+
 export const API = {
   async getCapabilities(options) {
     return requestJson("/api/v1/capabilities", options);
@@ -128,7 +130,7 @@ export const API = {
     return uploadWithProgress(`/recordings/upload?${query.toString()}`, file, onProgress, options);
   },
   async getJobFile(name, filename, options) {
-    return requestJson(this.jobFileUrl(name, filename), options);
+    return requestJson(`/jobs/${encodeURIComponent(name)}/files/${encodeURIComponent(filename)}`, options);
   },
   async submitJob(payload) {
     return requestJson("/process", {
@@ -257,7 +259,7 @@ export const API = {
     return postJson("/settings/migrate-secrets", {}, 30000);
   },
   openEvents() {
-    return new EventSource("/events");
+    return openSessionEvents();
   },
   /**
    * job.log tail for polling: `offset` asks for the bytes after it; `logId` names the file it counts in, so that a
@@ -275,7 +277,7 @@ export const API = {
     const params = new URLSearchParams();
     if (download) params.set("download", "1");
     if (cacheKey) params.set("v", String(cacheKey));
-    const query = params.toString();
+    const query = addFileToken(params, name, filename).toString();
     return `/jobs/${encodeURIComponent(name)}/files/${encodeURIComponent(filename)}${query ? `?${query}` : ""}`;
   }
 };
@@ -307,12 +309,15 @@ function uploadWithProgress(url, file, onProgress, { signal } = {}) {
     signal?.addEventListener("abort", abortUpload, { once: true });
     xhr.open("POST", url);
     xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
+    const authorization = sessionAuthorization(url);
+    if (authorization) xhr.setRequestHeader("Authorization", authorization);
     xhr.responseType = "json";
     xhr.upload.onprogress = (event) => {
       if (!event.lengthComputable || typeof onProgress !== "function") return;
       onProgress(Math.min(100, Math.max(0, event.loaded / event.total * 100)));
     };
     xhr.onload = finish(() => {
+      if (xhr.status === 401) handleSessionUnauthorized(url, authorization);
       const payload = xhr.response || parseJson(xhr.responseText);
       if (xhr.status >= 200 && xhr.status < 300) {
         if (typeof onProgress === "function") onProgress(100);
@@ -359,7 +364,7 @@ export async function requestJson(url, options = {}) {
       }, timeoutMs);
     }
     try {
-      const response = await fetch(url, { ...fetchOptions, signal: controller.signal });
+      const response = await sessionFetch(url, { ...fetchOptions, signal: controller.signal });
       if (!response.ok) {
         let message = `${response.status} ${response.statusText}`;
         let payload = null;
@@ -373,6 +378,7 @@ export async function requestJson(url, options = {}) {
         throw requestError;
       }
       const payload = await response.json();
+      if (sessionAuthorization(url) && !String(url).includes("/files/")) registerJobFileTokens(payload);
       cleanup(timeout, externalSignal, abortListener);
       return payload;
     } catch (error) {

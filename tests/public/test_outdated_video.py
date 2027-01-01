@@ -13,7 +13,7 @@ import json
 import os
 import threading
 from dataclasses import replace
-from http.client import HTTPConnection
+from auth_test_support import AuthenticatedConnection
 from pathlib import Path
 from typing import Any
 
@@ -95,7 +95,7 @@ def api(settings):
     thread.start()
 
     def call(method: str, path: str, body: Any = None) -> tuple[int, Any]:
-        client = HTTPConnection(*server.server_address, timeout=10)
+        client = AuthenticatedConnection(server, timeout=10)
         try:
             client.request(method, path, None if body is None else json.dumps(body), {"Content-Type": "application/json"})
             response = client.getresponse()

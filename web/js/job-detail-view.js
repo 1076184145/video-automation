@@ -3,6 +3,7 @@ import { renderCovers } from "./cover-panel.js";
 import { renderClips } from "./clip-editor.js";
 import { renderDownloadsSection } from "./download-section.js";
 import { renderJobDetailTabs } from "./detail-tabs.js";
+import { sameMediaResource } from "./session-auth.js";
 import { syncCutAuditionAudio } from "./cut-audition.js";
 import { renderCutEvidence } from "./cut-evidence.js";
 import { renderTimelineLegend, setPreviewOrientation } from "./detail-layout.js";
@@ -288,7 +289,7 @@ export function updateJobDetailView(
           video = previewContainer.querySelector("video");
           setPreviewOrientation(video);
           bindPreview?.(video);
-        } else if (video.getAttribute("src") !== previewUrl) {
+        } else if (!sameMediaResource(video.getAttribute("src"), previewUrl)) {
           video.setAttribute("src", previewUrl);
           video.load();
           setPreviewOrientation(video);
@@ -318,7 +319,7 @@ export function updateJobDetailView(
     : "";
   if (auditionAudio) {
     const auditionStatus = document.querySelector("[data-cut-audition-status]");
-    const changed = (auditionAudio.getAttribute("src") || "") !== auditionUrl;
+    const changed = !sameMediaResource(auditionAudio.getAttribute("src") || "", auditionUrl);
     syncCutAuditionAudio(auditionAudio, auditionUrl, {
       expectedDuration: Number(manifest.duration_seconds || cuts.duration_seconds),
       checkDuration: auditionFile?.name === "audio.wav",

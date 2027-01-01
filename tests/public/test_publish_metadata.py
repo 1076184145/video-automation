@@ -203,3 +203,12 @@ def test_an_interrupted_upload_goes_on_and_is_published_with_the_same_details(pu
     assert platform.chunks == -(-video.stat().st_size // 1024), "no chunk is sent twice"
     assert platform.told() == {"title": "t", "video_path": "final.mp4"}, "one upload is created and gone on with"
     assert str(video.parent) not in platform.everything
+
+
+def test_sibling_job_path_under_custom_root_does_not_leave_machine():
+    video = PurePosixPath("/workspace/private-area/jobs/self/final.mp4")
+    described = "/workspace/private-area/jobs/sibling/a/b.png"
+    ordinary_url = "https://example.org/workspace/private-area/jobs/sibling/a/b.png"
+    payload = {"cover":{"sizes":[{"from":described}]},"description":ordinary_url+" /unrelated/a/b"}
+    sent = _outbound_metadata(payload, video)
+    assert sent == {"cover":{"sizes":[{"from":"b.png"}]},"description":ordinary_url+" /unrelated/a/b"}

@@ -71,18 +71,18 @@ def generate_bgm_mix_plan(settings: Settings, job_dir: Path, *, force: bool = Fa
 
 def generate_webhook_plan(settings: Settings, job_dir: Path, *, force: bool = False) -> dict[str, Any]:
     output_path = job_dir / "webhook_plan.json"
-    if output_path.exists() and not force:
-        cached = read_json_file(output_path)
-        if cached is not None:
-            return cached
+    # This is a plan, not the outbound dispatcher. Never persist the webhook's
+    # credential-bearing URL, including on reuse of an older cached plan.
     payload = {
         "status": "ready" if settings.webhook_url else "not_configured",
-        "url": settings.webhook_url,
+        "webhook_configured": bool(settings.webhook_url),
+        "redacted": True,
         "events": ["job.done", "job.failed", "job.needs_review"],
         "payload_fields": ["job_dir", "source_path", "status", "files"],
         "notes": ["Set WEBHOOK_URL in .env to enable outbound notification in a later execution step."],
     }
-    write_json_atomic(output_path, payload)
+    if force or read_json_file(output_path) != payload:
+        write_json_atomic(output_path, payload)
     return payload
 
 

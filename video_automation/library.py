@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
 from .io_utils import _decode
+from .jobs import load_job, safe_job_dir
 
 
 SCHEMA_VERSION = 2
@@ -349,19 +350,21 @@ class LibraryRepository:
 
     def index_existing_jobs(self, jobs_dir: Path) -> int:
         inserted = 0
-        for state_path in sorted(Path(jobs_dir).glob("*/job.json")):
-            try:
-                state = json.loads(state_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+        if not Path(jobs_dir).is_dir():
+            return 0
+        for entry in sorted(Path(jobs_dir).iterdir()):
+            job_dir = safe_job_dir(Path(jobs_dir), entry.name)
+            job = load_job(job_dir / "job.json") if job_dir is not None else None
+            if job is None:
                 continue
-            job_name = state_path.parent.name
+            job_name = job_dir.name
             if self.index_job(
                 job_name,
-                job_dir=state_path.parent,
-                source_path=str(state.get("source_path") or ""),
-                status=str(state.get("status") or "pending"),
-                created_at=str(state.get("created_at") or _now()),
-                updated_at=str(state.get("updated_at") or _now()),
+                job_dir=job_dir,
+                source_path=str(job.source_path),
+                status=str(job.status or "pending"),
+                created_at=str(job.created_at or _now()),
+                updated_at=str(job.updated_at or _now()),
             ):
                 inserted += 1
         return inserted

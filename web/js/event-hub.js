@@ -1,3 +1,5 @@
+import { API } from "./api.js";
+
 function parsePayload(event) {
   try {
     return JSON.parse(event?.data || "{}");
@@ -6,7 +8,7 @@ function parsePayload(event) {
   }
 }
 
-export function createEventHub(open = () => new EventSource("/events")) {
+export function createEventHub(open = () => API.openEvents()) {
   let source = null;
   const subscribers = new Map();
   const sourceListeners = new Map();

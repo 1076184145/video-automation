@@ -14,7 +14,7 @@ import random
 import threading
 import time
 from dataclasses import replace
-from http.client import HTTPConnection
+from auth_test_support import AuthenticatedConnection
 from types import SimpleNamespace
 from typing import Any
 
@@ -422,7 +422,7 @@ def api(settings, monkeypatch):
             return running[-1][0].RequestHandlerClass.api_context.queue_repository
 
         def call(self, method: str, path: str, payload: Any = None) -> tuple[int, Any]:
-            client = HTTPConnection(*running[-1][0].server_address, timeout=15)
+            client = AuthenticatedConnection(running[-1][0], timeout=15)
             try:
                 client.request(method, path, None if payload is None else json.dumps(payload), {"Content-Type": "application/json"})
                 response = client.getresponse()

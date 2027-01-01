@@ -18,6 +18,9 @@ from datetime import datetime
 from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
+
+from .jobs import valid_relative_file_path
+from .path_security import checked_descendant, regular_file, require_regular_artifacts
 from typing import Any
 
 from .caption_text import Range, _union, covered, covered_parts, to_ms
@@ -26,15 +29,18 @@ from .io_utils import read_json_file, write_json_atomic
 from .kept_text import KeptText
 from .llm_tools import _google_model_url
 from .media import run_command
+from .ai_request_limits import MAX_IMAGE_REQUEST_BYTES, open_limited_ai_url
 from .provider_errors import (
     ProviderRequestError,
     provider_configuration_error,
     provider_error_code,
     provider_http_error,
     provider_network_error,
+    read_provider_error,
+    read_provider_json,
 )
 from .timeline_mapping import _coerce_seconds, kept_clips
-from .url_security import require_http_url
+from .url_security import open_provider_url, require_http_url
 
 
 ASPECT_SPECS = {
@@ -51,6 +57,8 @@ SUPPORTED_COVER_PROVIDERS = {"openai", "openai-compatible", "openrouter", "googl
 COVER_SUMMARY_MAX_CHARS = 240
 COVER_HIGHLIGHTS_MAX_CHARS = 160
 MAX_REMOTE_COVER_IMAGE_BYTES = 20 * 1024 * 1024
+# The UI allows five images. Allow their base64 expansion plus JSON overhead.
+MAX_COVER_PROVIDER_RESPONSE_BYTES = 5 * (4 * ((MAX_REMOTE_COVER_IMAGE_BYTES + 2) // 3)) + 2 * 1024 * 1024
 MAX_REMOTE_COVER_REDIRECTS = 3
 MAX_REMOTE_COVER_TOTAL_SECONDS = 60.0
 MAX_COVER_IMAGE_PIXELS = 40_000_000
@@ -111,7 +119,7 @@ def cover_route_conflict_message(settings: Settings) -> str:
     if host != "api.openai.com":
         return ""
     return (
-        f"COVER_PROVIDER is openrouter but COVER_BASE_URL is the OpenAI address ({base_url}), so cover requests "
+        "COVER_PROVIDER is openrouter but COVER_BASE_URL is the OpenAI address, so cover requests "
         f"would go to OpenAI instead of OpenRouter. Set COVER_BASE_URL to {OPENROUTER_BASE_URL} (or your "
         "OpenRouter-compatible endpoint), or choose a different COVER_PROVIDER."
     )
@@ -416,17 +424,22 @@ def _darken_cover_frame(raw: bytes, factor: float) -> bytes:
 def select_cover(job_dir: Path, *, aspect: str, candidate: str) -> dict[str, Any]:
     if aspect not in ASPECT_SPECS:
         raise RuntimeError(f"unsupported cover aspect: {aspect}")
-    source = (job_dir / Path(candidate).name).resolve()
-    try:
-        source.relative_to(job_dir.resolve())
-    except ValueError as exc:
-        raise RuntimeError("invalid cover candidate") from exc
-    if not source.is_file():
-        raise RuntimeError("cover candidate not found")
     spec = ASPECT_SPECS[aspect]
-    if not source.name.lower().startswith(f"cover_{spec['slug']}_"):
+    # The client names a candidate, not an absolute or aliased path.
+    if not valid_relative_file_path(candidate) or "/" in candidate:
+        raise RuntimeError("invalid cover candidate")
+    if not candidate.lower().startswith(f"cover_{spec['slug']}_") or Path(candidate).suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}:
         raise RuntimeError("cover candidate does not match requested aspect")
     target = job_dir / str(spec["selected"])
+    try:
+        source = checked_descendant(job_dir, (candidate,))
+        require_regular_artifacts(job_dir, (target.name, "cover_manifest.json"))
+    except FileNotFoundError as exc:
+        raise RuntimeError("cover candidate not found") from exc
+    except (OSError, ValueError) as exc:
+        raise RuntimeError("invalid cover artifact") from exc
+    if not regular_file(source):
+        raise RuntimeError("cover candidate not found")
     _copy_file_atomic(source, target)
     manifest = read_json_file(job_dir / "cover_manifest.json") or {}
     selected = manifest.get("selected") if isinstance(manifest.get("selected"), dict) else {}
@@ -538,22 +551,24 @@ def _openai_generate_images(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=180) as response:
-            return json.loads(response.read().decode("utf-8"))
+        with open_limited_ai_url(
+            settings, request, timeout=180, opener=open_provider_url, max_request_bytes=MAX_IMAGE_REQUEST_BYTES,
+        ) as response:
+            return read_provider_json(response, MAX_COVER_PROVIDER_RESPONSE_BYTES, _cover_provider_name(settings), "image generation")
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
+        detail = read_provider_error(exc)
         raise provider_http_error(
             _cover_provider_name(settings),
             "image generation",
             exc.code,
             detail,
-        ) from exc
+        ) from None
     except OSError as exc:
         raise provider_network_error(
             _cover_provider_name(settings),
             "image generation",
             exc,
-        ) from exc
+        ) from None
 
 
 def _openrouter_generate_images(
@@ -585,18 +600,20 @@ def _openrouter_generate_images(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=180) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+        with open_limited_ai_url(
+            settings, request, timeout=180, opener=open_provider_url, max_request_bytes=MAX_IMAGE_REQUEST_BYTES,
+        ) as response:
+            payload = read_provider_json(response, MAX_COVER_PROVIDER_RESPONSE_BYTES, "OpenRouter", "image generation")
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
+        detail = read_provider_error(exc)
         raise provider_http_error(
             "OpenRouter",
             "image generation",
             exc.code,
             detail,
-        ) from exc
+        ) from None
     except OSError as exc:
-        raise provider_network_error("OpenRouter", "image generation", exc) from exc
+        raise provider_network_error("OpenRouter", "image generation", exc) from None
     raw_data = payload.get("data") if isinstance(payload.get("data"), list) else []
     data = []
     for item in raw_data:
@@ -647,18 +664,20 @@ def _google_generate_images(settings: Settings, prompt: str, count: int, aspect:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=180) as response:
-                payload = json.loads(response.read().decode("utf-8"))
+            with open_limited_ai_url(
+                settings, request, timeout=180, opener=open_provider_url, max_request_bytes=MAX_IMAGE_REQUEST_BYTES,
+            ) as response:
+                payload = read_provider_json(response, MAX_COVER_PROVIDER_RESPONSE_BYTES, "Google Gemini", "image generation")
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
+            detail = read_provider_error(exc)
             raise provider_http_error(
                 "Google Gemini",
                 "image generation",
                 exc.code,
                 detail,
-            ) from exc
+            ) from None
         except OSError as exc:
-            raise provider_network_error("Google Gemini", "image generation", exc) from exc
+            raise provider_network_error("Google Gemini", "image generation", exc) from None
         images, content = _google_images(payload)
         data.extend({"b64_json": raw, "revised_prompt": content} for raw in images)
     return {"data": data}
@@ -744,25 +763,16 @@ def _aspect_from_size(size: str) -> str:
 
 def _decode_image_data(raw: str) -> bytes:
     value = raw.strip()
-    if value.startswith("data:") and "," in value:
-        value = value.split(",", 1)[1]
-        return base64.b64decode(value)
     if value.startswith(("http://", "https://")):
         return _fetch_remote_image(value)
-    return base64.b64decode(value)
-
-
-class _PinnedHTTPConnection(http.client.HTTPConnection):
-    def __init__(self, host: str, port: int, address: str, timeout: float):
-        super().__init__(host, port, timeout=timeout)
-        self._validated_address = address
-
-    def connect(self) -> None:
-        self.sock = socket.create_connection(
-            (self._validated_address, self.port),
-            self.timeout,
-            self.source_address,
-        )
+    if value.startswith("data:") and "," in value:
+        value = value.split(",", 1)[1]
+    if len(value) > 4 * ((MAX_REMOTE_COVER_IMAGE_BYTES + 2) // 3):
+        raise RuntimeError("inline cover image is too large")
+    decoded = base64.b64decode(value)
+    if len(decoded) > MAX_REMOTE_COVER_IMAGE_BYTES:
+        raise RuntimeError("inline cover image is too large")
+    return decoded
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -776,13 +786,15 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
             self.timeout,
             self.source_address,
         )
-        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        try:
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
 
 
 def _remote_image_connection(parsed, address: str, timeout: float):  # type: ignore[no-untyped-def]
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
-    connection_type = _PinnedHTTPSConnection if parsed.scheme == "https" else _PinnedHTTPConnection
-    return connection_type(parsed.hostname, port, address, timeout)
+    return _PinnedHTTPSConnection(parsed.hostname, parsed.port or 443, address, timeout)
 
 
 def _fetch_remote_image(
@@ -822,7 +834,7 @@ def _fetch_remote_image(
                 declared_length = int(length) if length else None
             except ValueError as exc:
                 raise RuntimeError("remote cover image returned an invalid Content-Length") from exc
-            if declared_length is not None and declared_length > MAX_REMOTE_COVER_IMAGE_BYTES:
+            if declared_length is not None and not 0 <= declared_length <= MAX_REMOTE_COVER_IMAGE_BYTES:
                 raise RuntimeError("remote cover image is too large")
             data = bytearray()
             while len(data) <= MAX_REMOTE_COVER_IMAGE_BYTES:
@@ -849,25 +861,19 @@ def _fetch_remote_image(
 
 
 def _resolve_remote_image_url(url: str, resolve):  # type: ignore[no-untyped-def]
-    parsed = urlparse(url)
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.hostname
-        or parsed.username
-        or parsed.password
-    ):
-        raise RuntimeError("remote cover image URL must be http or https")
     try:
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        resolved = resolve(parsed.hostname, port, type=socket.SOCK_STREAM)
-    except (OSError, ValueError) as exc:
-        raise RuntimeError("remote cover image host could not be resolved") from exc
+        parsed = urlparse(require_http_url(url))
+        if parsed.scheme != "https":
+            raise ValueError("HTTPS required")
+        resolved = resolve(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+    except (OSError, ValueError):
+        raise RuntimeError("remote cover image URL must be HTTPS with a resolvable public host") from None
     addresses = []
     for *_, sockaddr in resolved:
         address = str(sockaddr[0])
         ip = ipaddress.ip_address(address)
-        if not ip.is_global:
-            raise RuntimeError("remote cover image URL resolves to a private or local address")
+        if not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+            raise RuntimeError("remote cover image URL resolves to a non-public address")
         if address not in addresses:
             addresses.append(address)
     if not addresses:
@@ -886,6 +892,8 @@ def _validate_cover_image_dimensions(width: int, height: int) -> None:
 
 def _join_url(base_url: str, path: str) -> str:
     base = require_http_url(base_url or "https://api.openai.com/v1").rstrip("/")
+    if urlparse(base).query:
+        raise ValueError("provider base URL cannot contain a query")
     suffix = path.strip("/")
     return f"{base}/{suffix}"
 

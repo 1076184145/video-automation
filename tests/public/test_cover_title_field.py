@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import threading
 from dataclasses import replace
-from http.client import HTTPConnection
+from auth_test_support import AuthenticatedConnection
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +38,7 @@ def answer(settings, make_job):
         for name, value in files.items():
             if value is not None:
                 (folder / name).write_text(json.dumps(value), encoding="utf-8")
-        client = HTTPConnection(*server.server_address, timeout=10)
+        client = AuthenticatedConnection(server, timeout=10)
         try:
             client.request("GET", f"/jobs/{folder.name}/cuts")
             response = client.getresponse()

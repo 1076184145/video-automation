@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import threading
 from dataclasses import replace
-from http.client import HTTPConnection
+from auth_test_support import AuthenticatedConnection
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -122,7 +122,7 @@ def approve(settings):
     thread.start()
 
     def send(job):
-        client = HTTPConnection(*server.server_address, timeout=10)
+        client = AuthenticatedConnection(server, timeout=10)
         try:
             client.request("POST", f"/jobs/{job.job_dir.name}/approve", "{}", {"Content-Type": "application/json"})
             response = client.getresponse()

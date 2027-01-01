@@ -13,6 +13,7 @@ from typing import Any, Iterable
 from .cleanup import cleanup_jobs
 from .config import Settings
 from .health import health_check, health_payload  # Re-export health_payload for compatibility.
+from .path_security import checked_local_directory, configured_root_health
 from .jobs import Job, create_job, find_resume_jobs, list_jobs
 from .media import MEDIA_EXTENSIONS
 from .pipeline_executor import (
@@ -148,8 +149,22 @@ def _apply_profile_to_args(args: argparse.Namespace) -> None:
 
 
 def bootstrap_dirs(settings: Settings) -> None:
-    for path in [settings.input_recordings_dir, settings.jobs_dir, settings.logs_dir]:
-        path.mkdir(parents=True, exist_ok=True)
+    # Owner-selected local data roots may be created on first launch, but an
+    # existing reparse/UNC/offline mapping must not be followed by mkdir.
+    roots = ((settings.input_recordings_dir, "INPUT_RECORDINGS_DIR"),
+             (settings.jobs_dir, "JOBS_DIR"), (settings.logs_dir, "LOGS_DIR"))
+    checked = []
+    for path, env_key in roots:
+        try:
+            checked.append((checked_local_directory(path, allow_missing=True), env_key))
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(str(configured_root_health(path, env_key)["message"])) from exc
+    for directory, env_key in checked:
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            checked_local_directory(directory)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError(str(configured_root_health(directory, env_key)["message"])) from exc
 
 
 def configure_root_logger(settings: Settings) -> None:

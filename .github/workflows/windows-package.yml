@@ -1,0 +1,247 @@
+name: Windows Standard package
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-package-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  windows-standard:
+    name: Build-only Windows Standard installer and ZIP
+    runs-on: windows-latest
+    env:
+      SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+
+      - name: Verify source and static package version
+        shell: pwsh
+        run: |
+          if ($env:SOURCE_SHA -cnotmatch '^[0-9a-f]{40}$' -or (git rev-parse HEAD).Trim() -cne $env:SOURCE_SHA) {
+            throw "Unexpected source commit"
+          }
+          $source = Get-Content -Raw -LiteralPath "video_automation/__init__.py"
+          $matches = [regex]::Matches($source, '(?m)^__version__ = "((?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*))"\r?$')
+          if ($matches.Count -ne 1) { throw "Expected one literal package version" }
+          $version = $matches[0].Groups[1].Value
+          @(
+            "RELEASE_VERSION=$version",
+            "RELEASE_ZIP=dist/releases/VideoAutomationStandard-$version.zip",
+            "RELEASE_SETUP=dist/installers/VideoAutomationStandard-Setup-$version.exe"
+          ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare isolated desktop environment
+        shell: pwsh
+        run: |
+          python -m venv venv
+          .\venv\Scripts\python.exe -m pip install --upgrade pip==26.3.1
+          if ($LASTEXITCODE -ne 0) { throw "Pinned pip installation failed" }
+          # Direct versions verified against the official PyPI metadata, including
+          # Python 3.12 Win64 wheels. This is not a transitive hash lock.
+          .\venv\Scripts\python.exe -m pip install -r requirements-core.txt "watchdog==7.1.1" "xxhash==4.1.0" "keyring==25.7.0" "certifi==2026.11.20" "pywebview==6.2.1" "pyinstaller==6.22.3" "Pillow==13.0.0"
+          if ($LASTEXITCODE -ne 0) { throw "Desktop dependency installation failed" }
+          .\venv\Scripts\python.exe -m pip check
+          if ($LASTEXITCODE -ne 0) { throw "Desktop dependency check failed" }
+
+      - name: Build Windows Standard bundle
+        shell: pwsh
+        run: .\tools\build_desktop.ps1 -Clean -Slim
+
+      - name: Package Windows Standard ZIP
+        shell: pwsh
+        run: .\tools\package_desktop.ps1 -SkipBuild -Version $env:RELEASE_VERSION -Slim
+
+      - name: Confirm Inno Setup compiler
+        shell: pwsh
+        run: |
+          # The Windows hosted image includes the compiler. Fail rather than
+          # installing an unpinned package in a candidate build.
+          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
+            throw "Expected Inno Setup 6 compiler is unavailable on the runner"
+          }
+          Get-Item -LiteralPath $compiler | Select-Object Name,@{Name='Version';Expression={$_.VersionInfo.FileVersion}}
+
+      - name: Build Windows Standard installer
+        shell: pwsh
+        run: .\tools\build_installer.ps1 -Version $env:RELEASE_VERSION
+
+      - name: Verify portable ZIP and disposable Windows installer upgrade
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP ("va-package-acceptance-" + [Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          $zip = (Resolve-Path -LiteralPath $env:RELEASE_ZIP).Path
+          $setup = (Resolve-Path -LiteralPath $env:RELEASE_SETUP).Path
+          $built = "dist/VideoAutomationStandard/VideoAutomationStandard.exe"
+          $builtHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $built).Hash.ToLowerInvariant()
+
+          # Read only the bundle produced in this runner. No executable is launched.
+          $portableRoot = Join-Path $stage "portable"
+          Expand-Archive -LiteralPath $zip -DestinationPath $portableRoot
+          $portable = Join-Path $portableRoot "VideoAutomationStandard"
+          foreach ($entry in @("VideoAutomationStandard.exe", "build_info.json", "web/index.html", "README_DESKTOP.md")) {
+            if (-not (Test-Path -LiteralPath (Join-Path $portable $entry) -PathType Leaf)) {
+              throw "Portable ZIP is missing a required entry"
+            }
+          }
+          $portableInfo = Get-Content -Raw -LiteralPath (Join-Path $portable "build_info.json") | ConvertFrom-Json
+          if ($portableInfo.version -cne $env:RELEASE_VERSION -or $portableInfo.channel -cne "standard" -or $portableInfo.git_commit -cne $env:SOURCE_SHA.Substring(0,8)) {
+            throw "Portable ZIP build metadata does not identify the intended candidate"
+          }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $portable "VideoAutomationStandard.exe")).Hash.ToLowerInvariant() -cne $builtHash) {
+            throw "Portable ZIP executable differs from the built bundle"
+          }
+          foreach ($entry in @(".env", "input", "processing", "logs", "logs-runtime")) {
+            if (Test-Path -LiteralPath (Join-Path $portable $entry)) { throw "Portable ZIP contains runtime state" }
+          }
+
+          # The exact, previously published 0.2.26 Lite setup is a fixed
+          # upgrade baseline. It exercises the legacy-to-Standard rename.
+          $baselineUrl = "https://github.com/1076184145/video-automation/releases/download/v0.2.26/VideoAutomationLite-Setup-0.2.26.exe"
+          $baselineHash = "1fdd55f15dfd60905150a3696479a9516e07bcad50a23a54e03493fd2427603f"
+          $baseline = Join-Path $stage "baseline-setup.exe"
+          Invoke-WebRequest -Uri $baselineUrl -OutFile $baseline -TimeoutSec 60
+          if ((Get-Item -LiteralPath $baseline).Length -ne 20388845 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $baseline).Hash.ToLowerInvariant() -cne $baselineHash) {
+            throw "Official baseline installer digest or size mismatch; not executed"
+          }
+
+          $installed = Join-Path $stage "disposable-install"
+          function Invoke-TestSetup([string]$Exe, [string]$Log, [string]$ExpectedExecutable) {
+            # Both official Inno Setup scripts mark application launch
+            # skipifsilent; no application is launched in this gate.
+            $arguments = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/NOCLOSEAPPLICATIONS", "/NORESTARTAPPLICATIONS", ('/DIR="{0}"' -f $installed), ('/LOG="{0}"' -f $Log))
+            $result = Start-Process -FilePath $Exe -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+            if ($result.ExitCode -ne 0) {
+              if (Test-Path -LiteralPath $Log) { Get-Content -LiteralPath $Log -Tail 50 }
+              throw "Disposable installer failed with exit code $($result.ExitCode)"
+            }
+            $appExe = Join-Path $installed $ExpectedExecutable
+            if (-not (Test-Path -LiteralPath $appExe -PathType Leaf)) { throw "Installer did not install to its disposable directory" }
+            if (Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -ieq $appExe }) {
+              throw "An installer unexpectedly launched the application"
+            }
+          }
+          Invoke-TestSetup -Exe $baseline -Log (Join-Path $stage "baseline.log") -ExpectedExecutable "VideoAutomationLite.exe"
+          # The legacy bundle's guide is obsolete on a Standard upgrade.
+          # Require the real legacy file or create a synthetic obsolete guide
+          # marker for installer cleanup coverage (some old builds omitted it).
+          $obsoleteGuide = Join-Path $installed "DESKTOP_LITE_README.md"
+          if (-not (Test-Path -LiteralPath $obsoleteGuide -PathType Leaf)) {
+            Set-Content -LiteralPath $obsoleteGuide -Value "SYNTHETIC_OBSOLETE_GUIDE" -Encoding utf8
+          }
+          $markers = @(
+            ".env",
+            "input/recordings/qa-marker.txt",
+            "processing/jobs/qa-job/job.json",
+            "logs/qa-marker.log"
+          )
+          $markerHashes = @{}
+          foreach ($relative in $markers) {
+            $marker = Join-Path $installed $relative
+            New-Item -ItemType Directory -Path (Split-Path -Parent $marker) -Force | Out-Null
+            Set-Content -LiteralPath $marker -Value ("SYNTHETIC_UPGRADE_MARKER " + $relative) -Encoding utf8
+            $markerHashes[$relative] = (Get-FileHash -Algorithm SHA256 -LiteralPath $marker).Hash.ToLowerInvariant()
+          }
+          Invoke-TestSetup -Exe $setup -Log (Join-Path $stage "upgrade.log") -ExpectedExecutable "VideoAutomationStandard.exe"
+          foreach ($obsolete in @("VideoAutomationLite.exe", "DESKTOP_LITE_README.md")) {
+            if (Test-Path -LiteralPath (Join-Path $installed $obsolete)) { throw "Legacy application file was not removed" }
+          }
+          $shortcutPath = Join-Path ([Environment]::GetFolderPath('Programs')) "Video Automation/Video Automation.lnk"
+          if (-not (Test-Path -LiteralPath $shortcutPath -PathType Leaf)) { throw "Upgraded Start-menu shortcut is missing" }
+          $shell = New-Object -ComObject WScript.Shell
+          $shortcutTarget = $shell.CreateShortcut($shortcutPath).TargetPath
+          if ($shortcutTarget -ine (Join-Path $installed "VideoAutomationStandard.exe")) {
+            throw "Upgraded shortcut does not launch the new Standard executable"
+          }
+          foreach ($relative in $markers) {
+            $marker = Join-Path $installed $relative
+            if (-not (Test-Path -LiteralPath $marker -PathType Leaf) -or (Get-FileHash -Algorithm SHA256 -LiteralPath $marker).Hash.ToLowerInvariant() -cne $markerHashes[$relative]) {
+              throw "Upgrade modified or removed a synthetic runtime marker: $relative"
+            }
+          }
+          $installedHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $installed "VideoAutomationStandard.exe")).Hash.ToLowerInvariant()
+          $installedInfo = Get-Content -Raw -LiteralPath (Join-Path $installed "build_info.json") | ConvertFrom-Json
+          if ($installedHash -cne $builtHash -or $installedInfo.version -cne $env:RELEASE_VERSION -or $installedInfo.channel -cne "standard" -or $installedInfo.git_commit -cne $env:SOURCE_SHA.Substring(0,8)) {
+            throw "Installed executable or embedded metadata differs from the candidate"
+          }
+          [ordered]@{
+            status = "passed"
+            portable_zip_checked = $true
+            installer_upgrade_checked = $true
+            baseline_version = "0.2.26"
+            legacy_files_removed = $true
+            shortcut_checked = $true
+            baseline_sha256 = $baselineHash
+            synthetic_markers_preserved = $markers.Count
+            bundle_executable_sha256 = $builtHash
+            source_sha = $env:SOURCE_SHA
+            version = $env:RELEASE_VERSION
+          } | ConvertTo-Json | Set-Content -LiteralPath "dist/BUILD-ACCEPTANCE.json" -Encoding utf8
+
+      - name: Retain failed disposable installer logs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: installer-diagnostics-${{ env.SOURCE_SHA }}
+          path: ${{ runner.temp }}/va-package-acceptance-*/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Record exact artifact SHA256 and build identity
+        shell: pwsh
+        run: |
+          foreach ($path in @("dist/VideoAutomationStandard/VideoAutomationStandard.exe", $env:RELEASE_ZIP, $env:RELEASE_SETUP)) {
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -le 0) {
+              throw "Expected nonempty Windows Standard artifact is missing"
+            }
+          }
+          $hashes = foreach ($file in @($env:RELEASE_ZIP, $env:RELEASE_SETUP)) {
+            "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant(), (Split-Path -Leaf $file)
+          }
+          $hashes | Set-Content -LiteralPath "dist/SHA256SUMS.txt" -Encoding ascii
+          .\venv\Scripts\python.exe -m pip freeze --all | Set-Content -LiteralPath "dist/BUILD-DEPENDENCIES.txt" -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { throw "Unable to record desktop dependencies" }
+          [ordered]@{
+            source_sha = $env:SOURCE_SHA
+            version = $env:RELEASE_VERSION
+            event = $env:GITHUB_EVENT_NAME
+            repository = $env:GITHUB_REPOSITORY
+            run_id = $env:GITHUB_RUN_ID
+            run_attempt = $env:GITHUB_RUN_ATTEMPT
+            dependency_inventory_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath "dist/BUILD-DEPENDENCIES.txt").Hash.ToLowerInvariant()
+            manifest_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath "dist/SHA256SUMS.txt").Hash.ToLowerInvariant()
+            acceptance_sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath "dist/BUILD-ACCEPTANCE.json").Hash.ToLowerInvariant()
+          } | ConvertTo-Json | Set-Content -LiteralPath "dist/BUILD-PROVENANCE.json" -Encoding utf8
+          Get-Content -LiteralPath "dist/SHA256SUMS.txt"
+
+      - name: Retain read-only validation artifacts (never publish)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-standard-${{ env.SOURCE_SHA }}
+          path: |
+            ${{ env.RELEASE_ZIP }}
+            ${{ env.RELEASE_SETUP }}
+            dist/SHA256SUMS.txt
+            dist/BUILD-DEPENDENCIES.txt
+            dist/BUILD-PROVENANCE.json
+            dist/BUILD-ACCEPTANCE.json
+          if-no-files-found: error
+          retention-days: 30

@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import threading
 from dataclasses import replace
-from http.client import HTTPConnection
+from auth_test_support import AuthenticatedConnection
 from pathlib import Path
 from typing import Any
 
@@ -124,7 +124,7 @@ def talk(settings, tmp_path, monkeypatch):
             })
 
         def get(self, path: str = "") -> dict[str, Any]:
-            client = HTTPConnection(*server.server_address, timeout=10)
+            client = AuthenticatedConnection(server, timeout=10)
             try:
                 client.request("GET", f"/jobs{path}")
                 response = client.getresponse()
@@ -250,7 +250,8 @@ def test_a_new_file_with_the_inode_of_a_deleted_one_is_noticed(talk, settings):
 def test_the_file_id_is_not_part_of_an_answer(talk):
     talk.translate("zh")
     for file in [*talk.get()[0]["files"], *talk.get(f"/{talk.folder.name}")["files"]]:
-        assert set(file) == {"name", "path", "size_bytes", "modified_at", "modified_at_ns"}
+        assert set(file) == {"name", "path", "size_bytes", "modified_at", "modified_at_ns", "access_token", "access_expires_at"}
+        assert len(file["access_token"]) >= 43 and isinstance(file["access_expires_at"], int)
 
 
 def test_many_lines_are_counted_and_the_first_are_listed(talk, monkeypatch):

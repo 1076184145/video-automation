@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -20,16 +21,27 @@ from .api_job_utils import bounded_text, safe_int
 from .api_routes_base import CHUNK_SIZE
 from .api_settings import (
     CredentialUpdateError,
+    WebToolPathForbidden,
     apply_settings_updates,
+    clear_settings_secret,
+    normalize_web_secret_intent,
+    SECRET_ENV_KEYS,
     migrate_legacy_secrets,
     normalize_env_updates,
+    restrict_web_tool_path_updates,
+    restrict_web_provider_route_updates,
+    SETTINGS_UPDATE_LOCK,
 )
 from .api_system import (
+    RecordingUploadError,
     health_response,
+    publish_recording_upload,
     recording_upload_path,
+    reserve_recording_upload,
     run_tools_install,
     set_tools_install_state,
     tools_install_snapshot,
+    trusted_windows_powershell,
 )
 from .config import Settings
 from .crop import normalized_vertical_mode
@@ -46,8 +58,11 @@ from .jobs import (
 from .job_options import RECIPE_SNAPSHOT, check_switches, makes_what_is_asked, options_of_payload, submitted
 from .profiles import job_encoder_override, job_vertical_mode
 from .library_api import apply_job_context, automation_repository_for, validate_job_context
-from .media import run_command
+from .media import MEDIA_EXTENSIONS, run_command
+from .path_security import checked_local_source
+from .api_security import is_loopback_api_host
 from .render import planned_vertical_mode
+from .recording_upload_staging import recording_staging
 from .routing import RouteMatch
 from .runtime_config import snapshot_runtime_settings
 
@@ -70,6 +85,11 @@ SCREEN_CAPTURE_FALLBACK_DURATION_SECONDS = 600.0
 SCREEN_CAPTURE_DETAIL_LIMIT = 200
 # Windows releases a stopped process's files a moment after it ends: retry removing them this long.
 SCREEN_CAPTURE_CLEANUP_RETRY_SECONDS = 5.0
+RECORDING_UPLOAD_IDLE_TIMEOUT_SECONDS = 30.0
+RECORDING_UPLOAD_STARTUP_ALLOWANCE_SECONDS = 300.0
+RECORDING_UPLOAD_MIN_THROUGHPUT = 1024 * 1024
+RECORDING_UPLOAD_RATE_WINDOW_SECONDS = 60.0
+RECORDING_UPLOAD_RATE_FLOOR = 128 * 1024
 _CAPTURE_PATH_RE = re.compile(r"(?:[A-Za-z]:\\[^\s\"']+|/[^\s\"']+)")
 
 
@@ -178,7 +198,6 @@ class SystemRoutes:
     """Settings, health tooling, uploads, and new-job submission routes."""
 
     def _route_update_settings(self, _matched: RouteMatch, _query: str) -> None:
-        settings = self.api_context.settings
         payload = self._read_json()
         if payload is None:
             return
@@ -186,9 +205,29 @@ class SystemRoutes:
         if not isinstance(raw_updates, dict):
             self._json({"error": "env must be an object"}, status=400)
             return
+        with SETTINGS_UPDATE_LOCK:
+            self._apply_validated_settings(raw_updates, payload.get("clear_secret"))
+
+    def _apply_validated_settings(self, raw_updates: dict[str, Any], clear_secret: Any = None) -> None:
+        settings = self.api_context.settings
         try:
-            updates = normalize_env_updates(raw_updates)
-            changed = apply_settings_updates(settings.root, updates)
+            clear_key = normalize_web_secret_intent(raw_updates, clear_secret)
+            updates = restrict_web_tool_path_updates(settings, normalize_env_updates(raw_updates))
+            if clear_key is None:
+                updates = {key: value for key, value in updates.items() if key not in SECRET_ENV_KEYS or value}
+            updates = restrict_web_provider_route_updates(settings, updates)
+            if not updates:
+                response = health_payload(settings)
+                response["changed"] = []
+                self._json(response)
+                return
+            changed = (clear_settings_secret(settings.root, clear_key) if clear_key else apply_settings_updates(settings.root, updates))
+        except WebToolPathForbidden as exc:
+            self._json(
+                {"error": {"code": "web_tool_path_read_only", "message": str(exc)}, "keys": exc.keys},
+                status=403,
+            )
+            return
         except ValueError as exc:
             self._json({"error": str(exc)}, status=400)
             return
@@ -203,11 +242,12 @@ class SystemRoutes:
                 status=503,
             )
             return
-        except OSError as exc:
-            self._json({"error": f"Unable to update .env: {exc}"}, status=500)
+        except OSError:
+            self._json({"error": "Unable to update local .env. Check configuration permissions before retrying."}, status=500)
             return
         updated_settings = Settings.load()
         self.api_context.replace_settings(updated_settings)
+        updated_settings = self.api_context.settings
         clear_health_cache()
         publish_event("settings", {"changed": sorted(changed)})
         response = health_payload(updated_settings)
@@ -215,34 +255,36 @@ class SystemRoutes:
         self._json(response)
 
     def _route_migrate_settings_secrets(self, _matched: RouteMatch, _query: str) -> None:
-        settings = self.api_context.settings
-        try:
-            migrated = migrate_legacy_secrets(settings.root)
-        except CredentialUpdateError as exc:
-            self._json(
-                {
-                    "error": {
-                        "code": "credential_migration_failed",
-                        "message": (
-                            "The operating-system credential store could not complete the migration. "
-                            "Plaintext values were kept in .env. Verify that the current OS user can "
-                            "access the credential manager, then retry."
-                        ),
-                        "key": exc.key,
-                        "reason": exc.reason,
-                        "plaintext_preserved": True,
-                    }
-                },
-                status=500 if exc.key == ".env" else 503,
-            )
-            return
-        updated_settings = Settings.load()
-        self.api_context.replace_settings(updated_settings)
-        clear_health_cache()
-        response = health_response(updated_settings)
-        response["migrated_secret_keys"] = sorted(migrated)
-        publish_event("settings", {"migrated_secret_keys": sorted(migrated)})
-        self._json(response)
+        with SETTINGS_UPDATE_LOCK:
+            settings = self.api_context.settings
+            try:
+                migrated = migrate_legacy_secrets(settings.root)
+            except CredentialUpdateError as exc:
+                self._json(
+                    {
+                        "error": {
+                            "code": "credential_migration_failed",
+                            "message": (
+                                "The operating-system credential store could not complete the migration. "
+                                "Plaintext values were kept in .env. Verify that the current OS user can "
+                                "access the credential manager, then retry."
+                            ),
+                            "key": exc.key,
+                            "reason": exc.reason,
+                            "plaintext_preserved": True,
+                        }
+                    },
+                    status=500 if exc.key == ".env" else 503,
+                )
+                return
+            updated_settings = Settings.load()
+            self.api_context.replace_settings(updated_settings)
+            updated_settings = self.api_context.settings
+            clear_health_cache()
+            response = health_response(updated_settings)
+            response["migrated_secret_keys"] = sorted(migrated)
+            publish_event("settings", {"migrated_secret_keys": sorted(migrated)})
+            self._json(response)
 
     def _route_install_tools(self, _matched: RouteMatch, _query: str) -> None:
         settings = self.api_context.settings
@@ -269,16 +311,22 @@ class SystemRoutes:
         if not install_ffmpeg:
             self._json({"error": "nothing selected to install"}, status=400)
             return
+        if bool(payload.get("force", False)):
+            self._json({"error": "tool replacement requires running the local installer with -Force"}, status=403)
+            return
+        try:
+            powershell = trusted_windows_powershell()
+        except OSError as exc:
+            self._json({"error": str(exc)}, status=400)
+            return
         command = [
-            "powershell.exe",
+            powershell,
             "-NoProfile",
             "-ExecutionPolicy",
             "Bypass",
             "-File",
             str(script),
         ]
-        if bool(payload.get("force", False)):
-            command.append("-Force")
         set_tools_install_state(
             status="running",
             started_at=datetime.now().isoformat(timespec="seconds"),
@@ -409,9 +457,21 @@ class SystemRoutes:
         if "\x00" in source:
             raise ValueError("invalid path")
         try:
-            source_path = normalize_source_path(source).resolve()
+            requested_path = normalize_source_path(source)
+            if requested_path.suffix.lower() not in MEDIA_EXTENSIONS:
+                raise ValueError("unsupported recording type")
+            # An explicitly remote service must confine submitted sources to its
+            # owner-approved recordings root, even if a loopback proxy forwards
+            # the request. A non-loopback peer is also treated as remote.
+            peer = str(getattr(self, "client_address", ("127.0.0.1",))[0])
+            remote = bool(settings.api_allow_remote or not is_loopback_api_host(peer))
+            source_path = checked_local_source(
+                requested_path,
+                approved_root=settings.input_recordings_dir if remote else None,
+                require_existing=remote,
+            )
         except (OSError, RuntimeError) as exc:
-            raise ValueError(str(exc)) from exc
+            raise ValueError("invalid or unavailable recording path") from exc
         if "unattended_highlights" in payload and type(payload["unattended_highlights"]) is not bool:
             raise ValueError("unattended_highlights must be a JSON boolean")
         flow = flow_fields_from_payload(settings.jobs_dir, payload)
@@ -535,7 +595,7 @@ class SystemRoutes:
     @staticmethod
     def _new_capture_temp(source: Path, cleanup_paths: list[Path]) -> Path:
         handle, name = tempfile.mkstemp(
-            prefix=f".{source.name}.capture-", suffix=".webm", dir=str(source.parent)
+            prefix=f"{source.stem}.capture-", suffix=".uploading", dir=str(source.parent)
         )
         os.close(handle)
         path = Path(name)
@@ -564,7 +624,9 @@ class SystemRoutes:
             pending = locked
             time.sleep(0.1)
 
-    def _normalize_screen_capture(self, source: Path, cleanup_paths: list[Path]) -> Path:
+    def _normalize_screen_capture(
+        self, source: Path, cleanup_paths: list[Path], max_output_bytes: int,
+    ) -> Path:
         settings = self.api_context.settings
         source_info = self._probe_capture_file(source)
         video_streams = _capture_streams(source_info, "video")
@@ -594,8 +656,9 @@ class SystemRoutes:
         ]
         if has_audio:
             command.extend(["-map", "0:a:0", "-c:a", "copy"])
-        command.extend(["-f", "webm", str(remuxed)])
+        command.extend(["-fs", str(max_output_bytes), "-f", "webm", str(remuxed)])
         self._run_capture_ffmpeg(command, "normalization", timeout)
+        self._check_capture_output_limit(remuxed, max_output_bytes)
 
         duration = _capture_duration_seconds(self._probe_capture_file(remuxed))
         if duration is None:
@@ -613,11 +676,12 @@ class SystemRoutes:
                 "-map", "0:v:0", "-map", "1:a:0",
                 "-c:v", "copy", "-c:a", "libopus", "-b:a", "64k",
                 "-t", f"{duration:.6f}",
-                "-f", "webm", str(final),
+                "-fs", str(max_output_bytes), "-f", "webm", str(final),
             ]
             self._run_capture_ffmpeg(
                 command, "silent audio insertion", screen_capture_timeout_seconds(width, height, duration)
             )
+            self._check_capture_output_limit(final, max_output_bytes)
 
         final_info = self._probe_capture_file(final)
         if not _capture_streams(final_info, "video"):
@@ -630,8 +694,61 @@ class SystemRoutes:
             raise ScreenCaptureError("browser screen capture has no finite duration")
         return final
 
+    @staticmethod
+    def _check_capture_output_limit(path: Path, max_output_bytes: int) -> None:
+        # ffmpeg -fs may stop successfully at the size limit. Do not publish a
+        # potentially shortened capture as complete, even if the muxer finishes
+        # slightly below the limit.
+        grace = min(1024 * 1024, max_output_bytes // 100)
+        if path.stat().st_size >= max_output_bytes - grace:
+            raise ScreenCaptureError("browser screen capture exceeded the normalization size budget")
+
+    def _read_recording_upload(self, handle: Any, length: int) -> None:
+        remaining = length
+        started = time.monotonic()
+        deadline = started + RECORDING_UPLOAD_STARTUP_ALLOWANCE_SECONDS + length / RECORDING_UPLOAD_MIN_THROUGHPUT
+        samples = deque([(started, 0)])
+        received = 0
+        previous_timeout = self.connection.gettimeout()
+        try:
+            while remaining > 0:
+                time_left = deadline - time.monotonic()
+                if time_left <= 0:
+                    raise RecordingUploadError("recording upload timed out", 408)
+                self.connection.settimeout(min(RECORDING_UPLOAD_IDLE_TIMEOUT_SECONDS, time_left))
+                try:
+                    # read1 makes at most one underlying socket read, so repeated
+                    # small chunks cannot indefinitely defer the absolute deadline.
+                    chunk = self.rfile.read1(min(CHUNK_SIZE, remaining))
+                except TimeoutError as exc:
+                    raise RecordingUploadError("recording upload timed out", 408) from exc
+                if not chunk:
+                    raise RecordingUploadError("recording upload interrupted", 400)
+                handle.write(chunk)
+                remaining -= len(chunk)
+                received += len(chunk)
+                if not remaining:
+                    break
+                # The absolute allowance scales with upload size. A separate
+                # rolling 60-second floor prevents a huge declared length
+                # from buying hours of trickle reads. Keep one sample per
+                # second so adversarial tiny chunks cannot grow this deque.
+                now = time.monotonic()
+                cutoff = now - RECORDING_UPLOAD_RATE_WINDOW_SECONDS
+                while len(samples) > 1 and samples[1][0] <= cutoff:
+                    samples.popleft()
+                old_time, old_bytes = samples[0]
+                if old_time <= cutoff and received - old_bytes < RECORDING_UPLOAD_RATE_FLOOR * (now - old_time):
+                    raise RecordingUploadError("recording upload throughput too low", 408)
+                if now - samples[-1][0] >= 1.0:
+                    samples.append((now, received))
+        finally:
+            self.connection.settimeout(previous_timeout)
+
     def _route_upload_recording(self, _matched: RouteMatch, query: str) -> None:
         settings = self.api_context.settings
+        # Never reuse a connection whose client may still be sending a rejected body.
+        self.close_connection = True
         params = parse_qs(query)
         filename = (params.get("filename") or [""])[0]
         screen_capture = (params.get("screen_capture") or [""])[0] == "1"
@@ -646,11 +763,15 @@ class SystemRoutes:
         if screen_capture and target.suffix.lower() != ".webm":
             self._json({"error": "browser screen capture uploads require a .webm filename"}, status=400)
             return
-        try:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-        except ValueError:
+        lengths = self.headers.get_all("Content-Length", [])
+        if self.headers.get_all("Transfer-Encoding", []) or len(lengths) > 1:
+            self._json({"error": "ambiguous recording upload framing"}, status=400)
+            return
+        length_text = lengths[0].strip() if lengths else "0"
+        if not re.fullmatch(r"[0-9]{1,20}", length_text):
             self._json({"error": "invalid Content-Length"}, status=400)
             return
+        length = int(length_text)
         if length <= 0:
             self._json({"error": "empty upload"}, status=400)
             return
@@ -666,39 +787,34 @@ class SystemRoutes:
                 status=413,
             )
             return
-        settings.input_recordings_dir.mkdir(parents=True, exist_ok=True)
-        temp_path = target.with_name(f".{target.name}.uploading")
-        remaining = length
-        cleanup_paths: list[Path] = []
         try:
-            with temp_path.open("wb") as handle:
-                while remaining > 0:
-                    chunk = self.rfile.read(min(CHUNK_SIZE, remaining))
-                    if not chunk:
-                        raise OSError("upload interrupted")
-                    handle.write(chunk)
-                    remaining -= len(chunk)
-            if screen_capture:
-                normalized = self._normalize_screen_capture(temp_path, cleanup_paths)
-                normalized.replace(temp_path)
-            temp_path.replace(target)
-            self._remove_capture_files(cleanup_paths)
+            with reserve_recording_upload(settings, target.parent, length, screen_capture) as capture_limit:
+                with recording_staging(target.parent) as temp_path:
+                    cleanup_paths: list[Path] = [temp_path]
+                    try:
+                        with temp_path.open("wb") as output:
+                            self._read_recording_upload(output, length)
+                        completed = self._normalize_screen_capture(temp_path, cleanup_paths, capture_limit) if screen_capture else temp_path
+                        # Choose the final filename again under atomic no-overwrite
+                        # publication. Concurrent uploads retain their independent data.
+                        target = publish_recording_upload(settings, filename, completed)
+                        stat = target.stat()
+                    finally:
+                        self._remove_capture_files(cleanup_paths)
+        except RecordingUploadError as exc:
+            self._json({"error": str(exc)}, status=exc.status)
+            return
         except ScreenCaptureError as exc:
-            self._remove_capture_files([temp_path, *cleanup_paths])
             self._json({"error": str(exc)}, status=400)
             return
-        except OSError as exc:
-            self._remove_capture_files([temp_path, *cleanup_paths])
-            self._json({"error": str(exc)}, status=500)
+        except OSError:
+            self._json({"error": "could not save recording upload"}, status=500)
             return
-        stat = target.stat()
         self._json(
             {
                 "name": target.name,
-                "path": str(target.resolve()),
-                "relative_path": str(
-                    target.relative_to(settings.input_recordings_dir.resolve())
-                ),
+                "path": str(target),
+                "relative_path": str(target.relative_to(settings.input_recordings_dir.resolve())),
                 "size_bytes": stat.st_size,
                 "modified_at": int(stat.st_mtime),
             },

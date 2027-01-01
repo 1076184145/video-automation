@@ -1,6 +1,7 @@
 import { API, isAbortError } from "./api.js";
 import { t } from "./i18n.js";
 import { icon } from "./icons.js";
+import { webToolPathLocked } from "./settings-schema.js";
 import { setButtonLoading, showToast } from "./toast.js";
 import { errorState, loadingState } from "./ui-states.js";
 import { escapeHtml } from "./utils.js";
@@ -296,7 +297,7 @@ export function renderHealthPayloadForTest(payload = {}) {
     ${renderStorageStatus(payload.storage || {})}
     ${renderInstallPanel(payload)}
     ${renderRecoveryPanel(payload)}
-    ${renderHealthDetails(checks)}
+    ${renderHealthDetails(checks, payload.security)}
   `;
 }
 
@@ -361,7 +362,7 @@ function renderHealthWarnings(warnings) {
           const code = String(warning?.code || "");
           const key = `health.warning.${code}`;
           const localized = t(key);
-          const message = localized === key ? String(warning?.message || code) : localized;
+          const message = localized === key ? String(warning?.message || code) : localized.replace("{setting}", String(warning?.setting || ""));
           return `<div class="notice warning"><strong>${escapeHtml(message)}</strong></div>`;
         }).join("")}
       </div>
@@ -420,7 +421,7 @@ function renderInstallPanel(payload) {
   `;
 }
 
-function renderHealthDetails(checks) {
+function renderHealthDetails(checks, security) {
   return `
     <details class="panel health-details">
       <summary>
@@ -442,6 +443,7 @@ function renderHealthDetails(checks) {
           </thead>
           <tbody>${checks.map((check) => {
             const config = HEALTH_CHECK_CONFIG[String(check.name || "")];
+            const toolPathLocked = webToolPathLocked(config?.env, security);
             const displayPath = String(check.path || "");
             const configuredPath = String(check.configured_path || "");
             const showConfiguredPath = configuredPath && configuredPath !== displayPath;
@@ -463,7 +465,7 @@ function renderHealthDetails(checks) {
                       ${t("common.copy")}
                     </button>
                   ` : ""}
-                  ${config?.editable ? `
+                  ${toolPathLocked ? `<small class="muted">${escapeHtml(t("settings.web_tool_path_read_only"))}</small>` : config?.editable ? `
                     <a class="health-path-edit-link" href="#/settings" title="${t("health.edit_in_settings")}">
                       ${t("common.edit")}
                     </a>

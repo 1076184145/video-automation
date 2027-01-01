@@ -1,3 +1,4 @@
+import { cancelMediaRecovery, isMediaRecovering, prepareMediaElement, sameMediaResource } from "./session-auth.js";
 import { t } from "./i18n.js";
 import { escapeHtml } from "./utils.js";
 
@@ -25,7 +26,7 @@ export function syncCutAuditionAudio(audio, url, { expectedDuration, checkDurati
   ds.cutAuditionExpectedDuration = isTime(expectedDuration) ? String(expectedDuration) : "";
   ds.cutAuditionCheckDuration = checkDuration ? "1" : "";
   const next = typeof url === "string" ? url : "";
-  if ((audio.getAttribute("src") || "") === next) return;
+  if (sameMediaResource(audio.getAttribute("src") || "", next)) return;
   audio.dispatchEvent(new Event("cut-audition-sourcechange"));
   audio.pause();
   if (next) {
@@ -49,12 +50,16 @@ export function bindCutAudition(root) {
   let seq = 0;
   let raf = 0;
   let current = null;
+  let pendingPreparation = null;
 
   const say = (key) => { if (status) status.textContent = t(key); };
   const enableStop = (on) => { if (stopBtn) stopBtn.disabled = !on; };
 
   function cancel() {
     seq += 1;
+    pendingPreparation?.abort();
+    pendingPreparation = null;
+    cancelMediaRecovery(audio);
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
     current = null;
@@ -86,7 +91,7 @@ export function bindCutAudition(root) {
   }
 
   function checkEnd() {
-    if (!current || audio.seeking || !Number.isFinite(current.end)) return;
+    if (!current || audio.seeking || isMediaRecovering(audio) || !Number.isFinite(current.end)) return;
     if (audio.ended || audio.currentTime >= current.end) halt("cut_audition.done");
     else if (audio.paused) halt("cut_audition.stopped");
   }
@@ -127,8 +132,19 @@ export function bindCutAudition(root) {
     startTicker();
   }
 
-  function audition(side, edge) {
+  async function audition(side, edge) {
     cancel();
+    const pending = seq;
+    const controller = new AbortController();
+    pendingPreparation = controller;
+    audio.pause();
+    enableStop(true);
+    say("cut_audition.pending");
+    const preparation = prepareMediaElement(audio, { signal: controller.signal });
+    const ready = preparation === true ? true : await preparation;
+    if (seq !== pending || controller.signal.aborted) return;
+    pendingPreparation = null;
+    if (!ready) { halt("cut_audition.error"); return; }
     if (!audio.getAttribute("src")) { halt("cut_audition.unavailable"); return; }
 
     const token = seq;
@@ -182,7 +198,7 @@ export function bindCutAudition(root) {
   audio.addEventListener("error", () => { if (current) halt("cut_audition.error"); }, { signal });
   audio.addEventListener("cut-audition-sourcechange", () => halt(""), { signal });
   root.addEventListener("play", (event) => {
-    if (current && event.target?.matches?.("#section-preview video")) halt("cut_audition.stopped");
+    if ((current || pendingPreparation) && event.target?.matches?.("#section-preview video")) halt("cut_audition.stopped");
   }, { capture: true, signal });
 
   return () => {

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
+from .api_settings import safe_builtin_model_selection
 
 
 SNAPSHOT_SCHEMA_VERSION = 1
@@ -20,10 +21,47 @@ _OPERATIONAL_FIELDS = {
     "api_parallel_jobs",
     "api_batch_limit",
     "api_allowed_origins",
+    "api_allow_remote",
+    # Host-authority paths and raw filter graphs are resolved from the current
+    # owner configuration, never an older job created under weaker web rules.
+    "ffmpeg_path",
+    "ffprobe_path",
+    "audiowaveform_path",
+    "whisper_bin",
+    "demucs_path",
+    "local_models_dir",
+    "local_llm_server_path",
+    "local_llm_model_path",
+    "local_cover_model_path",
+    "transcribe_audio_filter",
+    "bgm_path",
+    "uvr_path",
+    "funasr_model",
+    "funasr_vad_model",
+    "funasr_punc_model",
+    "cover_title_font",
+    "bilibili_api_base_url",
+    "bilibili_api_endpoints",
+    "publish_enabled",
+    "publish_providers",
     "recording_upload_max_bytes",
     "file_stable_seconds",
     "poll_interval_seconds",
+    # Current credential routes and security limits are never restored from
+    # persisted job settings. A rotated key must not be sent to an old origin,
+    # nor may an old job reset today's current quota configuration.
+    "llm_openai_base_url",
+    "google_base_url",
+    "cover_base_url",
+    "cover_provider",
+    "local_llm_base_url",
+    "ai_limit_state_dir",
+    "ai_remote_max_requests_per_day",
+    "ai_remote_max_concurrent",
+    "ai_remote_max_output_tokens",
+    "ai_compatible_output_token_param",
 }
+_BUILTIN_MODEL_FIELDS = {"whisper_model", "whisper_model_fallbacks", "demucs_model"}
 _SECRET_FIELDS = {
     "google_api_key",
     "openai_api_key",
@@ -52,7 +90,10 @@ def snapshot_runtime_settings(settings: Settings) -> dict[str, Any]:
     for name in names:
         if name in _OPERATIONAL_FIELDS or name in _SECRET_FIELDS or name.endswith("_api_key"):
             continue
-        values[name] = _json_value(getattr(settings, name))
+        value = getattr(settings, name)
+        if name in _BUILTIN_MODEL_FIELDS and not safe_builtin_model_selection(name, value):
+            continue
+        values[name] = _json_value(value)
     canonical = json.dumps(values, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return {
         "schema_version": SNAPSHOT_SCHEMA_VERSION,
@@ -73,9 +114,15 @@ def apply_runtime_settings_snapshot(settings: Settings, snapshot: Any) -> Settin
     known = {field.name for field in fields(settings)}
     updates: dict[str, Any] = {}
     for name, value in values.items():
-        if name not in known or name in _OPERATIONAL_FIELDS or name in _SECRET_FIELDS:
+        if name not in known or name in _OPERATIONAL_FIELDS or name in _SECRET_FIELDS or name.endswith("_api_key"):
+            continue
+        if name in _BUILTIN_MODEL_FIELDS and not safe_builtin_model_selection(name, value):
             continue
         current = getattr(settings, name)
+        # If the OS owner configured a custom local model, keep that live
+        # choice rather than substituting an older built-in queue snapshot.
+        if name in _BUILTIN_MODEL_FIELDS and not safe_builtin_model_selection(name, current):
+            continue
         updates[name] = _restore_value(name, value, current)
     return replace(settings, **updates)
 

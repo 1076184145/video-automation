@@ -18,16 +18,21 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 from urllib.parse import urlparse
 
+from .path_security import checked_local_directory, has_linklike_entries, regular_file, walk_regular_files
 from .llm_output import StructuredOutputError
 from .llm_output import parse_structured_json as _shared_parse_json
 from .llm_output import validate_required_shape as _shared_validate_shape
 from .provider_errors import (
+    MAX_TEXT_PROVIDER_RESPONSE_BYTES,
     ProviderRequestError,
     provider_configuration_error,
     provider_http_error,
     provider_network_error,
+    read_provider_error,
+    read_provider_json,
 )
-from .url_security import require_http_url
+from .url_security import open_provider_url, require_http_url
+from .ai_request_limits import MAX_TEXT_REQUEST_BYTES
 
 if TYPE_CHECKING:
     from .config import Settings
@@ -58,8 +63,6 @@ def call_local_structured_llm(
             f"Local model is missing: {settings.local_llm_model_path}",
         )
     with _RUNTIME_LOCK:
-        _release_cover_pipeline()
-        ensure_local_llm_server(settings)
         request_payload = {
             "model": settings.llm_model.strip() or settings.local_llm_model_path.stem,
             "messages": [
@@ -85,32 +88,40 @@ def call_local_structured_llm(
             "reasoning_effort": "none",
             "stream": False,
         }
+        body = json.dumps(request_payload, ensure_ascii=False).encode("utf-8")
+        if len(body) > MAX_TEXT_REQUEST_BYTES:
+            raise ProviderRequestError(
+                LOCAL_AI_PROVIDER_NAME, "structured request", "provider_error",
+                "Local AI request body exceeds the 2 MiB limit; shorten the input. Request was not sent.",
+            )
+        _release_cover_pipeline()
+        ensure_local_llm_server(settings)
         request = urllib.request.Request(
             _local_llm_endpoint(settings, "chat/completions"),
-            data=json.dumps(request_payload, ensure_ascii=False).encode("utf-8"),
+            data=body,
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         try:
-            with urllib.request.urlopen(
+            with open_provider_url(
                 request,
                 timeout=settings.local_llm_request_timeout_seconds,
             ) as response:
-                payload = json.loads(response.read().decode("utf-8"))
+                payload = read_provider_json(response, MAX_TEXT_PROVIDER_RESPONSE_BYTES, LOCAL_AI_PROVIDER_NAME, "structured request")
         except urllib.error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
+            detail = read_provider_error(exc)
             raise provider_http_error(
                 LOCAL_AI_PROVIDER_NAME,
                 "structured request",
                 exc.code,
                 detail,
-            ) from exc
+            ) from None
         except OSError as exc:
             raise provider_network_error(
                 LOCAL_AI_PROVIDER_NAME,
                 "structured request",
                 exc,
-            ) from exc
+            ) from None
         text = _local_chat_text(payload)
         parsed = _parse_json_object(text)
         if not isinstance(parsed, dict):
@@ -444,6 +455,8 @@ def _load_cover_pipeline(settings: Settings) -> Any:
     load_kwargs: dict[str, Any] = {
         "torch_dtype": dtype,
         "local_files_only": True,
+        "use_safetensors": True,
+        "trust_remote_code": False,
     }
     if pipeline_quantization is not None:
         load_kwargs["quantization_config"] = pipeline_quantization
@@ -545,7 +558,7 @@ def _wait_for_local_llm(
         if _health_status(health_url) == 200:
             return
         if _SERVER_PROCESS is not None and _SERVER_PROCESS.poll() is not None:
-            detail = _tail_text(log_path) if log_path is not None else "server exited"
+            detail = "Local LLM server exited before becoming ready; inspect local-llm-server.log for local details."
             _close_server_log()
             raise ProviderRequestError(
                 LOCAL_AI_PROVIDER_NAME,
@@ -554,7 +567,7 @@ def _wait_for_local_llm(
                 detail,
             )
         time.sleep(0.5)
-    detail = _tail_text(log_path) if log_path is not None else "startup timed out"
+    detail = "Local LLM server startup timed out; inspect local-llm-server.log for local details."
     _stop_owned_local_llm_server()
     raise ProviderRequestError(
         LOCAL_AI_PROVIDER_NAME,
@@ -567,7 +580,7 @@ def _wait_for_local_llm(
 def _health_status(url: str) -> int | None:
     request = urllib.request.Request(require_http_url(url), method="GET")
     try:
-        with urllib.request.urlopen(request, timeout=2) as response:
+        with open_provider_url(request, timeout=2) as response:
             return int(response.status)
     except urllib.error.HTTPError as exc:
         return int(exc.code)
@@ -691,11 +704,23 @@ def _require_local_cover_files(model_path: Path) -> None:
 
 def _missing_local_cover_files(model_path: Path) -> list[str]:
     missing: list[str] = []
-    if not (model_path / "model_index.json").is_file():
+    try:
+        model_path = checked_local_directory(model_path)
+    except (OSError, ValueError):
+        return ["safe local model directory (no links or reparse points)"]
+    # Treat a model bundle as data, never a pickle or arbitrary local pipeline.
+    # Do not traverse a symlink/junction to build the allowlist either.
+    if has_linklike_entries(model_path, recursive=True):
+        missing.append("safe model directory (no links or reparse points)")
+        return missing
+    if not regular_file(model_path / "model_index.json"):
         missing.append("model_index.json")
-    weight_patterns = ("*.safetensors", "*.bin", "*.pt", "*.pth")
-    if not any(any(model_path.rglob(pattern)) for pattern in weight_patterns):
-        missing.append("model weights")
+    files = list(walk_regular_files(model_path))
+    unsafe_suffixes = {".bin", ".pt", ".pth", ".ckpt", ".pkl", ".pickle", ".py", ".pyc", ".pyd", ".so", ".dll", ".dylib"}
+    if any(path.suffix.lower() in unsafe_suffixes for path in files):
+        missing.append("safetensors-only weights and non-executable model files")
+    if not any(path.suffix.lower() == ".safetensors" for path in files):
+        missing.append("safetensors model weights")
     return missing
 
 
@@ -716,7 +741,8 @@ def _path_check(name: str, path: Path, *, required: bool) -> dict[str, Any]:
 def _cover_model_check(model_path: Path, *, required: bool) -> dict[str, Any]:
     missing = _missing_local_cover_files(model_path)
     exists = not missing
-    display_path = str(model_path.resolve()) if model_path.exists() else str(model_path)
+    # Do not resolve a rejected model directory for display in the health UI.
+    display_path = str(model_path)
     return {
         "name": "local_cover_model",
         "path": display_path,

@@ -9,6 +9,8 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+
+from .path_security import require_regular_artifacts
 from typing import Iterator
 
 from .job_save_lock import job_save_lock
@@ -51,6 +53,7 @@ def is_cuts_version(value: object) -> bool:
 def read_cuts_snapshot(job_dir: Path) -> CutsSnapshot:
     """Read cuts.json once; hash those same bytes. Absence is a distinct, stable version."""
     path = job_dir / "cuts.json"
+    require_regular_artifacts(job_dir, ("cuts.json",))
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
@@ -94,6 +97,7 @@ def read_cuts_file_version(job_dir: Path) -> str:
     For a valid file this equals ``read_cuts_snapshot(job_dir).version``. An empty or corrupt file still has a
     stable version, so a replacement can be checked against the bytes it was planned to replace.
     """
+    require_regular_artifacts(job_dir, ("cuts.json",))
     try:
         raw = (job_dir / "cuts.json").read_bytes()
     except FileNotFoundError:

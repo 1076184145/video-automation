@@ -1,128 +1,395 @@
-﻿name: Build desktop release
+name: Build desktop release
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to build, for example v0.2.4"
+        description: "Explicit batch version, matching the current verified main (for example v0.2.46)"
         required: true
         type: string
+      publish:
+        description: "Create the unused tag if needed and publish the verified CI packages"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
+  contents: read
+  actions: read
 
 concurrency:
-  group: desktop-release-${{ inputs.tag || github.ref_name }}
+  group: desktop-release-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
-  windows-standard:
-    name: Windows Standard package
-    runs-on: windows-latest
-    env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-
+  resolve:
+    name: Require exact main, Tests and accepted Windows build
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+      version: ${{ steps.check.outputs.version }}
+      package_run: ${{ steps.check.outputs.package_run }}
+      package_attempt: ${{ steps.check.outputs.package_attempt }}
     steps:
-      - name: Resolve release version
-        shell: pwsh
-        run: |
-          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+$') {
-            throw "Invalid release tag: $env:RELEASE_TAG"
-          }
-          $version = $env:RELEASE_TAG -replace '^v', ''
-          "RELEASE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Release version: $version"
-
-      - name: Checkout release tag
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ env.RELEASE_TAG }}
-
-      - name: Select packaging convention for the checked-out tag
-        shell: pwsh
-        run: |
-          # A manual run can rebuild an older tag with this workflow. Tags up to v0.2.26 build the slim
-          # bundle with -Lite and publish VideoAutomationLite-* files; later tags use -Slim and
-          # VideoAutomationStandard-*. Read the checked-out scripts instead of guessing from the tag.
-          $build = (Get-Command .\tools\build_desktop.ps1).Parameters
-          $package = (Get-Command .\tools\package_desktop.ps1).Parameters
-          if ($build.ContainsKey("Slim") -and $package.ContainsKey("Slim") -and (Test-Path -LiteralPath "installer\VideoAutomationStandard.iss")) {
-            $switch = "Slim"
-            $prefix = "VideoAutomationStandard"
-          } elseif ($build.ContainsKey("Lite") -and $package.ContainsKey("Lite") -and (Test-Path -LiteralPath "installer\VideoAutomationLite.iss")) {
-            $switch = "Lite"
-            $prefix = "VideoAutomationLite"
-          } else {
-            throw "Cannot determine how $env:RELEASE_TAG builds the slim desktop bundle."
-          }
-          @(
-            "PACKAGE_SWITCH=$switch",
-            "PACKAGE_BUNDLE_EXE=dist/$prefix/$prefix.exe",
-            "RELEASE_ZIP=dist/releases/$prefix-$env:RELEASE_VERSION.zip",
-            "RELEASE_SETUP=dist/installers/$prefix-Setup-$env:RELEASE_VERSION.exe"
-          ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-          Write-Host "Packaging $env:RELEASE_TAG with -$switch as $prefix-*"
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
-
-      - name: Create virtual environment
-        shell: pwsh
+      - name: Verify immutable source and completed CI runs
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        shell: bash
         run: |
-          python -m venv venv
-          .\venv\Scripts\python.exe -m pip install --upgrade pip
+          python -I - <<'PYTHON'
+          import ast
+          import base64
+          import json
+          import os
+          import re
+          import urllib.error
+          import urllib.parse
+          import urllib.request
 
-      - name: Build slim desktop bundle
-        shell: pwsh
-        run: |
-          $slim = @{}
-          $slim[$env:PACKAGE_SWITCH] = $true
-          .\tools\build_desktop.ps1 -InstallDeps -Clean @slim
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["GITHUB_SHA"]
+          tag = os.environ["RELEASE_TAG"]
+          if os.environ["GITHUB_REF"] != "refs/heads/main" or not re.fullmatch(r"[0-9a-f]{40}", sha):
+              raise SystemExit("Dispatch only from the current main branch")
+          if not re.fullmatch(r"v(?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)", tag):
+              raise SystemExit("Expected an explicit numeric vX.Y.Z release version")
 
-      - name: Package slim zip
-        shell: pwsh
-        run: |
-          $slim = @{}
-          $slim[$env:PACKAGE_SWITCH] = $true
-          .\tools\package_desktop.ps1 -SkipBuild -Version $env:RELEASE_VERSION @slim
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
 
-      - name: Install Inno Setup if missing
-        shell: pwsh
-        run: |
-          # The hosted image normally includes the same compiler that build_installer.ps1 looks for.
-          $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
-          if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
-            choco install innosetup --no-progress -y
-          }
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+          def get(path, query=None, allow_missing=False):
+              url = f"https://api.github.com/repos/{repo}/{path}"
+              if query:
+                  url += "?" + urllib.parse.urlencode(query)
+              request = urllib.request.Request(url, headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "VideoAutomationBatchRelease",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              })
+              try:
+                  with opener.open(request, timeout=30) as response:
+                      return json.load(response)
+              except urllib.error.HTTPError as exc:
+                  if allow_missing and exc.code == 404:
+                      return None
+                  raise SystemExit(f"GitHub validation request failed: HTTP {exc.code}") from None
 
-      - name: Build Windows installer
-        shell: pwsh
-        run: .\tools\build_installer.ps1 -Version $env:RELEASE_VERSION
+          if get("git/ref/heads/main")["object"]["sha"] != sha:
+              raise SystemExit("main advanced; rerun after CI on the new commit")
+          tag_ref = get(f"git/ref/tags/{tag}", allow_missing=True)
+          if tag_ref is not None:
+              target = tag_ref["object"]
+              for _ in range(3):
+                  if target["type"] != "tag":
+                      break
+                  target = get("git/tags/" + target["sha"])["object"]
+              if target["type"] != "commit" or target["sha"] != sha:
+                  raise SystemExit("Existing tag points to another commit; never move a release tag")
+          # The tag lookup may omit drafts. Also enumerate releases so an
+          # incomplete previous attempt cannot be silently replaced.
+          if get(f"releases/tags/{tag}", allow_missing=True) is not None:
+              raise SystemExit("Release already exists; never overwrite it")
+          for page in range(1, 101):
+              releases = get("releases", {"per_page": 100, "page": page})
+              if any(release.get("tag_name") == tag for release in releases):
+                  raise SystemExit("Release or draft already exists; never overwrite it")
+              if len(releases) < 100:
+                  break
+          else:
+              raise SystemExit("Release history too large to establish absence")
 
-      - name: Show release assets
-        shell: pwsh
-        run: |
-          foreach ($path in @($env:PACKAGE_BUNDLE_EXE, $env:RELEASE_ZIP, $env:RELEASE_SETUP)) {
-            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-              throw "Expected release file is missing: $path"
-            }
-          }
-          Get-ChildItem dist\releases,dist\installers -File | Select-Object FullName,Length | Format-Table -AutoSize
+          source = get("contents/video_automation/__init__.py", {"ref": sha})
+          tree = ast.parse(base64.b64decode(source["content"]).decode("utf-8"))
+          values = [
+              node.value.value for node in tree.body
+              if isinstance(node, ast.Assign) and len(node.targets) == 1
+              and isinstance(node.targets[0], ast.Name) and node.targets[0].id == "__version__"
+              and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+          ]
+          if values != [tag[1:]]:
+              raise SystemExit("Explicit version does not equal the source package version")
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+          def successful_run(workflow):
+              result = get(f"actions/workflows/{workflow}/runs", {
+                  "event": "push", "branch": "main", "head_sha": sha, "per_page": 100,
+              })
+              runs = [run for run in result["workflow_runs"]
+                      if run["head_sha"] == sha and run["head_branch"] == "main"
+                      and run["event"] == "push" and (run.get("head_repository") or {}).get("full_name") == repo]
+              if not runs:
+                  raise SystemExit(f"No main-push CI run for {workflow} on this exact commit")
+              latest = max(runs, key=lambda run: int(run["id"]))
+              if latest["status"] != "completed" or latest["conclusion"] != "success":
+                  raise SystemExit(f"Latest exact-commit {workflow} run did not finish successfully")
+              return latest
+
+          successful_run("test.yml")
+          package = successful_run("windows-package.yml")
+          artifacts = get(f"actions/runs/{package['id']}/artifacts", {"per_page": 100})["artifacts"]
+          matched = [a for a in artifacts if a["name"] == f"desktop-standard-{sha}" and not a["expired"]]
+          if len(matched) != 1:
+              raise SystemExit("Expected exactly one unexpired verified main package artifact")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"sha={sha}\nversion={tag[1:]}\npackage_run={int(package['id'])}\npackage_attempt={int(package['run_attempt'])}\n")
+          PYTHON
+
+  validate:
+    name: Verify exact CI package contents and upgrade acceptance
+    needs: resolve
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: Video Automation ${{ env.RELEASE_TAG }}
-          draft: false
-          prerelease: false
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-          files: |
-            ${{ env.RELEASE_ZIP }}
-            ${{ env.RELEASE_SETUP }}
+          python-version: "3.12"
+      - name: Download the successful main artifact, not a PR or older tag build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.resolve.outputs.package_run }}
+          name: desktop-standard-${{ needs.resolve.outputs.sha }}
+          path: main-ci-artifact
+
+      - name: Verify provenance, upgrade gate and SHA256 manifest
+        shell: bash
+        env:
+          SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          PACKAGE_RUN: ${{ needs.resolve.outputs.package_run }}
+          PACKAGE_ATTEMPT: ${{ needs.resolve.outputs.package_attempt }}
+        run: |
+          python -I - <<'PYTHON'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+
+          sha = os.environ["SOURCE_SHA"]
+          version = os.environ["VERSION"]
+          artifact = Path("main-ci-artifact")
+          zip_name = f"VideoAutomationStandard-{version}.zip"
+          exe_name = f"VideoAutomationStandard-Setup-{version}.exe"
+          names = {zip_name, exe_name, "SHA256SUMS.txt", "BUILD-PROVENANCE.json", "BUILD-DEPENDENCIES.txt", "BUILD-ACCEPTANCE.json"}
+          files = {}
+          for path in artifact.rglob("*"):
+              if path.is_symlink():
+                  raise SystemExit("Unexpected link in package artifact")
+              if path.is_file():
+                  if path.name in files:
+                      raise SystemExit("Duplicate artifact filename")
+                  files[path.name] = path
+          if set(files) != names or any(p.stat().st_size <= 0 for p in files.values()):
+              raise SystemExit("Unexpected package artifact contents")
+          def digest(path):
+              with path.open("rb") as handle:
+                  return hashlib.file_digest(handle, "sha256").hexdigest()
+          provenance = json.loads(files["BUILD-PROVENANCE.json"].read_text(encoding="utf-8-sig"))
+          acceptance = json.loads(files["BUILD-ACCEPTANCE.json"].read_text(encoding="utf-8-sig"))
+          expected = {
+              "source_sha": sha, "version": version, "event": "push",
+              "repository": os.environ["GITHUB_REPOSITORY"], "run_id": os.environ["PACKAGE_RUN"],
+              "run_attempt": os.environ["PACKAGE_ATTEMPT"],
+              "dependency_inventory_sha256": digest(files["BUILD-DEPENDENCIES.txt"]),
+              "manifest_sha256": digest(files["SHA256SUMS.txt"]),
+              "acceptance_sha256": digest(files["BUILD-ACCEPTANCE.json"]),
+          }
+          if any(provenance.get(k) != v for k, v in expected.items()):
+              raise SystemExit("Package provenance mismatches the successful exact-main run")
+          if (acceptance.get("source_sha") != sha or acceptance.get("version") != version
+                  or acceptance.get("status") != "passed" or acceptance.get("portable_zip_checked") is not True
+                  or acceptance.get("installer_upgrade_checked") is not True or acceptance.get("baseline_version") != "0.2.26"
+                  or acceptance.get("baseline_sha256") != "1fdd55f15dfd60905150a3696479a9516e07bcad50a23a54e03493fd2427603f"
+                  or acceptance.get("legacy_files_removed") is not True or acceptance.get("shortcut_checked") is not True
+                  or acceptance.get("synthetic_markers_preserved") != 4
+                  or not re.fullmatch(r"[0-9a-f]{64}", str(acceptance.get("bundle_executable_sha256", "")))):
+              raise SystemExit("Windows installer/portable acceptance did not pass")
+          manifest = files["SHA256SUMS.txt"].read_text(encoding="ascii").splitlines()
+          expected_manifest = {f"{digest(files[name])}  {name}" for name in (zip_name, exe_name)}
+          if len(manifest) != 2 or set(manifest) != expected_manifest:
+              raise SystemExit("Package SHA256 manifest mismatch")
+          destination = Path("verified-release")
+          destination.mkdir()
+          for name in (zip_name, exe_name, "SHA256SUMS.txt"):
+              shutil.copy2(files[name], destination / name)
+          PYTHON
+
+      - name: Retain only the verified publication inputs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified-publication-${{ needs.resolve.outputs.sha }}
+          path: verified-release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    name: Publish the one explicitly requested batch release
+    if: inputs.publish == true
+    needs: [resolve, validate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+    steps:
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Download only verified publication inputs from this run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified-publication-${{ needs.resolve.outputs.sha }}
+          path: verified-release
+
+      - name: Verify, create the unused explicit tag, upload draft assets and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          python -I - <<'PYTHON'
+          import base64
+          import hashlib
+          import http.client
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["SOURCE_SHA"]
+          tag = os.environ["RELEASE_TAG"]
+          version = os.environ["VERSION"]
+          token = os.environ["GH_TOKEN"]
+          if (os.environ["GITHUB_REF"] != "refs/heads/main" or os.environ["GITHUB_SHA"] != sha
+                  or not re.fullmatch(r"[0-9a-f]{40}", sha) or tag != "v" + version
+                  or not re.fullmatch(r"v(?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)[.](?:0|[1-9][0-9]*)", tag)):
+              raise SystemExit("Invalid explicit publication identity")
+
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+
+          opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+          headers = {"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+                     "User-Agent": "VideoAutomationBatchRelease", "X-GitHub-Api-Version": "2022-11-28"}
+          def api(path, method="GET", body=None, allow_missing=False):
+              request = urllib.request.Request(
+                  f"https://api.github.com/repos/{repo}/{path}", method=method,
+                  headers={**headers, "Content-Type": "application/json"},
+                  data=json.dumps(body).encode() if body is not None else None,
+              )
+              try:
+                  with opener.open(request, timeout=30) as reply:
+                      return json.load(reply)
+              except urllib.error.HTTPError as exc:
+                  if allow_missing and exc.code == 404:
+                      return None
+                  raise SystemExit(f"GitHub publication request failed: HTTP {exc.code}; inspect the existing tag or draft before retry") from None
+
+          def assert_release_absent():
+              if api(f"releases/tags/{tag}", allow_missing=True) is not None:
+                  raise SystemExit("Release already exists; never overwrite it")
+              for page in range(1, 101):
+                  releases = api(f"releases?per_page=100&page={page}")
+                  if any(release.get("tag_name") == tag for release in releases):
+                      raise SystemExit("Release or draft already exists; never overwrite it")
+                  if len(releases) < 100:
+                      return
+              raise SystemExit("Release history too large to establish absence")
+
+          def verify_main_and_tag(allow_missing=False):
+              if api("git/ref/heads/main")["object"]["sha"] != sha:
+                  raise SystemExit("main advanced; no publication")
+              ref = api(f"git/ref/tags/{tag}", allow_missing=allow_missing)
+              if ref is None:
+                  return False
+              target = ref["object"]
+              for _ in range(3):
+                  if target["type"] != "tag":
+                      break
+                  target = api("git/tags/" + target["sha"])["object"]
+              if target["type"] != "commit" or target["sha"] != sha:
+                  raise SystemExit("Explicit tag already points elsewhere; never move it")
+              return True
+
+          root = Path("verified-release")
+          names = [f"VideoAutomationStandard-{version}.zip", f"VideoAutomationStandard-Setup-{version}.exe", "SHA256SUMS.txt"]
+          paths = [root / name for name in names]
+          if {p.name for p in root.iterdir()} != set(names) or any(p.is_symlink() or not p.is_file() or p.stat().st_size <= 0 for p in paths):
+              raise SystemExit("Unexpected publication inputs")
+          def digest(path):
+              with path.open("rb") as handle:
+                  return hashlib.file_digest(handle, "sha256").hexdigest()
+          manifest = paths[2].read_text(encoding="ascii").splitlines()
+          if len(manifest) != 2 or set(manifest) != {f"{digest(p)}  {p.name}" for p in paths[:2]}:
+              raise SystemExit("Publication inputs failed SHA256 verification")
+
+          # No repository write until exact-main gated artifacts and manifest
+          # verification have passed. A validation-only dispatch never runs this job.
+          tag_exists = verify_main_and_tag(allow_missing=True)
+          assert_release_absent()
+          if not tag_exists:
+              api("git/refs", "POST", {"ref": f"refs/tags/{tag}", "sha": sha})
+          verify_main_and_tag()
+          assert_release_absent()
+
+          notes = api("contents/docs/RELEASE_NOTES_" + tag + ".md?ref=" + sha, allow_missing=True)
+          body = {"tag_name": tag, "target_commitish": sha, "name": "Video Automation " + tag,
+                  "draft": True, "prerelease": False, "generate_release_notes": notes is None}
+          if notes is not None:
+              if int(notes["size"]) > 65536 or notes.get("encoding") != "base64":
+                  raise SystemExit("Unexpected release notes format")
+              body["body"] = base64.b64decode(notes["content"]).decode("utf-8")
+          draft = api("releases", "POST", body)
+          if draft.get("draft") is not True or draft.get("tag_name") != tag:
+              raise SystemExit("Unexpected release draft state")
+          release_id = int(draft["id"])
+
+          # Send only the verified files, streaming them to the fixed GitHub
+          # upload origin. No third-party release action can overwrite assets.
+          for path in paths:
+              size = path.stat().st_size
+              upload = http.client.HTTPSConnection("uploads.github.com", timeout=180)
+              try:
+                  with path.open("rb") as handle:
+                      upload.request("POST", f"/repos/{repo}/releases/{release_id}/assets?name={urllib.parse.quote(path.name, safe='')}",
+                                     body=handle, headers={**headers, "Content-Type": "application/octet-stream",
+                                                           "Content-Length": str(size)})
+                      reply = upload.getresponse()
+                      if reply.status != 201:
+                          raise SystemExit(f"Asset upload failed: HTTP {reply.status}; leave release as draft")
+                      asset = json.loads(reply.read())
+                      if asset.get("name") != path.name or asset.get("digest") != "sha256:" + digest(path) or asset.get("size") != size:
+                          raise SystemExit("Uploaded asset digest mismatch; leave release as draft")
+              finally:
+                  upload.close()
+
+          draft = api(f"releases/{release_id}")
+          assets = draft.get("assets", [])
+          if draft.get("draft") is not True or draft.get("tag_name") != tag or len(assets) != 3:
+              raise SystemExit("Unexpected draft state; do not publish")
+          for path in paths:
+              matches = [asset for asset in assets if asset["name"] == path.name]
+              if (len(matches) != 1 or matches[0].get("digest") != "sha256:" + digest(path)
+                      or matches[0].get("size") != path.stat().st_size):
+                  raise SystemExit("Draft assets do not match the validated packages; leave draft")
+          verify_main_and_tag()
+          published = api(f"releases/{release_id}", "PATCH", {"draft": False})
+          if published.get("draft") is not False or published.get("tag_name") != tag:
+              raise SystemExit("Release publication was not confirmed")
+          print("Explicit verified batch release published:", tag)
+          PYTHON
