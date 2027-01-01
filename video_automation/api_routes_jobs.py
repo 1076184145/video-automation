@@ -40,7 +40,7 @@ from .cuts_version import (
     read_cuts_snapshot,
     require_cuts_version,
 )
-from .job_save_lock import JobSaveLock, job_save_lock
+from .job_save_lock import JobSaveLock, job_save_lock, review_save_lock
 from .path_security import checked_local_directory, configured_root_health, nofollow_stat, require_regular_artifacts
 from .events import deferred_events
 from .io_utils import move_file, read_json_file, write_json_atomic
@@ -257,7 +257,7 @@ class JobRoutes:
             return
         settings = self.api_context.settings
         try:
-            with job_save_lock(job_dir):
+            with review_save_lock(job_dir):
                 if load_job(job_dir / "job.json") is None:
                     raise ReviewError("review_job_missing", "The job no longer exists.", 404)
                 if operation == "get":
@@ -836,14 +836,26 @@ class JobRoutes:
             )
             return
         tombstone = job_dir.with_name(f".{job_dir.name}.deleting-{uuid.uuid4().hex}")
+        # Do not rename the job out from under an in-flight review snapshot or
+        # screenshot. Keep deletion nonblocking and release after the tombstone
+        # move: new review requests cannot open the missing job directory.
+        review_lock = None
+        acquired = False
         try:
+            review_lock = review_save_lock(job_dir)
+            acquired = review_lock.acquire(blocking=False)
+            if not acquired:
+                raise OSError("review is busy")
             job_dir.replace(tombstone)
-        except OSError:
+        except (OSError, ValueError):
             self._json(
                 {"error": "job files are still in use", "code": "job_files_in_use"},
                 status=409,
             )
             return
+        finally:
+            if acquired and review_lock is not None:
+                review_lock.release()
         try:
             delete_job_records(settings, job_name)
         except Exception:

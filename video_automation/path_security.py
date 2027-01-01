@@ -57,7 +57,7 @@ def checked_descendant(root: Path, parts: tuple[str, ...], *, allow_missing: boo
     return candidate
 
 
-def walk_regular_files(root: Path) -> Iterator[Path]:
+def walk_regular_files(root: Path, *, exclude_root_dirs: frozenset[str] = frozenset()) -> Iterator[Path]:
     """Do not recurse through symlinks or junction/reparse directories on any OS."""
     try:
         if not stat.S_ISDIR(nofollow_stat(root).st_mode):
@@ -68,6 +68,8 @@ def walk_regular_files(root: Path) -> Iterator[Path]:
         base = Path(folder)
         safe_dirs = []
         for name in dirs:
+            if base == root and name.casefold() in exclude_root_dirs:
+                continue
             try:
                 if stat.S_ISDIR(nofollow_stat(base / name).st_mode):
                     safe_dirs.append(name)

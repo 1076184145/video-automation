@@ -8,6 +8,7 @@ import os
 import re
 import stat
 import tempfile
+import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -169,11 +170,15 @@ def _transcript_cues(payload: dict | None) -> list[dict[str, Any]] | None:
             if not isinstance(item, dict) or not isinstance(item.get("text"), str):
                 return None
             start, end = _seconds_ms(item.get("start")), _seconds_ms(item.get("end"))
-            if end <= start:
+            # A zero-length cue is legal in the transcript editor and carries
+            # no display interval. Do not discard its valid neighbors. A reversed
+            # range remains corrupt, even if rounding would make both ends equal.
+            if float(item["end"]) < float(item["start"]):
                 return None
             item["text"].encode("utf-8")  # reject invalid escaped Unicode before export
-            if item["text"].strip():
-                cues.append({"start_ms": start, "end_ms": end, "text": item["text"]})
+            if end == start or not item["text"].strip():
+                continue
+            cues.append({"start_ms": start, "end_ms": end, "text": item["text"]})
     except (ValueError, UnicodeError):
         return None
     return sorted(cues, key=lambda cue: (cue["start_ms"], cue["end_ms"]))
@@ -237,8 +242,14 @@ def _source_ranges(spans: list[_Span] | None, start: int, end: int | None, budge
     point = end is None or start == end
     high = start if point else end
     assert high is not None
-    if start < 0 or high < start or high > spans[-1].output_end:
+    last = spans[-1].output_end
+    if start < 0 or high < start or start > last or (not point and start == last):
         return [], "unavailable"
+    # Actual encoded output can include a final padding frame beyond the
+    # recorded clip map. Never extrapolate source time, but preserve every
+    # provable part of an interval and explicitly mark the uncovered tail.
+    partial = not point and high > last
+    high = min(high, last)
     ranges = []
     first = max(0, bisect.bisect_right(starts, start) - 1)
     for index in range(first, len(spans)):
@@ -257,7 +268,7 @@ def _source_ranges(spans: list[_Span] | None, start: int, end: int | None, budge
         ranges.append({"span_index": index, "output_start_ms": low, "output_end_ms": upper,
                        "source_start_ms": span.source_start + low - span.output_start,
                        "source_end_ms": span.source_start + upper - span.output_start})
-    return ranges, "mapped" if ranges else "unavailable"
+    return ranges, ("partial" if partial else "mapped") if ranges else "unavailable"
 
 
 class _CueIndex:
@@ -317,8 +328,14 @@ def _subtitle_match(marker: dict, spans: list[_Span] | None, ranges: list[dict],
     source, mapped, assoc_source, associated = tracks
     if mapped is not None and spans and ranges:
         cues = _mapped_cues(mapped, spans, ranges, budget)
-        return {"subtitle_source": source, "subtitle_match": "mapped" if cues else "none", "subtitles": cues,
-                "subtitle_note": "根据当前原片字幕/转写和已验证视频时间映射获取，未证明成片烧录字幕一致。" if cues else "可靠映射区间内当前字幕/转写没有匹配；未证明成片没有烧录文字。"}
+        partial = marker.get("source_match") == "partial"
+        note = "根据当前原片字幕/转写和已验证视频时间映射获取，未证明成片烧录字幕一致。" if cues else "可靠映射区间内当前字幕/转写没有匹配；未证明成片没有烧录文字。"
+        if source == "transcript.json":
+            note += "若当前剪辑设置字幕覆写，此处仍是原片转写文字。"
+        if partial:
+            note += "只覆盖已映射的部分，未映射尾部字幕未知。"
+        return {"subtitle_source": source, "subtitle_match": "mapped" if cues else "unavailable" if partial else "none", "subtitles": cues,
+                "subtitle_note": note}
     if associated is not None:
         cues = []
         for cue in associated.overlaps(marker["start_ms"], marker["end_ms"]):
@@ -332,7 +349,10 @@ def _subtitle_match(marker: dict, spans: list[_Span] | None, ranges: list[dict],
 def _screenshot(job_dir: Path, video_name: str, marker: dict) -> dict:
     screenshot = marker.get("screenshot")
     if not isinstance(screenshot, dict) or screenshot.get("status") != "ready":
-        return {"status": "failed" if isinstance(screenshot, dict) and screenshot.get("status") == "failed" else "unavailable", "path": None, "absolute_path": None, "capture_ms": screenshot.get("capture_ms") if isinstance(screenshot, dict) and type(screenshot.get("capture_ms")) is int else None}
+        failure = {"status": "failed" if isinstance(screenshot, dict) and screenshot.get("status") == "failed" else "unavailable", "path": None, "absolute_path": None, "capture_ms": screenshot.get("capture_ms") if isinstance(screenshot, dict) and type(screenshot.get("capture_ms")) is int else None}
+        if isinstance(screenshot, dict) and screenshot.get("error") in {"capture_failed", "frame_limit"}:
+            failure["error"] = screenshot["error"]
+        return failure
     rel = screenshot.get("path")
     stem = Path(video_name).stem
     capture = screenshot.get("capture_ms")
@@ -378,6 +398,8 @@ def _markdown(payload: dict) -> str:
     for ordinal, marker in enumerate(payload["markers"], 1):
         start, end = marker["start_ms"], marker["end_ms"]
         lines.extend([f"## 修改意见 {ordinal}", "", f"- 标记 ID：{marker['id']}", f"- 成片时间：{_clock(start)}" + (f" 至 {_clock(end)}" if end is not None else ""), f"- 分类：{_CATEGORY[marker['category']]} ({marker['category']})", f"- 状态：{_STATUS[marker['status']]} ({marker['status']})", f"- 截图状态：{marker['screenshot']['status']}"])
+        if marker["screenshot"].get("error") == "frame_limit":
+            lines.append("- 截图未生成：该视频截图数量已达上限。")
         if marker["screenshot"]["absolute_path"]:
             lines.extend(["- 截图路径：", _quoted(marker["screenshot"]["absolute_path"])])
         lines.extend([f"- 原片时间映射：{marker['source_match']}。{marker['source_note']}"])
@@ -403,12 +425,12 @@ def _safe_dir(parent: Path, name: str) -> Path:
 
 
 def export_review_markers(settings: Any, job_dir: Path, video_name: str, snapshot: dict, *, expected_revision: int, video_version: str) -> dict:
-    """Export a single validated snapshot under the caller's job_save_lock.
+    """Export a single validated snapshot under the caller's review lock.
 
     A unique per-export directory atomically publishes both files together. A
     later export cannot replace earlier links. No file path comes from HTTP.
     """
-    from .review_markers import ReviewError, require_snapshot_current, review_video_identity
+    from .review_markers import require_review_video_version, require_snapshot_current
 
     if video_name not in _VIDEO_NAMES:
         raise ValueError("unsupported review video")
@@ -418,13 +440,15 @@ def export_review_markers(settings: Any, job_dir: Path, video_name: str, snapsho
     if load_job(job_dir / "job.json") is None:
         raise FileNotFoundError("job not found")
     require_snapshot_current(snapshot, expected_revision, video_version)
-    media, identity, version = review_video_identity(settings, job_dir, video_name)
-    if version != video_version or identity != snapshot["video"]:
-        raise ReviewError("review_video_changed", "The review video changed; reload before exporting.", 409)
+    # The authenticated route obtained this snapshot under its review lock
+    # and already measured the video once. Reuse its measured duration; only
+    # the bounded fingerprint needs checking again before reading/publication.
+    identity = snapshot["video"]
+    media = require_review_video_version(job_dir, video_name, identity, video_version)
     spans = _verified_spans(media)
     cuts = _artifact_json(job_dir, "cuts.json") if spans else None
     plan_match = None
-    if cuts and isinstance(cuts.get("clips"), list) and cuts["clips"]:
+    if cuts is not None and isinstance(cuts.get("clips"), list):
         plan_match = source_spans(cuts) == [(span.source_start / 1000, span.source_end / 1000) for span in spans or []]
     tracks = _subtitle_tracks(job_dir, video_name, spans)
     records = []
@@ -436,9 +460,13 @@ def export_review_markers(settings: Any, job_dir: Path, video_name: str, snapsho
             raise ValueError("invalid review marker")
         ranges, match = _source_ranges(spans, marker["start_ms"], marker["end_ms"], budget, starts)
         screenshot = _screenshot(job_dir, video_name, item)
-        marker.update({"source_ranges": ranges, "source_match": match,
-                       "source_note": "已验证该视频版本的渲染时间映射。" if ranges else "缺少该视频版本有效的渲染时间映射，或标记超出映射区间；未读取原片。",
-                       "screenshot": screenshot, "screenshot_path": screenshot["absolute_path"], **_subtitle_match(marker, spans, ranges, tracks, budget)})
+        tail = marker["end_ms"] - ranges[-1]["output_end_ms"] if match == "partial" else 0 if match == "mapped" else None
+        note = "已验证该视频版本的渲染时间映射。" if ranges else "缺少该视频版本有效的渲染时间映射，或标记超出映射区间；未读取原片。"
+        if tail:
+            note += f"仅映射与剪辑记录重叠的部分；末尾 {tail} 毫秒未映射，不能推断原片时间。"
+        marker.update({"source_ranges": ranges, "source_match": match, "source_unmapped_tail_ms": tail,
+                       "source_note": note, "screenshot": screenshot, "screenshot_path": screenshot["absolute_path"]})
+        marker.update(_subtitle_match(marker, spans, ranges, tracks, budget))
         records.append(marker)
     payload = {"schema_version": 1, "revision": expected_revision, "video": identity, "video_version": video_version,
                "video_path": str(media), "time_basis": "output", "video_matches_current_cut_plan": plan_match, "markers": records}
@@ -462,11 +490,25 @@ def export_review_markers(settings: Any, job_dir: Path, video_name: str, snapsho
                 handle.write(content)
                 handle.flush()
                 os.fsync(handle.fileno())
-        _, latest_identity, latest_version = review_video_identity(settings, job_dir, video_name)
-        if latest_identity != identity or latest_version != video_version:
-            raise ReviewError("review_video_changed", "The review video changed; reload before exporting.", 409)
-        nofollow_stat(pending)
-        pending.rename(final)
+        # Windows indexing/antivirus may briefly hold a directory. Retry only
+        # PermissionError, and check the video and no-overwrite boundary before
+        # each attempt. No extra ffprobe and no partial pair is published.
+        for attempt in range(5):
+            require_review_video_version(job_dir, video_name, identity, video_version)
+            nofollow_stat(pending)
+            try:
+                nofollow_stat(final)
+            except FileNotFoundError:
+                pass
+            else:
+                raise FileExistsError("review export destination already exists")
+            try:
+                pending.rename(final)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
     finally:
         # Remove only our own uncommitted pair, never an existing export.
         try:

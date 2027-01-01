@@ -18,9 +18,9 @@ class JobSaveLock:
     process on the same jobs folder. A change to the job and the decisions it rests on never interleave with another
     one, in this process or in another."""
 
-    def __init__(self, job_dir: Path) -> None:
+    def __init__(self, job_dir: Path, *, lock_folder: str = _SAVE_LOCKS_FOLDER) -> None:
         self._thread_lock = threading.Lock()
-        self._path = checked_local_directory(job_dir, allow_missing=True).parent.parent / _SAVE_LOCKS_FOLDER / f"{job_dir.name}.lock"
+        self._path = checked_local_directory(job_dir, allow_missing=True).parent.parent / lock_folder / f"{job_dir.name}.lock"
         self._file_lock: CrossProcessFileLock | None = None
 
     def acquire(self, blocking: bool = True) -> bool:
@@ -72,4 +72,22 @@ def job_save_lock(job_dir: Path) -> JobSaveLock:
         if lock is None:
             lock = JobSaveLock(key)
             _LOCKS[key] = lock
+        return lock
+
+
+_REVIEW_LOCKS: dict[Path, JobSaveLock] = {}
+
+
+def review_save_lock(job_dir: Path) -> JobSaveLock:
+    """Serialize review snapshots and writes independently of cuts/transcript/approval.
+
+    FFprobe/FFmpeg can block for seconds; video fingerprint checks still protect
+    against worker replacement, which never held the ordinary edit lock.
+    """
+    key = checked_local_directory(job_dir, allow_missing=True)
+    with _LOCKS_GUARD:
+        lock = _REVIEW_LOCKS.get(key)
+        if lock is None:
+            lock = JobSaveLock(key, lock_folder="job-review-locks")
+            _REVIEW_LOCKS[key] = lock
         return lock

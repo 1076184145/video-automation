@@ -313,7 +313,14 @@ def job_files(job_dir: Path, file_ids: dict[str, FileId] | None = None) -> list[
     # Jobs change while they are listed: atomic writes rename their temp files into place and renders
     # remove their work folders. os.walk skips a folder that is gone by the time it is read, and an
     # entry that vanished after it was listed is skipped, instead of failing the whole listing.
-    listed = walk_regular_files(job_dir)
+    # Review screenshots, archives and exports have their own exact-file
+    # capability requests. Never scan or bulk grant these potentially large trees.
+    review_dirs = frozenset({"review_exports"} | {
+        f"{stem}.review.{suffix}"
+        for stem in ("final", "review", "web_preview")
+        for suffix in ("frames", "history")
+    })
+    listed = walk_regular_files(job_dir, exclude_root_dirs=review_dirs)
     for path in sorted(listed):
         relative_name = str(path.relative_to(job_dir)).replace("\\", "/")
         if is_unfinished(relative_name):

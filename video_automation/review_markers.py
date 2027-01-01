@@ -142,6 +142,21 @@ def review_video_identity(settings: Any, job_dir: Path, video_name: Any) -> tupl
     return video, identity, version
 
 
+def require_review_video_version(job_dir: Path, video_name: Any, identity: dict, version: str) -> Path:
+    """Revalidate a previously probed identity without another FFprobe process."""
+    name = _video_name(video_name)
+    try:
+        video = checked_local_directory(job_dir) / name
+        info, current = _fingerprint(video)
+        if (current != version or identity.get("name") != name
+                or identity.get("size_bytes") != info.st_size
+                or identity.get("modified_at_ns") != str(info.st_mtime_ns)):
+            raise ValueError("changed video")
+        return video
+    except (OSError, ValueError, TypeError, AttributeError):
+        raise _conflict("review_video_changed", "The video changed. Reload the review.") from None
+
+
 def _empty(identity: dict, version: str) -> dict:
     return {"schema_version": 1, "revision": 0, "video": identity, "video_version": version,
             "time_basis": "output", "markers": []}
@@ -159,6 +174,9 @@ def _marker_fields(raw: dict, duration: int) -> dict:
     start, end = raw.get("start_ms"), raw.get("end_ms")
     if not _safe_int(start, 0, duration) or (end is not None and not _safe_int(end, start, duration)):
         raise ReviewError("invalid_review_time", "Marker times must be integer milliseconds within the selected video.")
+    # A zero-length range is a point. Older clients could save equality.
+    if end == start:
+        end = None
     category, status = raw.get("category", "other"), raw.get("status", "pending")
     if not isinstance(category, str) or category not in CATEGORIES or not isinstance(status, str) or status not in STATUSES:
         raise ReviewError("invalid_review_marker", "Choose a supported category and status.")
@@ -210,7 +228,7 @@ def _validate_saved(raw: Any, video_name: str) -> dict:
         if not _valid_uuid(marker_id) or marker_id in ids:
             raise ValueError("invalid marker ID")
         ids.add(marker_id)
-        _marker_fields(marker, video["duration_ms"])
+        marker.update(_marker_fields(marker, video["duration_ms"]))
         shot = marker["screenshot"]
         if not isinstance(shot, dict) or not _safe_int(shot.get("capture_ms"), 0, video["duration_ms"]):
             raise ValueError("invalid screenshot")
@@ -218,7 +236,7 @@ def _validate_saved(raw: Any, video_name: str) -> dict:
             if set(shot) != {"path","capture_ms","status"} or not _valid_frame_path(video_name, marker_id, shot.get("path")):
                 raise ValueError("invalid screenshot path")
         elif shot.get("status") == "failed":
-            if set(shot) != {"path","capture_ms","status","error"} or shot["path"] is not None or shot["error"] != "capture_failed":
+            if set(shot) != {"path","capture_ms","status","error"} or shot["path"] is not None or shot["error"] not in ("capture_failed", "frame_limit"):
                 raise ValueError("invalid failed screenshot")
         else:
             raise ValueError("invalid screenshot status")
@@ -299,9 +317,15 @@ def _write_json(path: Path, data: dict, *, new: bool = False) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         if new:
-            # Linking a fully written temp file makes a new complete entry atomically
-            # without ever replacing an archive. Both entries are on the same volume.
-            os.link(temp_path, path)
+            # The archive caller creates a fresh exclusive private directory. No
+            # other legitimate writer can publish here; never overwrite a file.
+            try:
+                nofollow_stat(path)
+            except FileNotFoundError:
+                pass
+            else:
+                raise FileExistsError(path.name)
+            temp_path.rename(path)
         else:
             replace_file(temp_path, path)
     finally:
@@ -312,6 +336,27 @@ def _local_subdir(root: Path, name: str) -> Path:
     directory = checked_local_directory(root / name, allow_missing=True)
     directory.mkdir(exist_ok=True)
     return checked_local_directory(directory)
+
+
+def _archive_snapshot(root: Path, video: Path, snapshot: dict) -> Path:
+    history = _local_subdir(root, f"{video.stem}.review.history")
+    if sum(1 for _ in history.iterdir()) >= MAX_FRAME_FILES:
+        raise _conflict("review_limit", "The archive has reached its limit. Old data was retained.")
+    # Exclusive mkdir works even on FAT/exFAT and restricted Windows. A unique
+    # namespace avoids POSIX rename's overwrite semantics: a second writer cannot
+    # acquire this directory. Archive content itself is published atomically.
+    slot = history / f"{snapshot['revision']}-{uuid.uuid4()}"
+    slot.mkdir(mode=0o700, exist_ok=False)
+    archive = slot / "review.json"
+    try:
+        _write_json(archive, _persisted(snapshot), new=True)
+    except BaseException:
+        try:
+            slot.rmdir()  # only our own empty, uncommitted directory
+        except OSError:
+            pass
+        raise
+    return archive
 
 
 def _frame_path(root: Path, video_name: str, marker_id: str, shot: dict) -> Path | None:
@@ -337,7 +382,7 @@ def _capture(settings: Any, video: Path, marker: dict, duration: int, frame_ms: 
         directory = _local_subdir(video.parent, f"{video.stem}.review.frames")
         # Archived frames are immutable too. A bounded number of outputs protects disk use.
         if sum(1 for _ in directory.iterdir()) >= MAX_FRAME_FILES:
-            return failure
+            return {**failure, "error": "frame_limit"}
         filename = f"{marker['id']}-{uuid.uuid4()}.jpg"
         target = directory / filename
         fd, temporary = tempfile.mkstemp(prefix=".review-frame-", suffix=".jpg", dir=directory)
@@ -347,18 +392,19 @@ def _capture(settings: Any, video: Path, marker: dict, duration: int, frame_ms: 
             str(settings.ffmpeg_path), "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
             "-protocol_whitelist", "file", "-f", "mov", "-enable_drefs", "0", "-ss", f"{capture_ms / 1000:.3f}", "-i", str(video),
             "-map", "0:v:0", "-frames:v", "1", "-vf",
-            "scale=1280:1280:force_original_aspect_ratio=decrease", "-threads", "1",
+            "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease", "-threads", "1",
             "-q:v", "3", "-fs", str(MAX_SCREENSHOT_BYTES), "-f", "image2", "-update", "1", str(temp_path),
         ], timeout=25, stop_process_tree=True)
         info = _plain_file(temp_path)
         if result.returncode or not 4 <= info.st_size <= MAX_SCREENSHOT_BYTES:
             return failure
-        with temp_path.open("rb") as frame:
+        with temp_path.open("r+b") as frame:
             if frame.read(2) != b"\xff\xd8":
                 return failure
             frame.seek(-2, os.SEEK_END)
             if frame.read(2) != b"\xff\xd9":
                 return failure
+            os.fsync(frame.fileno())
         # Refuse collision even though both IDs are backend-generated.
         try:
             nofollow_stat(target)
@@ -398,16 +444,12 @@ def mutate_review(settings: Any, job_dir: Path, payload: dict) -> dict:
     if action == "archive":
         if not snapshot["video_changed"] or not _safe_int(expected, 0, MAX_SAFE_INT) or expected != snapshot["revision"] or client_version != snapshot["video_version"] or payload.get("current_video_version") != version:
             raise _conflict("review_revision_conflict", "The versions changed. Reload before archiving the old review.")
-        archive_dir = _local_subdir(job_dir, f"{video.stem}.review.history")
-        if sum(1 for _ in archive_dir.iterdir()) >= MAX_FRAME_FILES:
-            raise _conflict("review_limit", "The archive has reached its limit. Old data was retained.")
-        archive_path = archive_dir / f"{snapshot['revision']}-{uuid.uuid4()}.json"
-        _write_json(archive_path, _persisted(snapshot), new=True)
-        if _fingerprint(video)[1] != version:
-            raise _conflict("review_video_changed", "The video changed while archiving. Old data was retained.")
+        require_review_video_version(job_dir, name, identity, version)
+        archive_path = _archive_snapshot(job_dir, video, snapshot)
+        require_review_video_version(job_dir, name, identity, version)
         updated = _empty(identity, version)
         _write_json(path, updated)
-        return {**updated, "video_changed": False, "archive_path": f"{archive_dir.name}/{archive_path.name}"}
+        return {**updated, "video_changed": False, "archive_path": archive_path.relative_to(job_dir).as_posix()}
 
     require_snapshot_current(snapshot, expected, client_version)
     if not isinstance(action, str) or action not in ("create", "update", "delete"):
@@ -448,14 +490,14 @@ def mutate_review(settings: Any, job_dir: Path, payload: dict) -> dict:
         raise _conflict("review_limit", "The review revision is exhausted.")
     if marker is not None:
         if capture:
+            require_review_video_version(job_dir, name, identity, version)
             marker["screenshot"] = _capture(settings, video, marker, identity["duration_ms"], frame_ms)
         if action == "create":
             markers.append(marker)
     updated = {**_persisted(snapshot), "revision": snapshot["revision"] + 1,
                "markers": sorted(markers, key=lambda item: item["start_ms"])}
     try:
-        if _fingerprint(video)[1] != version:
-            raise _conflict("review_video_changed", "The video changed during the save. Nothing was overwritten.")
+        require_review_video_version(job_dir, name, identity, version)
         _write_json(path, updated)
     except BaseException:
         if capture and marker is not None:
