@@ -1,4 +1,8 @@
 export const en = {
+  "review_markers.confirm": "Confirm",
+  "review_markers.cancel_range": "Cancel range",
+  "review_markers.frame_unavailable": "Screenshot unavailable; recapture it.",
+  "review_markers.frame_limit": "Screenshot storage limit reached. Existing frames and notes are retained; check historic files and storage.",
   "review_markers.title": "Review markers",
   "review_markers.enter": "Review final video",
   "review_markers.exit": "Exit review",

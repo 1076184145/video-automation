@@ -29,6 +29,7 @@ import {
 import { FLOW_EDIT, FLOW_FINISH, finishOfRough, jobFlow } from "./flow.js";
 import { renderTimeline } from "./timeline.js";
 import { createReviewMarkerController } from "./review-markers.js";
+import { registerRouteGuard, renderRoute } from "./router.js";
 import { showToast } from "./toast.js";
 import { errorState, loadingState } from "./ui-states.js";
 import { fileMap, formatTime, isTerminal, jobName as nameOfJob } from "./utils.js";
@@ -78,7 +79,18 @@ export async function renderJobDetail(match, { signal } = {}) {
   let disposed = false;
   let loadVersion = 0;
   const actionCleanups = [];
-  const reviewMarkers = createReviewMarkerController(app, name);
+  let deferredReviewLanguage = false;
+  const reviewMarkers = createReviewMarkerController(app, name, {onClose: () => {
+    if (deferredReviewLanguage && !isEditingClips && !isEditingTranscript && !disposed) {
+      deferredReviewLanguage = false;
+      void renderRoute({type: "languagechange"});
+    }
+  }});
+  const unregisterReviewGuard = registerRouteGuard({
+    active: reviewMarkers.active,
+    leave: () => reviewMarkers.confirmNavigation(isEditingClips || isEditingTranscript),
+    refresh: type => { if (type === "languagechange") deferredReviewLanguage = true; },
+  });
   const hasUnsavedChanges = () => isEditingClips || isEditingTranscript || reviewMarkers.dirty();
 
   app.innerHTML = loadingState(t("common.loading"));
@@ -198,7 +210,7 @@ export async function renderJobDetail(match, { signal } = {}) {
   let navigationPromptOpen = false;
   const guardNavigation = async (event) => {
     const anchor = event.target?.closest?.('a[href^="#/"]');
-    if (!anchor || !hasUnsavedChanges()) return;
+    if (!anchor || reviewMarkers.active() || !hasUnsavedChanges()) return;
     event.preventDefault();
     event.stopPropagation();
     if (navigationPromptOpen) return;
@@ -792,10 +804,9 @@ export async function renderJobDetail(match, { signal } = {}) {
     const slot = target.querySelector("[data-stage-media-slot]");
     const media = slot ? stageMediaElement(job, files) : null;
     if (slot && media && media.parentElement !== slot) slot.replaceChildren(media);
-    if (slot && media) {
-      const reviewFile = stageStep === FLOW_FINISH && files.has("final.mp4") ? "final.mp4" : stageMediaFile(stageStep, files);
-      reviewMarkers.bindEntry(slot, nameOfJob(job), reviewFile, reviewFile === "final.mp4");
-    }
+    const reviewEntry = target.querySelector("[data-stage-review-entry]");
+    const reviewFile = media ? (stageStep === FLOW_FINISH && files.has("final.mp4") ? "final.mp4" : stageMediaFile(stageStep, files)) : "";
+    reviewMarkers.bindEntry(reviewEntry, nameOfJob(job), reviewFile, reviewFile === "final.mp4");
     if (slot && !media && !slot.querySelector(".stage-media-empty")) {
       slot.innerHTML = `<div class="stage-media-empty">${t("job.no_preview")}</div>`;
     }
@@ -847,6 +858,7 @@ export async function renderJobDetail(match, { signal } = {}) {
   }, 10000);
   return () => {
     disposed = true;
+    unregisterReviewGuard();
     reviewMarkers.dispose();
     loadVersion += 1;
     stopEvents();

@@ -331,6 +331,7 @@ function renderRoughStep(ctx) {
     <section class="stage-rough">
       <div class="stage-media-col">
         <div class="stage-media wide" data-stage-media-slot></div>
+        <div class="stage-review-entry" data-stage-review-entry></div>
       </div>
       <aside class="stage-card stage-summary">
         ${withoutVideo(ctx) ? `<div class="stage-primary">${renderWithoutVideo(ctx)}</div>` : `<div class="stage-ok">${icon("check")}<span>${t("stage.rough_ready")}</span></div>`}
@@ -611,6 +612,7 @@ function renderFinishStep(ctx) {
     <section class="stage-finish">
       <div class="stage-phone-col">
         <div class="stage-phone" data-stage-media-slot></div>
+        <div class="stage-review-entry" data-stage-review-entry></div>
       </div>
       <div class="stage-controls">
         <article class="stage-card stage-primary">${primary}</article>

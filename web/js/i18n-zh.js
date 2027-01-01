@@ -1,4 +1,8 @@
 export const zh = {
+  "review_markers.confirm": "确认",
+  "review_markers.cancel_range": "取消区间",
+  "review_markers.frame_unavailable": "截图文件无法访问，可重新抽帧。",
+  "review_markers.frame_limit": "截图存储已达到上限。旧截图及修改意见保留，请先检查存储空间和历史记录。",
   "review_markers.title": "审片标记",
   "review_markers.enter": "审阅成片",
   "review_markers.exit": "退出审片",

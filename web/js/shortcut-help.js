@@ -17,6 +17,8 @@ export function installShortcutHelp() {
   document.body.appendChild(button);
   button.addEventListener("click", openShortcutHelp);
   document.addEventListener("keydown", (event) => {
+    // Native review owns its own inline help; a body-appended modal would sit behind its top layer.
+    if (document.querySelector(".review-marker-dialog[open], .confirm-top-layer[open]")) return;
     if (event.key === "Escape") {
       if (document.getElementById("shortcut-modal")) {
         event.preventDefault();
@@ -37,6 +39,7 @@ export function installShortcutHelp() {
 }
 
 function openShortcutHelp() {
+  if (document.querySelector(".review-marker-dialog[open], .confirm-top-layer[open]")) return;
   const replacing = Boolean(document.getElementById("shortcut-modal"));
   if (!replacing) returnFocus = document.activeElement;
   closeShortcutHelp(false, true);

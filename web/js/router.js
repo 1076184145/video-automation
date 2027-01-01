@@ -6,6 +6,19 @@ import { escapeHtml } from "./utils.js";
 const routes = [];
 let cleanup = null;
 let renderId = 0;
+let activeRouteHash = "#/";
+let routeGuard = null;
+
+/** Optional scope-specific guard which must run before disposing the active route. */
+export function registerRouteGuard(guard) {
+  routeGuard = guard;
+  return () => { if (routeGuard === guard) routeGuard = null; };
+}
+
+function syncRouteHash(hash) {
+  history.replaceState(history.state, "", hash);
+  window.dispatchEvent(new Event("va:route-hash-sync"));
+}
 const routeLifecycle = createRouteLifecycle();
 
 export function createRouteLifecycle() {
@@ -43,11 +56,27 @@ export function lazyView(importer, exportName) {
 }
 
 export async function renderRoute(event) {
+  const guard = routeGuard;
+  const targetHash = location.hash || "#/";
+  if (guard?.active()) {
+    // A reconnect or language refresh must not dispose a live review workspace.
+    if (event?.type !== "hashchange" || targetHash === activeRouteHash) {
+      guard.refresh?.(event?.type);
+      return;
+    }
+    // Browser back/forward and direct hash navigation bypass click guards. Restore the current route
+    // without adding a history entry, then ask the active owner before discarding anything.
+    syncRouteHash(activeRouteHash);
+    const priorHash = activeRouteHash;
+    if (!await guard.leave() || routeGuard !== guard || activeRouteHash !== priorHash || (location.hash || "#/") !== priorHash) return;
+    syncRouteHash(targetHash);
+  }
   if (typeof cleanup === "function") cleanup();
   cleanup = null;
   const controller = routeLifecycle.next();
   const currentRenderId = ++renderId;
   const hash = location.hash || "#/";
+  activeRouteHash = hash;
   const path = hash.slice(1) || "/";
   const app = document.getElementById("app");
   const shouldExit = Boolean(event && app?.childElementCount && !prefersReducedMotion());

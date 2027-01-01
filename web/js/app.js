@@ -170,6 +170,7 @@ applyTheme();
 await initializeSession(language());
 
 window.addEventListener("hashchange", renderNav);
+window.addEventListener("va:route-hash-sync", renderNav);
 window.addEventListener("languagechange", renderNav);
 window.addEventListener("va:needs-you", (event) => {
   const count = Math.max(0, Number(event.detail?.count) || 0);

@@ -1,6 +1,7 @@
 import { API, requestJson } from "./api.js";
 import { t } from "./i18n.js";
-import { requestFileToken } from "./session-auth.js";
+import { requestFileToken, sameMediaResource } from "./session-auth.js";
+import { confirmAction } from "./confirm-dialog.js";
 import { parseClipTime } from "./clip-time.js";
 
 const categories = ["subtitle", "visual", "voiceover", "music", "pacing", "other"];
@@ -18,21 +19,30 @@ export function markerActive(marker, ms) {
   return marker.end_ms == null ? Math.abs(ms - marker.start_ms) <= 250 : ms >= marker.start_ms && ms <= marker.end_ms;
 }
 export function reviewFields(start, end, duration, category, status, comment) {
-  const parse = value => Math.round(parseClipTime(value) * 1000);
+  const parse = value => {
+    const text = String(value ?? "").trim().replace(/：/g, ":");
+    if (text.includes(":")) {
+      const parts = text.split(":");
+      if (parts.length < 2 || parts.length > 3 || !parts.slice(0, -1).every(part => /^\d+$/.test(part)) ||
+          !/^\d+(?:\.\d+)?$/.test(parts.at(-1)) || Number(parts.at(-1)) >= 60 ||
+          (parts.length === 3 && Number(parts[1]) >= 60)) return NaN;
+    }
+    return Math.round(parseClipTime(text) * 1000);
+  };
   const start_ms = parse(start);
   const end_ms = String(end).trim() ? parse(end) : null;
   if (!Number.isSafeInteger(start_ms) || start_ms < 0 || start_ms > duration ||
-      (end_ms !== null && (!Number.isSafeInteger(end_ms) || end_ms <= start_ms || end_ms > duration))) throw new Error(label("bad_time"));
+      (end_ms !== null && (!Number.isSafeInteger(end_ms) || end_ms < start_ms || end_ms > duration))) throw new Error(label("bad_time"));
   if (!String(comment).trim()) throw new Error(label("empty_comment"));
   if (!categories.includes(category) || !statuses.includes(status)) throw new Error(label("invalid"));
-  return {start_ms, end_ms, category, status, comment};
+  return {start_ms, end_ms: end_ms === start_ms ? null : end_ms, category, status, comment};
 }
 export function reviewMutation(snapshot, action, marker) {
   return {video: snapshot.video.name, expected_revision: snapshot.revision, video_version: snapshot.video_version, action, marker};
 }
 const apiPath = job => "/jobs/" + encodeURIComponent(job) + "/review-markers";
-function post(job, body, suffix = "") {
-  return requestJson(apiPath(job) + suffix, {method: "POST", body: JSON.stringify(body), headers: {"Content-Type": "application/json"}, timeout: 120000, retries: 0});
+function post(job, body, suffix = "", signal) {
+  return requestJson(apiPath(job) + suffix, {method: "POST", body: JSON.stringify(body), headers: {"Content-Type": "application/json"}, timeout: 120000, retries: 0, signal});
 }
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -74,7 +84,7 @@ async function clipboard(text) {
 
 /** One owner-only, local review workspace. Never writes cuts, transcript, or render state.
  * The modal is outside the app's live-replaced sections; original source timeline is left intact. */
-export function createReviewMarkerController(app, defaultJob) {
+export function createReviewMarkerController(app, defaultJob, {onClose} = {}) {
   let dialog = null;
   let video = null;
   let job = defaultJob;
@@ -96,6 +106,12 @@ export function createReviewMarkerController(app, defaultJob) {
   let selectedId = "";
   let playhead = null;
   let refresh = null;
+  let exitButton = null;
+  let help = null;
+  let helpButton = null;
+  let cancelRange = null;
+  let requestController = null;
+  let confirming = false;
   let frameObserver = null;
   let frameQueue = [];
   let framesInFlight = 0;
@@ -106,16 +122,18 @@ export function createReviewMarkerController(app, defaultJob) {
   }
   function pumpFrames() {
     while (framesInFlight < 4 && frameQueue.length) {
-      const {img, path, owner, revision, run} = frameQueue.shift();
+      const {img, path, owner, revision, run, unavailable} = frameQueue.shift();
       if (run !== activeRun || !img.isConnected) continue;
       framesInFlight++;
       requestFileToken(owner, path).then(token => {
-        if (token && run === activeRun && img.isConnected) img.src = API.jobFileUrl(owner, path, false, revision);
-      }).catch(() => {}).finally(() => {framesInFlight--; pumpFrames();});
+        if (run !== activeRun || !img.isConnected) return;
+        if (token) img.src = API.jobFileUrl(owner, path, false, revision);
+        else unavailable();
+      }).catch(() => { if (run === activeRun && img.isConnected) unavailable(); }).finally(() => {framesInFlight--; pumpFrames();});
     }
   }
-  function observeFrame(img, path) {
-    const entry = {img, path, owner: job, revision: snapshot.revision, run: activeRun};
+  function observeFrame(img, path, unavailable) {
+    const entry = {img, path, owner: job, revision: snapshot.revision, run: activeRun, unavailable};
     if (!globalThis.IntersectionObserver) {
       frameQueue.push(entry);
       pumpFrames();
@@ -134,8 +152,9 @@ export function createReviewMarkerController(app, defaultJob) {
     frameObserver.observe(img);
   }
   const dirty = () => Boolean(editor || rangeStart !== null || busy);
-  const enabled = () => Boolean(snapshot && !snapshot.video_changed && !blocked && !busy && video?.readyState >= 1 && !video.error);
-  const currentMs = () => Math.max(0, Math.min(snapshot?.video.duration_ms ?? 0, Math.round(video.currentTime * 1000)));
+  const enabled = () => Boolean(snapshot && !snapshot.video_changed && !blocked && !busy && !confirming && video?.readyState >= 1 && !video.error);
+  const playbackDuration = () => snapshot?.video_changed ? snapshot.current_video?.duration_ms ?? 0 : snapshot?.video.duration_ms ?? 0;
+  const currentMs = () => Math.max(0, Math.min(playbackDuration(), Math.round(video?.currentTime * 1000) || 0));
   function notify(text) { if (message) message.textContent = text; }
   function updateControls() {
     if (!controls) return;
@@ -146,27 +165,56 @@ export function createReviewMarkerController(app, defaultJob) {
       editor.save.disabled = !enabled();
     }
     for (const item of formHost.querySelectorAll("[data-marker-archive]")) item.disabled = busy || blocked;
-    refresh.disabled = busy;
+    refresh.disabled = busy || confirming;
+    exitButton.disabled = busy || confirming;
+    dialog.setAttribute("aria-busy", String(busy));
+    cancelRange.hidden = rangeStart === null;
+    cancelRange.disabled = busy || confirming;
   }
   function dispose() {
     activeRun++;
+    requestController?.abort();
+    requestController = null;
     resetFrames();
     video?.pause();
     if (video) { video.removeAttribute("src"); video.load(); }
     dialog?.remove();
-    dialog = video = snapshot = editor = rangeStart = controls = formHost = message = list = track = clock = playhead = refresh = exportBox = null;
-    busy = blocked = false;
+    dialog = video = snapshot = editor = rangeStart = controls = formHost = message = list = track = clock = playhead = refresh = exportBox = exitButton = help = helpButton = cancelRange = null;
+    busy = blocked = confirming = false;
     if (priorFocus?.isConnected) priorFocus.focus({preventScroll: true});
     else app.querySelector("[data-review-marker-entry], [data-review-final]")?.focus({preventScroll: true});
     priorFocus = null;
   }
-  function close() {
-    if (busy) return;
-    if (dirty() && !window.confirm(label("discard"))) return;
-    dispose();
+  async function ask(messageText) {
+    if (!dialog || busy || confirming) return false;
+    const run = activeRun;
+    const focused = document.activeElement;
+    confirming = true;
+    updateControls();
+    try {
+      const accepted = await confirmAction(messageText, {topLayer: true, title: label("title"), confirmLabel: label("confirm"), cancelLabel: label("cancel")});
+      return accepted && run === activeRun;
+    } finally {
+      if (run === activeRun) {
+        confirming = false;
+        updateControls();
+        focused?.focus?.({preventScroll: true});
+      }
+    }
+  }
+  async function confirmNavigation(extraDirty = false) {
+    if (busy || confirming) return false;
+    return dirty() || extraDirty ? ask(extraDirty ? t("job.unsaved_confirm") : label("discard")) : true;
+  }
+  async function close() {
+    const run = activeRun;
+    if (await confirmNavigation() && run === activeRun && dialog) {
+      dispose();
+      onClose?.();
+    }
   }
   function seek(ms, pause = true) {
-    if (!video || !snapshot || snapshot.video_changed || blocked || video.readyState < 1 || video.error) return;
+    if (!video || !snapshot || snapshot.video_changed || blocked || video.readyState < 1 || video.error || !Number.isFinite(ms) || !Number.isFinite(video.duration)) return;
     if (pause) video.pause();
     video.currentTime = Math.min(video.duration, Math.max(0, ms / 1000));
     syncClock();
@@ -174,8 +222,11 @@ export function createReviewMarkerController(app, defaultJob) {
   function syncClock() {
     if (!video || !snapshot || !clock) return;
     const ms = currentMs();
-    clock.textContent = reviewTime(ms) + " / " + reviewTime(snapshot.video.duration_ms);
-    if (playhead) playhead.style.left = Math.min(100, ms / Math.max(1, snapshot.video.duration_ms) * 100) + "%";
+    clock.textContent = reviewTime(ms) + " / " + reviewTime(playbackDuration());
+    if (playhead) {
+      playhead.hidden = Boolean(snapshot.video_changed);
+      playhead.style.left = Math.min(100, ms / Math.max(1, playbackDuration()) * 100) + "%";
+    }
     for (const node of list.querySelectorAll("[data-marker-index]")) {
       const marker = snapshot.markers[Number(node.dataset.markerIndex)];
       if (marker) node.classList.toggle("review-marker-active", !snapshot.video_changed && (markerActive(marker, ms) || marker.id === selectedId));
@@ -220,38 +271,56 @@ export function createReviewMarkerController(app, defaultJob) {
       const changeStatus = choices(statuses, marker.status);
       changeStatus.setAttribute("aria-label", label("status"));
       changeStatus.dataset.markerMutation = "1";
-      changeStatus.addEventListener("change", () => mutate("update", {id: marker.id, status: changeStatus.value}));
+      changeStatus.addEventListener("change", async () => {
+        if (!await mutate("update", {id: marker.id, status: changeStatus.value}) && changeStatus.isConnected) changeStatus.value = marker.status;
+      });
       actions.append(changeStatus);
       const edit = button(label("edit"), () => editMarker(marker));
-      const remove = button(label("delete"), () => {
-        if (window.confirm(label("delete_confirm"))) mutate("delete", {id: marker.id});
+      const remove = button(label("delete"), async () => {
+        if (await ask(label("delete_confirm"))) mutate("delete", {id: marker.id});
       });
       for (const b of [edit, remove]) { b.dataset.markerMutation = "1"; actions.append(b); }
-      if (marker.screenshot?.status === "failed") {
-        const retry = button(label("retry_frame"), () => mutate("update", {id: marker.id, retry_screenshot: true}));
-        retry.dataset.markerMutation = "1";
-        actions.append(element("span", "muted", label("frame_failed")), retry);
+      function showFrameFailure(reason = "frame_failed") {
+        if (!row.isConnected || actions.querySelector("[data-frame-failure]")) return;
+        const warning = element("span", "muted", label(reason));
+        warning.dataset.frameFailure = "1";
+        actions.append(warning);
+        if (reason !== "frame_limit") {
+          const retry = button(label("retry_frame"), () => mutate("update", {id: marker.id, retry_screenshot: true}));
+          retry.dataset.markerMutation = "1";
+          actions.append(retry);
+        }
+        updateControls();
       }
       text.append(actions);
       row.append(text);
       list.append(row);
+      if (marker.screenshot?.status === "failed") showFrameFailure(marker.screenshot.error === "frame_limit" ? "frame_limit" : "frame_failed");
       // Each image uses its own capability, not a guessed URL or session bearer.
       if (marker.screenshot?.status === "ready" && typeof marker.screenshot.path === "string") {
         const img = element("img", "review-marker-frame");
         img.alt = label("screenshot") + " " + title;
         img.loading = "lazy";
         row.prepend(img);
-        observeFrame(img, marker.screenshot.path);
+        const unavailable = () => { img.hidden = true; showFrameFailure("frame_unavailable"); };
+        img.addEventListener("error", unavailable, {once: true});
+        observeFrame(img, marker.screenshot.path, unavailable);
       }
     }
     updateControls();
     syncClock();
   }
-  function cancelEdit() {
+  function clearEditor() {
     editor = null;
     rangeStart = null;
     formHost.replaceChildren();
     updateControls();
+  }
+  async function cancelEdit() {
+    if (busy || confirming) return;
+    if (dirty() && !await ask(label("discard"))) return;
+    clearEditor();
+    notify("");
   }
   function editMarker(marker = null, start = currentMs(), end = null) {
     if (!enabled() || editor) return;
@@ -310,30 +379,30 @@ export function createReviewMarkerController(app, defaultJob) {
   }
   function clearExport() { exportBox?.replaceChildren(); }
   async function loadSnapshot({discard = false} = {}) {
-    if (busy) return;
-    if (discard && dirty() && !window.confirm(label("discard"))) return;
+    if (busy || confirming) return;
+    if (discard && dirty() && !await ask(label("discard"))) return;
     const run = activeRun;
     busy = true;
     updateControls();
     try {
-      const next = await requestJson(apiPath(job) + "?" + new URLSearchParams({video: wantedVideo}));
+      const next = await requestJson(apiPath(job) + "?" + new URLSearchParams({video: wantedVideo}), {signal: requestController.signal});
       if (run !== activeRun) return;
       if (next.video.name !== wantedVideo || next.time_basis !== "output") throw new Error(label("invalid"));
-      cancelEdit();
-      snapshot = next;
-      blocked = false;
-      clearExport();
       const token = await requestFileToken(job, wantedVideo);
       if (run !== activeRun) return;
       if (!token) throw new Error(label("file_unavailable"));
+      clearEditor();
+      snapshot = next;
+      blocked = false;
+      clearExport();
       const identity = next.video_changed ? next.current_video_version : next.video_version;
       const url = API.jobFileUrl(job, wantedVideo, false, identity);
-      if (video.getAttribute("src") !== url) { video.pause(); video.src = url; }
+      if (!sameMediaResource(video.getAttribute("src"), url) || video.error) { video.pause(); video.src = url; }
       notify(next.video_changed ? label("video_changed") : "");
       renderList();
       if (next.video_changed) {
         const archive = button(label("archive"), async () => {
-          if (!window.confirm(label("archive_confirm"))) return;
+          if (!await ask(label("archive_confirm"))) return;
           await mutate("archive", null);
         });
         archive.dataset.markerArchive = "1";
@@ -344,20 +413,21 @@ export function createReviewMarkerController(app, defaultJob) {
     } finally { if (run === activeRun) { busy = false; updateControls(); } }
   }
   async function mutate(action, marker, closeEditor = false) {
-    if (busy || !snapshot || (action !== "archive" && (!enabled() || (editor && !closeEditor) || rangeStart !== null))) return;
+    if (busy || confirming || !snapshot || (action !== "archive" && (!enabled() || (editor && !closeEditor) || rangeStart !== null))) return false;
     const run = activeRun;
     busy = true;
     updateControls();
     try {
       const body = reviewMutation(snapshot, action, marker);
       if (action === "archive") body.current_video_version = snapshot.current_video_version;
-      const next = await post(job, body);
-      if (run !== activeRun) return;
+      const next = await post(job, body, "", requestController.signal);
+      if (run !== activeRun) return false;
       snapshot = next;
-      if (closeEditor || action === "archive") cancelEdit();
+      if (closeEditor || action === "archive") clearEditor();
       clearExport();
       notify(label("saved"));
       renderList();
+      return true;
     } catch (error) {
       if (run !== activeRun) return;
       // A missing response may mean the save succeeded. Never blindly reissue a create.
@@ -365,6 +435,7 @@ export function createReviewMarkerController(app, defaultJob) {
         blocked = true;
         notify(label("conflict") + " " + (error.message || ""));
       } else notify(error.message || label("invalid"));
+      return false;
     } finally { if (run === activeRun) {busy = false; updateControls();} }
   }
   async function exportList() {
@@ -373,7 +444,7 @@ export function createReviewMarkerController(app, defaultJob) {
     busy = true;
     updateControls();
     try {
-      const result = await post(job, {video: wantedVideo, expected_revision: snapshot.revision, video_version: snapshot.video_version}, "/export");
+      const result = await post(job, {video: wantedVideo, expected_revision: snapshot.revision, video_version: snapshot.video_version}, "/export", requestController.signal);
       if (run !== activeRun) return;
       clearExport();
       for (const kind of ["markdown", "json"]) {
@@ -405,23 +476,44 @@ export function createReviewMarkerController(app, defaultJob) {
     job = targetJob || defaultJob;
     wantedVideo = filename;
     priorFocus = origin || document.activeElement;
+    requestController = new AbortController();
     app.querySelectorAll("video,audio").forEach(media => media.pause());
     dialog = element("dialog", "review-marker-dialog");
     dialog.setAttribute("aria-label", label("title"));
     const header = element("header", "review-marker-header");
-    header.append(element("h2", "", label("title") + " · " + filename), button(label("exit"), close));
+    exitButton = button(label("exit"), close);
+    help = element("section", "review-marker-help");
+    help.hidden = true;
+    help.id = "review-marker-help";
+    help.append(element("h3", "", t("shortcuts.title")));
+    for (const [keys, text] of [["M", label("add")], ["Ctrl+Enter", label("save")], ["Esc", label("cancel")], ["Space", t("shortcuts.play_pause")], ["← / →", t("shortcuts.seek")]]) {
+      const row = element("p");
+      row.append(element("kbd", "", keys), document.createTextNode(" · " + text));
+      help.append(row);
+    }
+    helpButton = button("?", toggleHelp);
+    helpButton.setAttribute("aria-label", t("shortcuts.open"));
+    helpButton.setAttribute("aria-controls", help.id);
+    helpButton.setAttribute("aria-expanded", "false");
+    const headerActions = element("div", "review-marker-header-actions");
+    headerActions.append(helpButton, exitButton);
+    header.append(element("h2", "", label("title") + " · " + filename), headerActions);
     video = element("video", "review-marker-video");
     video.controls = true;
     video.preload = "metadata";
     video.playsInline = true;
     video.setAttribute("aria-label", filename);
-    for (const name of ["timeupdate", "seeked", "loadedmetadata", "error"]) video.addEventListener(name, () => {syncClock(); updateControls();});
+    for (const name of ["timeupdate", "seeked", "loadedmetadata", "error"]) video.addEventListener(name, () => {
+      if (name === "error" && video?.error) notify(label("file_unavailable"));
+      else if (name === "loadedmetadata" && message?.textContent === label("file_unavailable")) notify("");
+      syncClock(); updateControls();
+    });
     track = element("div", "review-marker-track");
     track.setAttribute("aria-label", label("output_time"));
     track.addEventListener("click", e => {
       if (e.target !== track || !snapshot) return;
       const bounds = track.getBoundingClientRect();
-      seek((e.clientX - bounds.left) / bounds.width * snapshot.video.duration_ms);
+      if (bounds.width > 0) seek((e.clientX - bounds.left) / bounds.width * snapshot.video.duration_ms);
     });
     clock = element("span", "review-marker-clock");
     controls = element("div", "review-marker-actions");
@@ -432,13 +524,16 @@ export function createReviewMarkerController(app, defaultJob) {
       controls.append(b);
     }
     refresh = button(label("reload"), () => loadSnapshot({discard: true}));
-    controls.append(refresh);
+    cancelRange = button(label("cancel_range"), cancelEdit);
+    cancelRange.dataset.reviewCancelRange = "1";
+    cancelRange.hidden = true;
+    controls.append(cancelRange, refresh);
     message = element("p", "review-marker-message", label("loading"));
     message.setAttribute("role", "status");
     formHost = element("div");
     list = element("div", "review-marker-list");
     exportBox = element("div", "review-marker-actions");
-    dialog.append(header, video, element("p", "muted", label("output_time")), track, clock, controls, message, formHost, exportBox, list);
+    dialog.append(header, help, video, element("p", "muted", label("output_time")), track, clock, controls, message, formHost, exportBox, list);
     dialog.addEventListener("cancel", e => {e.preventDefault(); close();});
     document.body.append(dialog);
     dialog.showModal();
@@ -446,9 +541,14 @@ export function createReviewMarkerController(app, defaultJob) {
     video.focus({preventScroll: true});
     loadSnapshot();
   }
+  function toggleHelp() {
+    if (!help || confirming) return;
+    help.hidden = !help.hidden;
+    helpButton.setAttribute("aria-expanded", String(!help.hidden));
+  }
   function handleKeydown(event) {
     if (!dialog) return false;
-    if (event.defaultPrevented) return true;
+    if (event.defaultPrevented || confirming || document.querySelector(".confirm-top-layer[open]")) return true;
     if (event.isComposing) return true;
     const key = event.key.toLowerCase();
     const typing = event.target?.closest?.("input,textarea,select,[contenteditable]");
@@ -459,12 +559,14 @@ export function createReviewMarkerController(app, defaultJob) {
     }
     if (key === "escape") {
       event.preventDefault();
-      if (!busy && (editor || rangeStart !== null)) cancelEdit();
+      if (!help.hidden) toggleHelp();
+      else if (!busy && (editor || rangeStart !== null)) cancelEdit();
       else close();
       return true;
     }
     if (typing || event.altKey || event.repeat) return true;
-    if (key === "m") {event.preventDefault(); editMarker();}
+    if (key === "?") {event.preventDefault(); toggleHelp();}
+    else if (key === "m") {event.preventDefault(); editMarker();}
     else if (event.code === "Space" && !event.target?.closest?.("button,a")) {
       event.preventDefault(); if (video.paused) video.play().catch(() => {}); else video.pause();
     } else if (key === "arrowleft" || key === "arrowright") {
@@ -480,5 +582,5 @@ export function createReviewMarkerController(app, defaultJob) {
     entry.dataset.reviewMarkerEntry = "1";
     target.append(entry);
   }
-  return {open, bindEntry, active: () => Boolean(dialog), dirty, handleKeydown, dispose};
+  return {open, bindEntry, active: () => Boolean(dialog), dirty, confirmNavigation, handleKeydown, dispose};
 }

@@ -2351,3 +2351,13 @@ details[data-motion-busy="1"] > :not(summary) { will-change: opacity, translate;
 .review-marker-comment { white-space: pre-wrap; overflow-wrap: anywhere; }
 .review-marker-frame { width: 136px; max-height: 130px; object-fit: contain; background: var(--media-bg); }
 @media(max-width: 600px) { .review-marker-dialog { padding: 10px; } .review-marker-row { flex-direction: column; } .review-marker-frame { width: 100%; max-height: 150px; } }
+
+/* Review entries are siblings of the clipped media slots, never inside them. */
+.stage-review-entry { display: flex; justify-content: center; margin-top: var(--space-2); }
+.stage-review-entry:empty { display: none; }
+.stage-phone-col { flex-direction: column; align-items: center; }
+dialog.confirm-top-layer { margin: 0; width: 100%; height: 100%; max-width: none; max-height: none; border: 0; color: var(--text-primary); background: var(--scrim); }
+dialog.confirm-top-layer::backdrop { background: transparent; }
+.review-marker-help { margin-top: var(--space-2); padding: var(--space-3); background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.review-marker-header-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.review-marker-help[hidden], .review-marker-playhead[hidden], [data-review-cancel-range][hidden] { display: none; }

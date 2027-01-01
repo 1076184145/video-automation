@@ -7,9 +7,14 @@ export function confirmAction(message, options = {}) {
   existing?.remove();
   const previousFocus = document.activeElement;
   const tone = options.tone === "primary" ? "primary" : "danger";
-  const modal = document.createElement("div");
-  modal.className = "modal-backdrop confirm-modal";
+  const topLayer = Boolean(options.topLayer);
+  const modal = document.createElement(topLayer ? "dialog" : "div");
+  modal.className = "modal-backdrop confirm-modal" + (topLayer ? " confirm-top-layer" : "");
   modal.id = "confirm-dialog";
+  if (topLayer) {
+    modal.setAttribute("aria-labelledby", "confirm-dialog-title");
+    modal.setAttribute("aria-describedby", "confirm-dialog-message");
+  }
   modal.innerHTML = `
     <section class="modal-card confirm-card" role="dialog" aria-modal="true" aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-message">
       <div class="confirm-icon ${tone}" aria-hidden="true">${tone === "primary" ? icon("arrow_right") : icon("alert")}</div>
@@ -29,20 +34,22 @@ export function confirmAction(message, options = {}) {
     const finish = async (accepted) => {
       if (settled) return;
       settled = true;
-      document.removeEventListener("keydown", handleKeydown);
+      (topLayer ? modal : document).removeEventListener("keydown", handleKeydown);
       await removeWithMotion(modal, { kind: "overlay" });
       previousFocus?.focus?.({ preventScroll: true });
       resolve(accepted);
     };
     const handleKeydown = (event) => {
-      if (event.key === "Escape") finish(false);
+      if (event.key === "Escape") { event.preventDefault(); finish(false); }
     };
     modal.addEventListener("click", (event) => {
       if (event.target === modal || event.target.closest("[data-confirm-cancel]")) finish(false);
       if (event.target.closest("[data-confirm-accept]")) finish(true);
     });
-    document.addEventListener("keydown", handleKeydown);
+    (topLayer ? modal : document).addEventListener("keydown", handleKeydown);
+    if (topLayer) modal.addEventListener("cancel", event => {event.preventDefault(); finish(false);});
     document.body.appendChild(modal);
+    if (topLayer) modal.showModal();
     modal.querySelector("[data-confirm-cancel]")?.focus({ preventScroll: true });
   });
 }
