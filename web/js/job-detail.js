@@ -3,6 +3,7 @@ import { formatClipTimeInput, parseClipTime } from "./clip-time.js";
 import { bindCoverActions } from "./cover-panel.js";
 import { bindClipEditor, clipFromRow, refreshClipRowNumbers, renderClipRow, setClipMessage } from "./clip-editor.js";
 import { confirmAction } from "./confirm-dialog.js";
+import { sameMediaResource } from "./session-auth.js";
 import { bindCutAudition } from "./cut-audition.js";
 import { bindDetailResizer, bindTimelineActions, seekPreview } from "./detail-layout.js";
 import { bindJobDetailTabs } from "./detail-tabs.js";
@@ -728,7 +729,7 @@ export async function renderJobDetail(match, { signal } = {}) {
       stageMedia.innerHTML = '<video controls preload="metadata" playsinline></video>';
     }
     const video = stageMedia.querySelector("video");
-    if (video.getAttribute("src") !== url) {
+    if (!sameMediaResource(video.getAttribute("src"), url)) {
       video.setAttribute("src", url);
       video.load();
     }

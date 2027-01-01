@@ -16,7 +16,7 @@ import socket
 import struct
 import threading
 from dataclasses import replace
-from http.client import HTTPConnection
+from auth_test_support import AuthenticatedConnection
 from pathlib import Path
 from subprocess import CompletedProcess
 from types import SimpleNamespace
@@ -1061,7 +1061,7 @@ def api(settings):
     thread.start()
 
     def call(method: str, path: str, body: Any = None) -> tuple[int, Any]:
-        client = HTTPConnection(*server.server_address, timeout=10)
+        client = AuthenticatedConnection(server, timeout=10)
         try:
             client.request(method, path, None if body is None else json.dumps(body), {"Content-Type": "application/json"})
             response = client.getresponse()
@@ -1070,6 +1070,7 @@ def api(settings):
             client.close()
 
     call.address = server.server_address
+    call.token = server.session_token
     try:
         yield call
     finally:
@@ -1193,7 +1194,7 @@ def test_a_video_can_be_replaced_while_a_player_holds_it(job, api):
     size = 24 * 1024 * 1024  # more than the system keeps for a connection nobody reads from
     video.write_bytes(b"a" * size)
     with socket.create_connection(api.address, timeout=10) as player:
-        player.sendall(f"GET /jobs/{job.job_dir.name}/files/final.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{api.address[1]}\r\nConnection: close\r\n\r\n".encode())
+        player.sendall(f"GET /jobs/{job.job_dir.name}/files/final.mp4 HTTP/1.1\r\nHost: 127.0.0.1:{api.address[1]}\r\nAuthorization: Bearer {api.token}\r\nConnection: close\r\n\r\n".encode())
         answer = player.recv(65536)
         assert answer.startswith(b"HTTP/1.") and b"200" in answer[:20]
         new = video.with_name("new.mp4")

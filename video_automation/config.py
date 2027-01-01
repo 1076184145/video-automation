@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .credentials import SystemCredentialStore
+from .url_security import provider_origin
 
 
 def _project_root() -> Path:
@@ -306,6 +307,11 @@ class Settings:
     highlight_graph_enabled: bool = False
     highlight_graph_concurrency: int = 2
     highlight_review_max_candidates: int = 36
+    ai_remote_max_requests_per_day: int = 500
+    ai_remote_max_concurrent: int = 4
+    ai_limit_state_dir: Path | None = None
+    ai_remote_max_output_tokens: int = 16384
+    ai_compatible_output_token_param: str = "auto"
 
     def cover_routes_to_openrouter(self) -> bool:
         """Whether cover image requests use the OpenRouter route, exactly as covers._generate_images dispatches them.
@@ -322,13 +328,24 @@ class Settings:
 
     def cover_api_key_for_provider(self) -> str:
         if self.cover_api_key.strip():
+            # Dedicated keys may be configured for a trusted custom endpoint.
             return self.cover_api_key.strip()
-        if self.cover_provider.strip().lower() == "google":
-            return self.google_api_key.strip()
-        if self.cover_routes_to_openrouter():
-            # OpenRouter takes only COVER_API_KEY (or its COVER_API_KEY_REF keyring entry); OPENAI_API_KEY is never sent there.
-            return ""
-        return self.openai_api_key.strip()
+        try:
+            if self.cover_provider.strip().lower() == "google":
+                if provider_origin(self.google_base_url) == ("https", "generativelanguage.googleapis.com", 443):
+                    return self.google_api_key.strip()
+                return ""
+            if self.cover_routes_to_openrouter() or self.cover_provider.strip().lower() == "local":
+                return ""
+            # A shared text key is only eligible for the official OpenAI image
+            # route when the key's text route is also official OpenAI.
+            official = ("https", "api.openai.com", 443)
+            if (provider_origin(self.cover_base_url) == official
+                    and provider_origin(self.llm_openai_base_url or "https://api.openai.com/v1") == official):
+                return self.openai_api_key.strip()
+        except ValueError:
+            pass
+        return ""
 
     @classmethod
     def load(cls) -> "Settings":
@@ -357,6 +374,11 @@ class Settings:
             llm_openai_base_url=_env("LLM_OPENAI_BASE_URL", "").rstrip("/"),
             llm_response_format=_env("LLM_RESPONSE_FORMAT", "json_schema"),
             llm_request_timeout_seconds=max(5, min(600, _int_env("LLM_REQUEST_TIMEOUT_SECONDS", 90))),
+            ai_remote_max_requests_per_day=max(1, min(100000, _int_env("AI_REMOTE_MAX_REQUESTS_PER_DAY", 500))),
+            ai_remote_max_concurrent=max(1, min(16, _int_env("AI_REMOTE_MAX_CONCURRENT", 4))),
+            ai_limit_state_dir=_optional_path("AI_LIMIT_STATE_DIR"),
+            ai_remote_max_output_tokens=max(256, min(65536, _int_env("AI_REMOTE_MAX_OUTPUT_TOKENS", 16384))),
+            ai_compatible_output_token_param=_env("AI_COMPATIBLE_OUTPUT_TOKEN_PARAM", "auto").strip().lower(),
             input_recordings_dir=Path(_env("INPUT_RECORDINGS_DIR", str(root / "input" / "recordings"))),
             jobs_dir=Path(_env("JOBS_DIR", str(root / "processing" / "jobs"))),
             logs_dir=Path(_env("LOGS_DIR", str(root / "logs"))),

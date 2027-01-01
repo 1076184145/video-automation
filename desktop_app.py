@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+from dataclasses import replace
 import sys
 import threading
 import time
@@ -11,6 +12,8 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from video_automation.api import create_server
+from video_automation.api_security import browser_launch_url
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 from video_automation.config import Settings
 from video_automation.health import health_payload
 from video_automation.worker import bootstrap_dirs
@@ -34,12 +37,12 @@ def main() -> int:
     health = health_payload(settings)
     missing_required = _missing_required_tools(health)
     route = "/#/health" if missing_required else "/#/"
-    url = _app_url(settings, route)
     server, started = _start_server(settings)
-    if started:
-        print(f"{APP_TITLE} API listening on {url}", flush=True)
-    else:
-        print(f"{APP_TITLE} API appears to be running already; opening {url}", flush=True)
+    if server is None:
+        raise RuntimeError("Cannot open an unauthenticated local service")
+    base_url = _app_url(replace(settings, api_port=server.server_port), "/")
+    url = browser_launch_url(base_url, server.session_token, route)
+    print(f"{APP_TITLE} API listening on {base_url}", flush=True)
     if missing_required:
         _show_missing_tools_notice(missing_required)
     try:
@@ -136,7 +139,13 @@ def _open_window(url: str, server: ThreadingHTTPServer | None) -> None:
 
 
 def _open_browser(url: str, server: ThreadingHTTPServer | None) -> None:
-    webbrowser.open(url)
+    if server is None:
+        raise RuntimeError("Cannot launch browser without a verified private server")
+    parsed = urlsplit(url)
+    route = parse_qs(parsed.fragment).get("next", ["/#/"])[0]
+    ticket = server.new_launch_ticket()
+    safe_url = urlunsplit(parsed._replace(fragment=urlencode({"launch": ticket, "next": route})))
+    webbrowser.open(safe_url)
     print("pywebview is not installed; opened the system browser instead.", flush=True)
     print("Press Ctrl+C in this terminal to stop the local service.", flush=True)
     try:

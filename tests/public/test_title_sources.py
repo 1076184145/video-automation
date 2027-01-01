@@ -168,7 +168,7 @@ def cover(settings, monkeypatch):
         return BytesIO(answer)
 
     draw = covers._postprocess_cover
-    monkeypatch.setattr(covers.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(covers, "open_provider_url", urlopen)
     monkeypatch.setattr(covers, "_postprocess_cover", lambda *a, title, **k: written.append(title) or draw(*a, title=title, **k))
     ready = replace(settings, cover_provider="openai", cover_model="stub", cover_api_key="stub", cover_base_url="https://covers.example/v1")
 

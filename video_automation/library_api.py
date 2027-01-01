@@ -6,6 +6,7 @@ import sqlite3
 import threading
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import unquote
 
 from .automation import AutomationRepository
 from .credentials import SystemCredentialStore
@@ -20,7 +21,8 @@ from .current_video import (
 from .cuts_version import EMPTY_CUT_PLAN_MESSAGE, has_empty_cut_plan
 from .library import LibraryRepository
 from .job_options import is_command, with_records
-from .jobs import load_job
+from .jobs import load_job, safe_job_dir, valid_job_name
+from .path_security import has_linklike_entries, regular_file
 from .providers.bilibili import BilibiliHttpTransport, BilibiliProvider
 from .preferences import PreferenceRepository
 from .pipeline_spec import pipeline_stage_contract
@@ -197,6 +199,8 @@ def empty_cut_plan_error() -> dict[str, Any]:
 
 def outdated_video_error(job_dir: Path) -> dict[str, Any] | None:
     """Why the job's video cannot be delivered as the result of its cut plan; None if nothing is known against it."""
+    if has_linklike_entries(job_dir):
+        return structured_error("unsafe_job_artifact", "Links or reparse points in job artifacts are not permitted")
     if has_empty_cut_plan(job_dir):
         return empty_cut_plan_error()
     damaged = video_is_damaged(job_dir)
@@ -329,6 +333,14 @@ def dispatch_library_request(
     normalized = "/" + path.strip("/")
     if not normalized.startswith("/api/v1/"):
         return None
+    # Decode individual path components, never the complete route. An encoded
+    # slash belongs to the supplied ID, not to our route syntax.
+    parts = [unquote(part) for part in normalized.strip("/").split("/")]
+    resource = parts[2] if len(parts) >= 3 else ""
+    resource_id = parts[3] if len(parts) >= 4 else ""
+    if resource == "jobs" and len(parts) >= 5 and parts[4] in {"quality", "revisions"}:
+        if not valid_job_name(resource_id):
+            return 400, structured_error("validation_error", "Invalid job ID")
     repository = repository_for(settings)
     payload = payload or {}
 
@@ -351,10 +363,6 @@ def dispatch_library_request(
             },
         }
 
-    parts = normalized.strip("/").split("/")
-    resource = parts[2] if len(parts) >= 3 else ""
-    resource_id = parts[3] if len(parts) >= 4 else ""
-
     try:
         if resource == "projects":
             return _dispatch_projects(repository, method, resource_id, payload)
@@ -370,14 +378,16 @@ def dispatch_library_request(
         if resource == "publish-attempts":
             action = parts[4] if len(parts) >= 5 else ""
             return _dispatch_publish_attempts(settings, method, resource_id, action, payload)
-        if resource == "jobs" and len(parts) >= 5 and parts[4] == "revisions":
+        if resource == "jobs" and len(parts) in {5, 6} and parts[4] == "revisions":
             revision_id = parts[5] if len(parts) >= 6 else ""
             return _dispatch_revisions(repository, method, resource_id, revision_id)
-        if resource == "jobs" and len(parts) >= 5 and parts[4] == "quality":
+        if resource == "jobs" and len(parts) == 5 and parts[4] == "quality":
             if method != "GET":
                 return 405, structured_error("method_not_allowed", "Method not allowed")
-            job_dir = Path(settings.jobs_dir) / resource_id
-            if not (job_dir / "job.json").is_file():
+            job_dir = safe_job_dir(Path(settings.jobs_dir), resource_id)
+            if job_dir is None:
+                raise ValueError("invalid job_id")
+            if load_job(job_dir / "job.json") is None:
                 return 404, structured_error("not_found", "Job not found")
             return 200, evaluate_job_quality(settings, resource_id)
         if resource == "preferences":
@@ -389,6 +399,11 @@ def dispatch_library_request(
 
 
 def evaluate_job_quality(settings: Any, job_name: str, *, confirm_short_clips: str = "") -> dict[str, Any]:
+    job_dir = safe_job_dir(Path(settings.jobs_dir), job_name)
+    if job_dir is None or load_job(job_dir / "job.json") is None:
+        raise ValueError("invalid job_id")
+    if has_linklike_entries(job_dir):
+        return {"status": "blocked", "blocking": [{"code": "unsafe_job_artifact", "message": "Links or reparse points in job artifacts are not permitted"}], "advisory": [], "passed": []}
     repository = repository_for(settings)
     indexed = repository.get_indexed_job(job_name) or {}
     snapshot_id = indexed.get("creator_kit_snapshot_id")
@@ -404,7 +419,7 @@ def evaluate_job_quality(settings: Any, job_name: str, *, confirm_short_clips: s
     policy.setdefault("subtitle_max_chars_per_line", subtitle_style.get("max_chars_per_line", 18))
     policy.setdefault("subtitle_max_lines", subtitle_style.get("max_lines", 2))
     policy.setdefault("cover_required", bool(cover_style.get("required", False)))
-    return evaluate_quality_gate(Path(settings.jobs_dir) / job_name, policy, confirm_short_clips=confirm_short_clips)
+    return evaluate_quality_gate(job_dir, policy, confirm_short_clips=confirm_short_clips)
 
 
 def _dispatch_preferences(
@@ -493,20 +508,18 @@ def _dispatch_publish_attempts(
             items = repository.list_attempts(job_name=str(payload.get("job_id") or "").strip() or None)
             return 200, {"items": items, "count": len(items)}
         if method == "POST":
-            job_id = str(payload.get("job_id") or "").strip()
+            job_id = payload.get("job_id")
             provider = str(payload.get("provider") or "bilibili").strip()
-            job_dir = (Path(settings.jobs_dir) / job_id).resolve()
-            try:
-                job_dir.relative_to(Path(settings.jobs_dir).resolve())
-            except ValueError as exc:
-                raise ValueError("invalid job_id") from exc
+            job_dir = safe_job_dir(Path(settings.jobs_dir), job_id)
+            if job_dir is None or load_job(job_dir / "job.json") is None:
+                raise ValueError("invalid job_id")
             refusal = outdated_video_error(job_dir)
             if refusal is not None:
                 return 409, refusal
             video_path = job_dir / "final.mp4"
-            if not video_path.is_file():
+            if not regular_file(video_path):
                 video_path = job_dir / "review.mp4"
-            if not video_path.is_file():
+            if not regular_file(video_path):
                 raise ValueError("final.mp4 or review.mp4 is required before publishing")
             package_path = job_dir / "publish_package.json"
             publish_payload = {
@@ -521,7 +534,7 @@ def _dispatch_publish_attempts(
                 credential_ref=str(payload.get("credential_ref") or "").strip() or None,
                 payload=publish_payload,
                 total_bytes=video_path.stat().st_size,
-                manual_package_path=str(package_path) if package_path.is_file() else None,
+                manual_package_path=str(package_path) if regular_file(package_path) else None,
             )
             preference_repository_for(settings).record(
                 "publish_selection", {"platform": provider}, job_name=job_id
@@ -536,7 +549,13 @@ def _dispatch_publish_attempts(
     if method != "POST":
         return 405, structured_error("method_not_allowed", "Method not allowed")
     if action in {"start", "retry"}:
-        refusal = outdated_video_error(Path(settings.jobs_dir) / attempt["job_name"])
+        job_dir = safe_job_dir(Path(settings.jobs_dir), attempt["job_name"])
+        if job_dir is None or load_job(job_dir / "job.json") is None:
+            raise ValueError("invalid job_id")
+        stored_file = Path(str((attempt.get("payload") or {}).get("video_path") or ""))
+        if stored_file not in {job_dir / "final.mp4", job_dir / "review.mp4"} or not regular_file(stored_file):
+            raise ValueError("invalid publish artifact")
+        refusal = outdated_video_error(job_dir)
         if refusal is not None:
             return 409, refusal
     if action in {"start", "retry", "sync"}:
@@ -615,7 +634,8 @@ def _stage_payload(settings: Any, repository: QueueRepository, item: dict[str, A
         return None
     job_name = str(item.get("job_name") or "")
     options = repository.process_options(job_name)
-    job = load_job(Path(settings.jobs_dir) / job_name / "job.json") if job_name else None
+    job_dir = safe_job_dir(Path(settings.jobs_dir), job_name)
+    job = load_job(job_dir / "job.json") if job_dir is not None else None
     if job is not None:
         options = with_records(options, job)
     return {**options, **{name: payload[name] for name in ("path", "_runtime_settings_snapshot") if name in payload}}
@@ -624,9 +644,10 @@ def _stage_payload(settings: Any, repository: QueueRepository, item: dict[str, A
 def _project_queue_control(settings: Any, item: dict[str, Any]) -> None:
     """Update job.json only when queue ownership has reached a stable boundary."""
     job_name = str(item.get("job_name") or "")
-    if not job_name:
+    job_dir = safe_job_dir(Path(settings.jobs_dir), job_name)
+    if job_dir is None:
         return
-    job = load_job(Path(settings.jobs_dir) / job_name / "job.json")
+    job = load_job(job_dir / "job.json")
     if job is None:
         return
     status = str(item.get("status") or "")

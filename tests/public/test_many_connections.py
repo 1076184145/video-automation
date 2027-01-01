@@ -24,7 +24,7 @@ def test_connections_wait_while_the_server_is_busy(settings):
             clients.append(socket.create_connection(server.server_address, timeout=2))
         for client in clients:
             client.settimeout(30)
-            client.sendall(f"GET /jobs HTTP/1.1\r\nHost: 127.0.0.1:{server.server_port}\r\nConnection: close\r\n\r\n".encode())
+            client.sendall(f"GET /jobs HTTP/1.1\r\nHost: 127.0.0.1:{server.server_port}\r\nAuthorization: Bearer {server.session_token}\r\nConnection: close\r\n\r\n".encode())
         thread.start()
         assert [client.recv(12).split()[1] for client in clients] == [b"200"] * MANY
     finally:

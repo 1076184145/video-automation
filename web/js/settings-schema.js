@@ -1,5 +1,18 @@
 import { t } from "./i18n.js";
 
+const WEB_EXECUTABLE_PATH_SETTINGS = new Set([
+  "FFMPEG_PATH", "FFPROBE_PATH", "AUDIOWAVEFORM_PATH", "WHISPER_BIN",
+  "DEMUCS_PATH", "LOCAL_LLM_SERVER_PATH",
+]);
+
+const WEB_TRUSTED_CONFIG_SETTINGS = new Set([
+  "INPUT_RECORDINGS_DIR", "JOBS_DIR", "LOGS_DIR", "LOCAL_MODELS_DIR",
+  "LOCAL_COVER_MODEL_PATH", "LOCAL_LLM_MODEL_PATH", "TRANSCRIBE_AUDIO_FILTER",
+]);
+export function webToolPathLocked(env, security = {}) {
+  return WEB_TRUSTED_CONFIG_SETTINGS.has(env) || (WEB_EXECUTABLE_PATH_SETTINGS.has(env) && security?.web_tool_paths_allowed !== true);
+}
+
 const ENV_KEY_MAP = {
   INPUT_RECORDINGS_DIR: "input_recordings",
   JOBS_DIR: "job_outputs",
@@ -163,7 +176,7 @@ const STATIC_RECOMMENDATIONS = {
   "exports.bgm_path": "",
   "exports.bgm_volume": 0.16,
   "exports.source_audio_volume": 1,
-  "exports.webhook_url": "",
+  "exports.webhook_configured": false,
   "optional_modules.llm_provider": "openai-compatible",
   "optional_modules.llm_model": "",
   "optional_modules.native_waveform_enabled": true,

@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import json
+import re
 import math
 import urllib.error
 import urllib.request
 import urllib.parse
-import ipaddress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -19,14 +19,18 @@ from .llm_output import (
     parse_structured_json,
     validate_required_shape,
 )
+from .ai_request_limits import open_limited_ai_url
 from .provider_errors import (
+    MAX_TEXT_PROVIDER_RESPONSE_BYTES,
     ProviderRequestError,
     provider_configuration_error,
     provider_error_code,
     provider_http_error,
     provider_network_error,
+    read_provider_error,
+    read_provider_json,
 )
-from .url_security import require_http_url
+from .url_security import is_loopback_host, open_provider_url, require_http_url
 
 
 OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
@@ -404,6 +408,7 @@ def _request_openai_text(
         )
     request_payload = {
         "model": settings.llm_model,
+        "max_output_tokens": settings.ai_remote_max_output_tokens,
         "input": [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
@@ -427,18 +432,22 @@ def _request_openai_text(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=90) as response:
-            raw = json.loads(response.read().decode("utf-8"))
+        with open_limited_ai_url(settings, request, timeout=90, opener=open_provider_url) as response:
+            raw = read_provider_json(response, MAX_TEXT_PROVIDER_RESPONSE_BYTES, "OpenAI", "structured request")
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
+        detail = read_provider_error(exc)
         raise provider_http_error(
             "OpenAI",
             "structured request",
             exc.code,
             detail,
-        ) from exc
+        ) from None
+    except ProviderRequestError as exc:
+        if exc.code == "response_invalid":
+            raise StructuredOutputError(str(exc)) from None
+        raise
     except OSError as exc:
-        raise provider_network_error("OpenAI", "structured request", exc) from exc
+        raise provider_network_error("OpenAI", "structured request", exc) from None
     text = _extract_output_text(raw)
     if not text.strip():
         raise StructuredOutputError("OpenAI returned an empty response.")
@@ -450,14 +459,15 @@ def _request_compatible_text(
 ) -> str:
     """Explicit opt-in Chat Completions endpoint; never auto-discover a cloud host."""
     base = settings.llm_openai_base_url.rstrip("/")
-    url = urllib.parse.urlsplit(base)
     try:
-        loopback = url.hostname == "localhost" or ipaddress.ip_address(url.hostname or "").is_loopback
+        url = urllib.parse.urlsplit(require_http_url(base))
+        if url.query:
+            raise ValueError("query is not allowed")
     except ValueError:
-        loopback = False
-    if (url.scheme not in {"http", "https"} or not url.hostname or url.username or url.password
-            or url.query or url.fragment or (url.scheme == "http" and not loopback)):
-        raise provider_configuration_error("OpenAI-compatible", "request", "provider_unsupported", "Use an HTTPS base URL, or HTTP on loopback only.")
+        raise provider_configuration_error(
+            "OpenAI-compatible", "request", "provider_unsupported", "Use an HTTPS base URL, or HTTP on loopback only."
+        ) from None
+    loopback = is_loopback_host(url.hostname or "")
     key = settings.openai_api_key.strip()
     if not key and not loopback:
         raise provider_configuration_error("OpenAI-compatible", "request", "credentials_missing", "OPENAI_API_KEY is not configured.")
@@ -472,33 +482,47 @@ def _request_compatible_text(
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
-    request = urllib.request.Request(require_http_url(base + "/chat/completions"), headers=headers, method="POST", data=json.dumps({
+    request_payload = {
         "model": settings.llm_model,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "response_format": response_format,
         "stream": False,
-    }).encode("utf-8"))
+    }
+    token_param = settings.ai_compatible_output_token_param
+    if token_param == "auto":
+        token_param = "max_completion_tokens" if url.hostname == "api.openai.com" else "max_tokens"
+    if token_param in {"max_tokens", "max_completion_tokens"}:
+        request_payload[token_param] = settings.ai_remote_max_output_tokens
+    elif token_param != "none":
+        raise provider_configuration_error(
+            "OpenAI-compatible", "request", "provider_unsupported",
+            "AI_COMPATIBLE_OUTPUT_TOKEN_PARAM must be auto, none, max_tokens, or max_completion_tokens.",
+        )
+    request = urllib.request.Request(
+        require_http_url(base + "/chat/completions"), headers=headers, method="POST",
+        data=json.dumps(request_payload).encode("utf-8"),
+    )
     try:
-        with urllib.request.urlopen(request, timeout=settings.llm_request_timeout_seconds) as response:
-            data = response.read(2 * 1024 * 1024 + 1)
-        if len(data) > 2 * 1024 * 1024:
-            raise StructuredOutputError("Provider response exceeds 2 MiB.")
-        payload = json.loads(data)
+        with open_limited_ai_url(settings, request, timeout=settings.llm_request_timeout_seconds, opener=open_provider_url) as response:
+            payload = read_provider_json(
+                response, MAX_TEXT_PROVIDER_RESPONSE_BYTES, "OpenAI-compatible", "request"
+            )
         content = payload["choices"][0]["message"]["content"]
         if not isinstance(content, str) or not content.strip():
             raise StructuredOutputError("Provider returned no text.")
         return content
     except urllib.error.HTTPError as exc:
         # Do not include a provider's echoed request/transcript in persisted errors.
-        detail = exc.read(8192).decode("utf-8", errors="replace")
-        exc.close()
-        classified = provider_http_error("OpenAI-compatible", "request", exc.code, detail)
-        raise ProviderRequestError("OpenAI-compatible", "request", classified.code,
-                                   "HTTP request rejected", http_status=exc.code) from exc
+        detail = read_provider_error(exc)
+        raise provider_http_error("OpenAI-compatible", "request", exc.code, detail) from None
+    except ProviderRequestError as exc:
+        if exc.code == "response_invalid":
+            raise StructuredOutputError(str(exc)) from None
+        raise
     except OSError as exc:
-        raise provider_network_error("OpenAI-compatible", "request", exc) from exc
-    except (KeyError, IndexError, TypeError, ValueError) as exc:
-        raise StructuredOutputError("Provider returned an invalid Chat Completions response.") from exc
+        raise provider_network_error("OpenAI-compatible", "request", exc) from None
+    except (KeyError, IndexError, TypeError, ValueError):
+        raise StructuredOutputError("Provider returned an invalid Chat Completions response.") from None
 
 
 def _request_google_text(
@@ -527,6 +551,7 @@ def _request_google_text(
         "contents": [{"role": "user", "parts": [{"text": user}]}],
         "generationConfig": {
             "responseMimeType": "application/json",
+            "maxOutputTokens": settings.ai_remote_max_output_tokens,
             "responseJsonSchema": schema,
         },
     }
@@ -540,18 +565,22 @@ def _request_google_text(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=90) as response:
-            raw = json.loads(response.read().decode("utf-8"))
+        with open_limited_ai_url(settings, request, timeout=90, opener=open_provider_url) as response:
+            raw = read_provider_json(response, MAX_TEXT_PROVIDER_RESPONSE_BYTES, "Google Gemini", "structured request")
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
+        detail = read_provider_error(exc)
         raise provider_http_error(
             "Google Gemini",
             "structured request",
             exc.code,
             detail,
-        ) from exc
+        ) from None
+    except ProviderRequestError as exc:
+        if exc.code == "response_invalid":
+            raise StructuredOutputError(str(exc)) from None
+        raise
     except OSError as exc:
-        raise provider_network_error("Google Gemini", "structured request", exc) from exc
+        raise provider_network_error("Google Gemini", "structured request", exc) from None
     return _extract_google_text(raw)
 
 
@@ -574,9 +603,13 @@ def _extract_google_text(payload: dict[str, Any]) -> str:
 
 def _google_model_url(base_url: str, model: str) -> str:
     base = require_http_url(base_url or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
+    if urllib.parse.urlsplit(base).query:
+        raise ValueError("provider base URL cannot contain a query")
     model_name = model.strip()
     if model_name.startswith("models/"):
         model_name = model_name.removeprefix("models/")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", model_name):
+        raise ValueError("Google model must be a single model identifier")
     return f"{base}/models/{model_name}:generateContent"
 
 

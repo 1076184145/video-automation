@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 from playwright.sync_api import Browser, Page, sync_playwright
 
@@ -105,7 +106,7 @@ class Report:
 
 
 @contextmanager
-def serve(root: Path) -> Iterator[str]:
+def serve(root: Path) -> Iterator[tuple[str, str | None]]:
     sys.path.insert(0, str(root))
     from video_automation.api import create_server
     from video_automation.config import Settings
@@ -137,7 +138,7 @@ def serve(root: Path) -> Iterator[str]:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield f"http://127.0.0.1:{port}"
+            yield f"http://127.0.0.1:{port}", getattr(server, "session_token", None)
         finally:
             server.shutdown()
             server.server_close()
@@ -183,7 +184,7 @@ def check_typing(report: Report, case: str, page: Page, text: str) -> None:
     report.check(f"{case}: the search keeps its text, focus and caret", now == ["search", text, len(text)], str(now))
 
 
-def open_page(browser: Browser, base: str, report: Report, *, theme: str, language: str, size: tuple[int, int], route: str = "#/", dock: bool = False) -> Page:
+def open_page(browser: Browser, base: str, token: str | None, report: Report, *, theme: str, language: str, size: tuple[int, int], route: str = "#/", dock: bool = False) -> Page:
     context = browser.new_context(viewport={"width": size[0], "height": size[1]}, locale="en-US", reduced_motion="reduce")
     context.add_init_script(NETWORK_SWITCH)
     context.add_init_script(f"""if (!sessionStorage.seeded) {{
@@ -196,19 +197,20 @@ def open_page(browser: Browser, base: str, report: Report, *, theme: str, langua
     problems: list[str] = []
     page.on("console", lambda message: problems.append(message.text) if message.type == "error" else None)
     page.on("pageerror", lambda error: problems.append(str(error)))
-    page.on("response", lambda response: problems.append(f"{response.status} {response.url}") if response.status >= 400 else None)
+    page.on("response", lambda response: problems.append(f"{response.status} {response.url.split('?', 1)[0].split('#', 1)[0]}") if response.status >= 400 else None)
     page.on("request", lambda request: problems.append(f"external: {request.url}") if not request.url.startswith((base, "data:", "blob:")) else None)
     page.on("close", lambda _: report.check(f"{theme} {language} {size[0]}x{size[1]} {route}: no page, HTTP or external-request errors", not problems, "; ".join(problems[:3])))
-    page.goto(f"{base}/{route}")
+    link = f"{base}/{route}" if token is None else f"{base}/#" + urlencode({"auth": token, "next": "/" + route})
+    page.goto(link)
     page.wait_for_selector("#dashboard-jobs .job-card", state="attached")
     page.evaluate("() => document.fonts.ready")
     return page
 
 
-def check_home(browser: Browser, base: str, report: Report, shots: Path | None, theme: str, language: str, size: tuple[int, int], dock: bool) -> None:
+def check_home(browser: Browser, base: str, token: str | None, report: Report, shots: Path | None, theme: str, language: str, size: tuple[int, int], dock: bool) -> None:
     case = f"Home {size[0]}x{size[1]} {theme} {language}" + (" dock open" if dock else "")
     other = "zh" if language == "en" else "en"
-    page = open_page(browser, base, report, theme=theme, language=language, size=size, dock=dock)
+    page = open_page(browser, base, token, report, theme=theme, language=language, size=size, dock=dock)
 
     def shoot(name: str) -> None:
         if shots and size == VIEWPORTS[0]:
@@ -250,10 +252,10 @@ def check_home(browser: Browser, base: str, report: Report, shots: Path | None, 
     page.context.close()
 
 
-def check_scrolled(browser: Browser, base: str, report: Report, shots: Path | None, route: str) -> None:
+def check_scrolled(browser: Browser, base: str, token: str | None, report: Report, shots: Path | None, route: str) -> None:
     """Scrolled down, the banner sticks under the top bar, the section tabs under the banner, and the page stays put."""
     case = f"{route} scrolled"
-    page = open_page(browser, base, report, theme="dark", language="en", size=VIEWPORTS[0], route=route)
+    page = open_page(browser, base, token, report, theme="dark", language="en", size=VIEWPORTS[0], route=route)
     top = settled(page)
     page.evaluate("() => window.scrollTo(0, 200)")
     online = settled(page)
@@ -282,15 +284,15 @@ def main() -> int:
     if args.screenshots:
         args.screenshots.mkdir(parents=True, exist_ok=True)
     report = Report()
-    with serve(args.root.resolve()) as base, sync_playwright() as playwright:
+    with serve(args.root.resolve()) as (base, token), sync_playwright() as playwright:
         browser = playwright.chromium.launch(executable_path=args.browser)
         for theme in ("light", "dark"):
             for language in ("en", "zh"):
                 for size in VIEWPORTS:
-                    check_home(browser, base, report, args.screenshots, theme, language, size, dock=False)
-                check_home(browser, base, report, args.screenshots, theme, language, VIEWPORTS[0], dock=True)
+                    check_home(browser, base, token, report, args.screenshots, theme, language, size, dock=False)
+                check_home(browser, base, token, report, args.screenshots, theme, language, VIEWPORTS[0], dock=True)
         for route in ("#/", "#/library/videos"):
-            check_scrolled(browser, base, report, args.screenshots, route)
+            check_scrolled(browser, base, token, report, args.screenshots, route)
         browser.close()
         print(f"offline banner layout: {report.passed} checks passed, {len(report.failures)} failed")
     return 1 if report.failures else 0

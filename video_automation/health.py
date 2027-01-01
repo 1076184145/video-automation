@@ -12,9 +12,11 @@ from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
+from .ai_request_limits import quota_state_health
 from .api_security import api_binding_status
-from .api_settings import legacy_secret_keys
+from .api_settings import legacy_secret_keys, web_tool_paths_allowed
 from .config import Settings
+from .path_security import checked_local_directory, configured_root_health, nofollow_stat
 from .covers import cover_request_url, cover_route_conflict_message, frame_cover_fallback_available
 from .render import probe_nvenc_encoder
 from .transcribe import unused_transcription_settings
@@ -85,11 +87,49 @@ def _with_current_frame_fallback(payload: dict[str, Any], settings: Settings) ->
         for index, check in enumerate(checks):
             if isinstance(check, dict) and check.get("name") == "cover_frame_fallback":
                 checks[index] = _cover_frame_fallback_check(settings)
+    return _with_ai_quota_state(_with_configured_root_state(payload, settings), settings)
+
+
+_CONFIGURED_ROOTS = {
+    "input_recordings_dir": "INPUT_RECORDINGS_DIR", "jobs_dir": "JOBS_DIR", "logs_dir": "LOGS_DIR",
+}
+
+
+def _with_configured_root_state(payload: dict[str, Any], settings: Settings) -> dict[str, Any]:
+    roots = {name: configured_root_health(getattr(settings, name), key) for name, key in _CONFIGURED_ROOTS.items()}
+    payload.setdefault("security", {})["configured_roots"] = roots
+    for check in payload.get("checks", []):
+        name = check.get("name")
+        if name not in roots:
+            continue
+        status = roots[name]
+        check.update({"exists": status["ok"], "status": "ok" if status["ok"] else "unsafe_or_unavailable", "version": status["message"], "path": str(getattr(settings, name))})
+    warnings = [item for item in payload.get("warnings", []) if item.get("code") != "configured_root_unavailable"]
+    for status in roots.values():
+        if not status["ok"]:
+            warnings.append({"code": "configured_root_unavailable", "severity": "error", "message": status["message"], "setting": status["setting"]})
+    payload["warnings"] = warnings
+    payload["ok"] = all(status["ok"] for status in roots.values()) and all(check.get("exists") or check.get("optional") for check in payload.get("checks", [])) and bool(payload["security"].get("allowed", True))
+    return payload
+
+
+def _with_ai_quota_state(payload: dict[str, Any], settings: Settings) -> dict[str, Any]:
+    quota = quota_state_health(settings)
+    payload.setdefault("security", {})["ai_quota_state"] = quota
+    prefixes = ("ai_quota_state_",)
+    warnings = [warning for warning in payload.get("warnings", []) if not str(warning.get("code", "")).startswith(prefixes)]
+    if not quota["available"]:
+        warnings.append({
+            "code": f"ai_quota_state_{quota['status']}",
+            "severity": "warning",
+            "message": quota["message"],
+        })
+    payload["warnings"] = warnings
     return payload
 
 
 def _health_settings_cache_key(settings: Settings) -> tuple[Any, ...]:
-    secret_names = {"cover_api_key", "openai_api_key", "google_api_key"}
+    secret_names = {"cover_api_key", "openai_api_key", "google_api_key", "webhook_url"}
     values: list[Any] = []
     for field in fields(settings):
         value = getattr(settings, field.name)
@@ -97,6 +137,7 @@ def _health_settings_cache_key(settings: Settings) -> tuple[Any, ...]:
             values.append((field.name, bool(value)))
         else:
             values.append((field.name, _cache_value(value)))
+    values.append(("web_tool_paths_allowed", web_tool_paths_allowed()))
     return tuple(values)
 
 
@@ -125,7 +166,9 @@ def _build_health_payload(settings: Settings) -> dict[str, Any]:
     results = []
     ok = True
     for name, path, kind in checks:
-        exists = _path_exists(path, kind)
+        # A configured data root is never probed via exists()/resolve().
+        root_status = configured_root_health(path, _CONFIGURED_ROOTS[name]) if name in _CONFIGURED_ROOTS else None
+        exists = bool(root_status["ok"]) if root_status is not None else _path_exists(path, kind)
         optional = kind == "optional_exe"
         version = ""
         if exists and kind == "exe" and name in {"ffmpeg_path", "ffprobe_path"}:
@@ -133,7 +176,7 @@ def _build_health_payload(settings: Settings) -> dict[str, Any]:
         status = "ok" if exists else "optional_missing" if optional else "missing"
         result = {
             "name": name,
-            "path": _resolve_display_path(path, kind),
+            "path": str(path) if root_status is not None else _resolve_display_path(path, kind),
             "configured_path": str(path),
             "exists": exists,
             "required": not optional,
@@ -160,6 +203,7 @@ def _build_health_payload(settings: Settings) -> dict[str, Any]:
     security = {
         **binding,
         "legacy_secret_keys": sorted(legacy_secret_keys(settings.root)),
+        "web_tool_paths_allowed": web_tool_paths_allowed(),
     }
     warnings: list[dict[str, Any]] = []
     if binding["warning_code"]:
@@ -188,24 +232,29 @@ def _build_health_payload(settings: Settings) -> dict[str, Any]:
             "severity": "warning",
             "message": "Free disk space is below the configured processing reserve.",
         })
-    return {
+    return _with_ai_quota_state(_with_configured_root_state({
         "ok": ok,
         "checks": results,
         "settings": _settings_payload(settings),
         "security": security,
         "storage": storage,
         "warnings": warnings,
-    }
+    }, settings), settings)
 
 def _storage_health(settings: Settings) -> dict[str, Any]:
-    target = settings.jobs_dir if settings.jobs_dir.exists() else settings.root
+    target = settings.jobs_dir
     try:
+        target = checked_local_directory(target, allow_missing=True)
+        try:
+            nofollow_stat(target)
+        except FileNotFoundError:
+            target = settings.root
         usage = shutil.disk_usage(target)
-    except OSError as exc:
+    except (OSError, ValueError):
         return {
             "path": str(target),
             "available": False,
-            "error": str(exc),
+            "error": "JOBS_DIR storage is unavailable or unsafe; choose a real local directory in .env and restart.",
             "low_space": False,
         }
     reserve = max(0, int(settings.min_free_disk_bytes))
@@ -578,7 +627,7 @@ def _settings_payload(settings: Settings) -> dict[str, Any]:
             "bgm_path": str(settings.bgm_path) if settings.bgm_path else "",
             "bgm_volume": settings.bgm_volume,
             "source_audio_volume": settings.source_audio_volume,
-            "webhook_url": settings.webhook_url,
+            "webhook_configured": bool(settings.webhook_url),
         },
         "optional_modules": {
             "llm_provider": settings.llm_provider,

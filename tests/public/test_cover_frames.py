@@ -92,7 +92,7 @@ def recording(settings, tmp_path, monkeypatch) -> Recording:
     made.write("transcript.json", {"segments": []})
     made.thumbnail(2.4)
     monkeypatch.setattr(covers, "run_command", made.ffmpeg)
-    monkeypatch.setattr(covers.urllib.request, "urlopen", made.urlopen)
+    monkeypatch.setattr(covers, "open_provider_url", made.urlopen)
     # The scene from 8 to 14 seconds looks best, so only the clips can keep it off a cover.
     monkeypatch.setattr(covers, "_cover_reference_frame_score", lambda path: {"score": 200 if 8 <= at(path) < 14 else 100 - at(path)})
     return made

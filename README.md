@@ -62,7 +62,7 @@ python3 -m venv venv
 - Use `requirements.txt` for the OpenAI Whisper CLI fallback, `requirements-transcription-funasr.txt` for FunASR with Faster-Whisper fallback, and `requirements-optional.txt` for desktop packaging, Pillow (local covers), Demucs (vocal separation), and other extras.
 - Inside WSL, create a separate Linux virtual environment—do not reuse a Windows virtual environment.
 
-Open [http://127.0.0.1:8765/#/](http://127.0.0.1:8765/#/) in your browser, and keep the terminal window open while using the app.
+Open the private session link printed by the interactive terminal, and keep the terminal open while using the app. The installed desktop app authenticates its own window automatically. For direct access, [http://127.0.0.1:8765/#/](http://127.0.0.1:8765/#/) prompts for the session token. Keep the token private.
 
 ### Optional: local open-source AI models (Hugging Face)
 
@@ -223,7 +223,7 @@ The CLI also includes an optional unattended highlight clipper (`--unattended-hi
 .\venv\Scripts\python.exe .\tools\ci_smoke.py
 ```
 
-By default, the local web server only accepts connections from your own computer (`127.0.0.1:8765`), and binding to external addresses is blocked unless `API_ALLOW_REMOTE=true` is set explicitly. Note that this flag is **not** authentication—remote access still requires a firewall, an authenticated reverse proxy, and HTTPS. When using a reverse proxy in front of the local server, add its public origin to `API_ALLOWED_ORIGINS` so Host validation succeeds. Read [CONTRIBUTING.md](CONTRIBUTING.md) before contributing.
+By default, the local web server only accepts connections from your own computer (`127.0.0.1:8765`), and binding to external addresses is blocked unless `API_ALLOW_REMOTE=true` is set explicitly. All job/API requests require a private session credential even on loopback. The remote-binding flag is not a substitute for a firewall, authenticated reverse proxy, and HTTPS. See [SECURITY.md](SECURITY.md) for trusted local-tool configuration, request limits and MCP authentication. When using a reverse proxy in front of the local server, add its public origin to `API_ALLOWED_ORIGINS` so Host validation succeeds. Read [CONTRIBUTING.md](CONTRIBUTING.md) before contributing.
 
 ## Privacy and Boundaries
 

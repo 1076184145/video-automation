@@ -8,6 +8,7 @@ import {
   settingKeyLabel,
   settingOptionLabel,
   settingRecommendation,
+  webToolPathLocked,
 } from "./settings-schema.js";
 import { errorState, loadingState } from "./ui-states.js";
 import { showToast } from "./toast.js";
@@ -235,7 +236,8 @@ export function normalizeSettingsMessage(value) {
 function renderSettingsPage(payload, message = "", preferences = {}, context = {}) {
   const settings = payload.settings || {};
   const checks = payload.checks || [];
-  const recommendedUpdates = recommendedSettingsUpdates(editableGroups, settings, checks);
+  const security = payload.security || {};
+  const recommendedUpdates = recommendedSettingsUpdates(editableGroups, settings, checks, security);
   const recommendedCount = Object.keys(recommendedUpdates).length;
   const tab = context.tab || "rough";
   const app = document.getElementById("app");
@@ -273,7 +275,7 @@ function renderSettingsPage(payload, message = "", preferences = {}, context = {
         </button>
       </section>
       <div class="settings-edit-grid">
-        ${editableGroups.map((group, index) => renderEditableGroup(group, settings, checks, index)).join("")}
+        ${editableGroups.map((group, index) => renderEditableGroup(group, settings, checks, index, security)).join("")}
       </div>
       <p class="muted settings-search-empty" id="settings-search-empty" hidden>${t("settings.search_empty")}</p>
       <div class="settings-save-bar" id="settings-save-bar" hidden>
@@ -400,7 +402,7 @@ function bindLocalPreferences(context) {
   });
 }
 
-export function renderEditableGroup(group, settings, checks, index = 0) {
+export function renderEditableGroup(group, settings, checks, index = 0, security = {}) {
   const savedOpenGroups = readOpenSettingsGroups();
   const open = savedOpenGroups.has(group.title);
   return `<details class="settings-edit-group" data-settings-group="${escapeHtml(group.title)}"${open ? " open" : ""}>
@@ -413,12 +415,13 @@ export function renderEditableGroup(group, settings, checks, index = 0) {
     </summary>
     <div class="settings-edit-body">
       ${group.note ? `<p class="settings-edit-note">${t(group.note)}</p>` : ""}
-      ${group.fields.map((field) => renderEditableField(field, settings, checks)).join("")}
+      ${group.fields.map((field) => renderEditableField(field, settings, checks, security)).join("")}
     </div>
   </details>`;
 }
 
-function renderEditableField(field, settings, checks) {
+function renderEditableField(field, settings, checks, security) {
+  const toolPathLocked = webToolPathLocked(field.env, security);
   const value = field.secret ? "" : settingValue(settings, field.path);
   const configured = field.configuredPath ? Boolean(settingValue(settings, field.configuredPath)) : false;
   const recommendationGroup = field.path?.[0] || field.configuredPath?.[0] || "";
@@ -433,7 +436,7 @@ function renderEditableField(field, settings, checks) {
   });
   const original = field.type === "checkbox" ? String(Boolean(value)) : String(value ?? "");
   const recommended = recommendation.recommended;
-  const recommendedAttribute = !field.secret && recommended != null && !recommendation.matches
+  const recommendedAttribute = !toolPathLocked && !field.secret && recommended != null && !recommendation.matches
     ? ` data-recommended="${escapeHtml(JSON.stringify(recommended))}"`
     : "";
   const common = `data-env="${escapeHtml(field.env)}" data-original="${escapeHtml(original)}"${field.secret ? " data-secret=\"1\"" : ""}${recommendedAttribute}`;
@@ -442,8 +445,12 @@ function renderEditableField(field, settings, checks) {
     ? t("settings.key.whisper_fallback_model")
     : settingEnvLabel(field.env);
   const label = `<span class="settings-edit-label"><span>${escapeHtml(fieldLabel)}</span><small>${escapeHtml(field.env)}</small></span>`;
-  const recommendationHtml = renderRecommendation(recommendation)
-    + (field.env === "COVER_BASE_URL" ? renderCoverDestination(settings, checks) : "");
+  const recommendationHtml = toolPathLocked
+    ? `<p class="muted settings-edit-note">${escapeHtml(t("settings.web_tool_path_read_only"))}</p>`
+    : renderRecommendation(recommendation)
+      + (field.env === "COVER_BASE_URL" ? renderCoverDestination(settings, checks) : "")
+      + (["COVER_BASE_URL", "GOOGLE_BASE_URL", "COVER_PROVIDER"].includes(field.env)
+        ? `<p class="muted settings-edit-note">${escapeHtml(t("settings.secret_route_change_hint"))}</p>` : "");
   if (field.type === "checkbox") {
     return `<label class="settings-edit-field checkbox-field">
       ${label}
@@ -469,9 +476,19 @@ function renderEditableField(field, settings, checks) {
     : field.placeholder
       ? t(field.placeholder)
       : "";
+  if (field.secret) {
+    return `<div class="settings-edit-field">
+      <label>
+        ${label}
+        <input ${common} type="password" autocomplete="new-password" value="" placeholder="${escapeHtml(placeholder)}">
+      </label>
+      ${configured ? `<button class="button danger" type="button" data-clear-secret="${escapeHtml(field.env)}">${escapeHtml(t("settings.secret_clear"))}</button>` : ""}
+      ${recommendationHtml}
+    </div>`;
+  }
   return `<label class="settings-edit-field">
     ${label}
-    <input ${common} type="${type}"${field.secret ? ' autocomplete="new-password"' : ""} value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}"${field.min !== undefined ? ` min="${field.min}"` : ""}${field.max !== undefined ? ` max="${field.max}"` : ""}${field.step !== undefined ? ` step="${field.step}"` : ""}>
+    <input ${common}${toolPathLocked ? ' readonly data-tool-path-locked="1"' : ""} type="${type}"${field.secret ? ' autocomplete="new-password"' : ""} value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}"${field.min !== undefined ? ` min="${field.min}"` : ""}${field.max !== undefined ? ` max="${field.max}"` : ""}${field.step !== undefined ? ` step="${field.step}"` : ""}>
     ${recommendationHtml}
   </label>`;
 }
@@ -511,7 +528,7 @@ export function filterSettingsGroups(form, tab, query = "") {
 function restoreSettingsDraft(form) {
   for (const input of form.querySelectorAll("[data-env]")) {
     const draft = settingsDraft[input.dataset.env];
-    if (!draft || input.dataset.secret === "1" || draft.original !== (input.dataset.original ?? "")) continue;
+    if (!draft || input.dataset.toolPathLocked === "1" || input.dataset.secret === "1" || draft.original !== (input.dataset.original ?? "")) continue;
     if (input.type === "checkbox") input.checked = draft.value === "true";
     else input.value = draft.value;
   }
@@ -520,12 +537,20 @@ function restoreSettingsDraft(form) {
 function rememberSettingsDraft(form) {
   const draft = {};
   for (const input of form.querySelectorAll("[data-env]")) {
-    if (input.dataset.secret === "1") continue;
+    if (input.dataset.toolPathLocked === "1" || input.dataset.secret === "1") continue;
     const value = settingsControlValue(input);
     const original = input.dataset.original ?? "";
     if (value !== original) draft[input.dataset.env] = { value, original };
   }
   settingsDraft = draft;
+}
+
+export async function confirmedSecretClearRequest(key, confirm = confirmAction) {
+  if (!["COVER_API_KEY", "OPENAI_API_KEY", "GOOGLE_API_KEY"].includes(key)) return null;
+  const accepted = await confirm(t("settings.secret_clear_confirm").replace("{key}", key), {
+    title: t("settings.secret_clear"), confirmLabel: t("settings.secret_clear"), cancelLabel: t("common.cancel"),
+  });
+  return accepted ? { env: { [key]: "" }, clear_secret: key } : null;
 }
 
 function bindSettingsEditor(context) {
@@ -582,6 +607,7 @@ function bindSettingsEditor(context) {
   applyRecommendations?.addEventListener("click", () => {
     let applied = 0;
     for (const input of form?.querySelectorAll("[data-recommended]") || []) {
+      if (input.dataset.toolPathLocked === "1") continue;
       let recommended;
       try {
         recommended = JSON.parse(input.dataset.recommended);
@@ -599,6 +625,22 @@ function bindSettingsEditor(context) {
     );
     applyRecommendations.disabled = true;
   });
+  for (const button of form.querySelectorAll("[data-clear-secret]")) {
+    button.addEventListener("click", async () => {
+      const request = await confirmedSecretClearRequest(button.dataset.clearSecret);
+      if (!request) return;
+      rememberSettingsDraft(form);
+      setButtonLoading(button, true);
+      try {
+        const payload = await API.updateSettings(request);
+        context.render?.(payload, t("settings.secret_cleared"));
+      } catch (error) {
+        if (context.isActive?.()) setSettingsMessage(message, `${t("settings.save_failed")} ${error.message}`, true);
+      } finally {
+        if (button.isConnected) setButtonLoading(button, false);
+      }
+    });
+  }
   form?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const invalid = firstInvalidChangedSettingsControl(form.querySelectorAll("[data-env]"));
@@ -654,6 +696,7 @@ function bindSettingsDisclosure(form) {
 function collectUpdates(form) {
   const updates = {};
   for (const input of form.querySelectorAll("[data-env]")) {
+    if (input.dataset.toolPathLocked === "1") continue;
     const env = input.dataset.env;
     const isSecret = input.dataset.secret === "1";
     const value = settingsControlValue(input);
@@ -668,6 +711,7 @@ function collectUpdates(form) {
 
 export function firstInvalidChangedSettingsControl(controls) {
   for (const input of controls || []) {
+    if (input.dataset?.toolPathLocked === "1") continue;
     const value = settingsControlValue(input);
     const isSecret = input.dataset?.secret === "1";
     if (isSecret && !value) continue;
@@ -703,11 +747,11 @@ function settingValue(settings, path = []) {
   return value ?? "";
 }
 
-export function recommendedSettingsUpdates(fieldGroups, settings, checks) {
+export function recommendedSettingsUpdates(fieldGroups, settings, checks, security = {}) {
   const updates = {};
   for (const group of fieldGroups || []) {
     for (const field of group.fields || []) {
-      if (field.secret) continue;
+      if (field.secret || webToolPathLocked(field.env, security)) continue;
       const value = settingValue(settings, field.path);
       const recommendation = settingRecommendation({
         env: field.env,

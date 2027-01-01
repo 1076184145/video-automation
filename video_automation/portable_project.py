@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import stat
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -9,6 +10,8 @@ from typing import Any
 
 from .automation import AutomationRepository
 from .library import LibraryRepository
+from .jobs import load_job, safe_job_dir
+from .path_security import checked_local_directory, nofollow_stat, regular_file
 
 
 PORTABLE_ARTIFACTS = {
@@ -38,8 +41,14 @@ def create_portable_project_package(
         if snapshot:
             snapshots.append(snapshot)
 
-    package_dir = Path(settings.jobs_dir).parent / "project_packages"
-    package_dir.mkdir(parents=True, exist_ok=True)
+    package_dir = checked_local_directory(Path(settings.jobs_dir).parent) / "project_packages"
+    try:
+        entry = nofollow_stat(package_dir)
+    except FileNotFoundError:
+        package_dir.mkdir()
+        entry = nofollow_stat(package_dir)
+    if not stat.S_ISDIR(entry.st_mode):
+        raise ValueError("invalid project package directory")
     safe_id = re.sub(r"[^A-Za-z0-9_-]+", "-", project_id).strip("-") or "project"
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     package_path = package_dir / f"{safe_id}-{stamp}.zip"
@@ -56,11 +65,13 @@ def create_portable_project_package(
         archive.writestr("project.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         for job in jobs:
             job_name = str(job.get("job_name") or "")
-            job_dir = Path(str(job.get("job_dir") or ""))
-            if not job_name or not job_dir.is_dir():
+            # An indexed database row is not authority to select an arbitrary
+            # filesystem path. Rebuild from the trusted jobs root and state.
+            job_dir = safe_job_dir(Path(settings.jobs_dir), job_name)
+            if job_dir is None or load_job(job_dir / "job.json") is None:
                 continue
             archive_job_name = _archive_component(job_name)
-            candidates = [path for path in job_dir.iterdir() if path.is_file() and _include_artifact(path, include_media)]
+            candidates = [path for path in job_dir.iterdir() if _include_artifact(path, include_media) and regular_file(path)]
             for path in sorted(candidates, key=lambda value: value.name):
                 archive.write(path, f"jobs/{archive_job_name}/{path.name}")
     return {

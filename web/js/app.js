@@ -1,4 +1,5 @@
 import { API } from "./api.js";
+import { initializeSession } from "./session-auth.js";
 import { installActivityBar } from "./activity-bar.js";
 import { language, setLanguage, t, tCount } from "./i18n.js";
 import { addRoute, lazyView, startRouter } from "./router.js";
@@ -165,6 +166,9 @@ function redirectTo(target) {
   };
 }
 
+applyTheme();
+await initializeSession(language());
+
 window.addEventListener("hashchange", renderNav);
 window.addEventListener("languagechange", renderNav);
 window.addEventListener("va:needs-you", (event) => {
@@ -188,7 +192,6 @@ addRoute(/^\/settings\/health$/, lazyView(() => import("./health.js"), "renderHe
 addRoute(/^\/health$/, lazyView(() => import("./health.js"), "renderHealth"), "nav.health");
 addRoute(/^\/director$/, lazyView(() => import("./director.js"), "renderDirector"), "nav.director");
 
-applyTheme();
 watchSystemTheme(renderNav);
 installMotionSystem();
 renderNav();

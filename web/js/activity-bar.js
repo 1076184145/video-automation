@@ -1,4 +1,5 @@
 import { API, isAbortError } from "./api.js";
+import { refreshVisibleFiles, sessionFetch } from "./session-auth.js";
 import { bindQueuePanel, renderQueuePanel, shouldUpdateQueue } from "./automation.js";
 import { eventHub } from "./event-hub.js";
 import { groupVideos, videoNeedsYou, videoPhase } from "./flow.js";
@@ -308,6 +309,7 @@ export function installActivityBar(root) {
       <pre class="activity-log-text" data-log-text tabindex="0" aria-label="${t("activity.log")}" aria-live="off"></pre>`;
     renderLogText(true);
     renderLogMeta();
+    void refreshVisibleFiles();
     pollLog();
   }
 
@@ -588,7 +590,7 @@ export function parseLogTailHeaders(headers) {
 }
 
 async function fetchLogChunk(job, log) {
-  const response = await fetch(API.jobLogUrl(job, logTailRequest(log)), { cache: "no-store" });
+  const response = await sessionFetch(API.jobLogUrl(job, logTailRequest(log)), { cache: "no-store" });
   if (!response.ok) {
     const error = new Error(response.status === 404 ? "not found" : `${response.status} ${response.statusText}`);
     error.status = response.status;

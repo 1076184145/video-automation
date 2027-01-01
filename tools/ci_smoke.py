@@ -48,8 +48,11 @@ def run_cli_help() -> None:
         raise SystemExit(f"run_worker.py --help failed with exit code {result.returncode}:\n{result.stderr[-2000:]}")
 
 
-def fetch(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=60) as reply:
+def fetch(url: str, token: str) -> bytes:
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    # Never forward a loopback session token to an inherited desktop/CI proxy.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=60) as reply:
         if reply.status != 200:
             raise SystemExit(f"GET {url} returned HTTP {reply.status}")
         return reply.read()
@@ -74,12 +77,12 @@ def serve_and_fetch() -> None:
         thread.start()
         try:
             base = f"http://127.0.0.1:{server.server_address[1]}"
-            health = json.loads(fetch(base + "/health").decode("utf-8"))
+            health = json.loads(fetch(base + "/health", server.session_token).decode("utf-8"))
             if not isinstance(health.get("checks"), list) or not isinstance(health.get("settings"), dict):
                 raise SystemExit("/health returned an unexpected payload")
-            if b'id="app"' not in fetch(base + "/"):
+            if b'id="app"' not in fetch(base + "/", server.session_token):
                 raise SystemExit("GET / did not return the dashboard shell")
-            if not fetch(base + "/static/js/app.js").strip():
+            if not fetch(base + "/static/js/app.js", server.session_token).strip():
                 raise SystemExit("GET /static/js/app.js returned an empty body")
         finally:
             server.shutdown()

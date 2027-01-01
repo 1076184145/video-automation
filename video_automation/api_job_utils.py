@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 from collections.abc import Callable
 from datetime import datetime
@@ -16,6 +15,7 @@ from .cuts_version import read_cuts_snapshot
 from .events import publish_event
 from .io_utils import read_json_file, write_json_atomic, write_text_atomic
 from .jobs import Job, load_job
+from .path_security import nofollow_stat, public_webhook_plan, walk_regular_files, require_regular_artifacts
 from .kept_text import KeptText
 from .project_exports import MANIFEST_NAME, TARGETS, export_is_current
 from .publish import package_is_of_current_video
@@ -93,6 +93,10 @@ def pid_is_alive(pid: int | None) -> bool:
 
 
 def job_feedback(job_dir: Path) -> dict[str, Any]:
+    try:
+        require_regular_artifacts(job_dir, ("feedback.json",))
+    except (OSError, ValueError):
+        return {"items": [], "warning": "Feedback artifact is not a regular local file."}
     return read_json_file(job_dir / "feedback.json") or {"items": []}
 
 
@@ -103,6 +107,7 @@ def save_clip_feedback(job_dir: Path, payload: dict[str, Any]) -> dict[str, Any]
     clip_key = bounded_text(payload.get("clip_key"), 120)
     if not clip_key:
         raise ValueError("clip_key is required")
+    require_regular_artifacts(job_dir, ("feedback.json",))
     current = job_feedback(job_dir)
     items = current.get("items") if isinstance(current.get("items"), list) else []
     items = [item for item in items if isinstance(item, dict) and item.get("clip_key") != clip_key]
@@ -308,16 +313,16 @@ def job_files(job_dir: Path, file_ids: dict[str, FileId] | None = None) -> list[
     # Jobs change while they are listed: atomic writes rename their temp files into place and renders
     # remove their work folders. os.walk skips a folder that is gone by the time it is read, and an
     # entry that vanished after it was listed is skipped, instead of failing the whole listing.
-    listed = [Path(folder) / name for folder, _subfolders, names in os.walk(job_dir) for name in names]
+    listed = walk_regular_files(job_dir)
     for path in sorted(listed):
         relative_name = str(path.relative_to(job_dir)).replace("\\", "/")
         if is_unfinished(relative_name):
             continue
+        if path.name.casefold() == "webhook_plan.json" and not public_webhook_plan(path):
+            continue
         try:
-            if not path.is_file():
-                continue
-            stat = path.stat()
-        except FileNotFoundError:
+            stat = nofollow_stat(path)
+        except (OSError, ValueError):
             continue
         files.append({
             "name": relative_name,

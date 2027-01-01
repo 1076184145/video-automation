@@ -7,6 +7,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import threading
 import time
 import uuid
@@ -40,6 +41,7 @@ from .cuts_version import (
     require_cuts_version,
 )
 from .job_save_lock import JobSaveLock, job_save_lock
+from .path_security import checked_local_directory, configured_root_health, nofollow_stat, require_regular_artifacts
 from .events import deferred_events
 from .io_utils import move_file, read_json_file, write_json_atomic
 from .job_options import check_switches, render_choices, with_changes, with_records
@@ -103,6 +105,12 @@ class JobRoutes:
 
     def _route_jobs(self, _matched: RouteMatch, _query: str) -> None:
         settings = self.api_context.settings
+        try:
+            checked_local_directory(settings.jobs_dir, allow_missing=True)
+        except (OSError, ValueError):
+            issue = configured_root_health(settings.jobs_dir, "JOBS_DIR")
+            self._json(structured_error(str(issue["code"]), str(issue["message"])), status=409)
+            return
         jobs = list_jobs(settings)
         library_fields = job_library_fields_map(
             settings,
@@ -231,29 +239,32 @@ class JobRoutes:
             lock.release()
         payload = job.to_dict()
         payload["files"] = job_files(job.job_dir)
+        self._add_file_capabilities(job.job_dir.name, payload["files"])
         self._json(payload)
 
     def _route_get_job_cuts(self, matched: RouteMatch, _query: str) -> None:
         job_dir = self._safe_job_dir(matched.params.get("job_name", ""))
         if job_dir is None:
             return
-        if not (job_dir / "job.json").is_file():
+        if load_job(job_dir / "job.json") is None:
             self._json({"error": "job not found"}, status=404)
             return
         try:
             with job_save_lock(job_dir):
+                require_regular_artifacts(job_dir, ("cuts.json", "transcript.json"))
                 snapshot = read_cuts_snapshot(job_dir)
+                speech_removed = speech_was_removed(job_dir, snapshot.cuts)
         except (OSError, ValueError):
             self._json(_cuts_snapshot_unavailable(), status=503)
             return
         self._json({
             "cuts": snapshot.cuts, "cuts_version": snapshot.version,
-            "speech_removed": speech_was_removed(job_dir, snapshot.cuts),
+            "speech_removed": speech_removed,
         })
 
     def _route_update_job_cuts(self, matched: RouteMatch, _query: str) -> None:
         settings = self.api_context.settings
-        job = self._load_job_for_mutation(matched.params.get("job_name", ""))
+        job = self._load_job_for_mutation(matched.params.get("job_name", ""), review_artifacts=True)
         if job is None:
             return
         payload = self._read_json()
@@ -312,7 +323,7 @@ class JobRoutes:
         job_dir = self._safe_job_dir(matched.params.get("job_name", ""))
         if job_dir is None:
             return
-        if not (job_dir / "job.json").is_file():
+        if load_job(job_dir / "job.json") is None:
             self._json({"error": "job not found"}, status=404)
             return
         payload = self._read_json()
@@ -348,6 +359,7 @@ class JobRoutes:
         # The baseline is one immutable read under the job lock. Inference happens after the lock is released.
         try:
             with job_save_lock(job_dir):
+                require_regular_artifacts(job_dir, ("cuts.json", "transcript.json"))
                 baseline = require_cuts_version(job_dir, expected)
                 baseline_rows, candidates, active_indices = _ai_cut_draft_baseline(baseline.cuts, job_dir)
         except CutsVersionConflict as conflict:
@@ -415,6 +427,7 @@ class JobRoutes:
         # returning anything, and still write nothing either way.
         try:
             with job_save_lock(job_dir):
+                require_regular_artifacts(job_dir, ("cuts.json", "transcript.json"))
                 require_cuts_version(job_dir, expected)
         except CutsVersionConflict as conflict:
             self._json(_ai_cut_draft_conflict(conflict), status=409)
@@ -449,11 +462,16 @@ class JobRoutes:
         job_dir = self._safe_job_dir(matched.params.get("job_name", ""))
         if job_dir is None:
             return
-        if not (job_dir / "job.json").is_file():
+        if load_job(job_dir / "job.json") is None:
             self._json({"error": "job not found"}, status=404)
             return
-        with job_save_lock(job_dir):
-            transcript = read_json_file(job_dir / "transcript.json")
+        try:
+            with job_save_lock(job_dir):
+                require_regular_artifacts(job_dir, ("transcript.json",))
+                transcript = read_json_file(job_dir / "transcript.json")
+        except (OSError, ValueError):
+            self._json(_unsafe_review_artifact(), status=409)
+            return
         self._json({"transcript": transcript, "transcript_version": transcript_version(transcript)})
 
     def _route_update_job_transcript(self, matched: RouteMatch, _query: str) -> None:
@@ -464,7 +482,7 @@ class JobRoutes:
         settings = self.api_context.settings
         # Settled below, under the job's lock, before a direct save; holding an edit changes no job file, and the
         # held edit's apply settles first too.
-        job = self._load_job_for_mutation(matched.params.get("job_name", ""), settle_earlier_saves=False)
+        job = self._load_job_for_mutation(matched.params.get("job_name", ""), settle_earlier_saves=False, review_artifacts=True)
         if job is None:
             return
         if self._transcript_save_mode(job) == "busy":
@@ -582,6 +600,7 @@ class JobRoutes:
         if payload is None:
             return
         try:
+            require_regular_artifacts(job.job_dir, ("feedback.json",))
             feedback = save_clip_feedback(job.job_dir, payload)
             preference_repository_for(settings).record(
                 "clip_feedback",
@@ -792,7 +811,7 @@ class JobRoutes:
             return
         self._json({"deleted": job_name, "cleanup_pending": False})
 
-    def _load_job_for_mutation(self, job_name: str, *, settle_earlier_saves: bool = True) -> Job | None:
+    def _load_job_for_mutation(self, job_name: str, *, settle_earlier_saves: bool = True, review_artifacts: bool = False) -> Job | None:
         job_dir = self._safe_job_dir(job_name)
         if job_dir is None:
             return None
@@ -800,6 +819,12 @@ class JobRoutes:
         if job is None:
             self._json({"error": "job not found"}, status=404)
             return None
+        if review_artifacts:
+            try:
+                require_regular_artifacts(job_dir, _REVIEW_ARTIFACTS)
+            except (OSError, ValueError):
+                self._json(_unsafe_review_artifact(), status=409)
+                return None
         # No change to a job while an earlier save of it is unsettled: settling it later would put its backup
         # back over the change. Routes that save under the job's lock settle there again (_settle_earlier_saves).
         if not settle_earlier_saves:
@@ -839,6 +864,7 @@ class JobRoutes:
         payload = job.to_dict()
         file_ids: dict[str, FileId] = {}
         payload["files"] = job_files(job.job_dir, file_ids)
+        self._add_file_capabilities(job.job_dir.name, payload["files"])
         if warnings := translation_warnings(job.job_dir, payload["files"], file_ids, settings):
             payload["translation_warnings"] = warnings
         payload["feedback"] = job_feedback(job.job_dir)
@@ -948,6 +974,7 @@ def _restore_job_fields(job: Job, previous: tuple[Any, Any, Any]) -> bool:
 
 
 def _saved_transcript_version(job_dir: Path) -> str:
+    require_regular_artifacts(job_dir, ("transcript.json",))
     return transcript_version(read_json_file(job_dir / "transcript.json"))
 
 
@@ -1152,6 +1179,7 @@ def apply_transcript_save(settings: Any, job: Job, segments: Any) -> tuple[dict[
     ends mid-save (or the backup cannot be put back), the backup is settled at the next API start or before
     the job's next change (_settle_backup_folder). The caller holds the job's save lock and has settled
     earlier saves first (_settle_earlier_saves)."""
+    require_regular_artifacts(job.job_dir, _REVIEW_ARTIFACTS)
     previous_transcript = read_json_file(job.job_dir / "transcript.json") or {}
     revision_id = new_revision_id()
     backup = _TranscriptFilesBackup(job.job_dir, revision_id)
@@ -1197,6 +1225,7 @@ def apply_cuts_save(settings: Any, job: Job, clips: Any) -> tuple[dict[str, Any]
 
     All or nothing like apply_transcript_save: until the revision and the job status are written, every
     file the save touched can be put back as it was, and job.json is never rewritten for a failed save."""
+    require_regular_artifacts(job.job_dir, _REVIEW_ARTIFACTS)
     revision_id = new_revision_id()
     backup = _TranscriptFilesBackup(job.job_dir, revision_id)
     try:
@@ -1245,6 +1274,14 @@ _TRANSCRIPT_SAVE_FILES = (
 )
 _SAVE_BACKUP_FILES = _TRANSCRIPT_SAVE_FILES + ("job.json",)
 _TRANSCRIPT_SAVE_VIDEOS = ("review.mp4", "final.mp4")
+# Fixed siblings involved in these two save operations (including subtitle
+# geometry and waveform/cut preparation). Unrelated job artifacts remain usable.
+_REVIEW_ARTIFACTS = _SAVE_BACKUP_FILES + _TRANSCRIPT_SAVE_VIDEOS + ("manifest.json", "crop_plan.json")
+
+
+def _unsafe_review_artifact() -> dict[str, Any]:
+    return structured_error("unsafe_job_artifact", "A required job artifact is not a regular local file. Restore the original file in this job folder (not a symlink or junction), then retry.")
+
 _SAVE_BACKUP_MARK = ".transcript-save-"
 _SAVE_BACKUP_MANIFEST = "save-manifest.json"
 _SAVE_BACKUP_OWNER = "owner.lock"
@@ -1270,6 +1307,7 @@ class _TranscriptFilesBackup:
         self.files: list[str] = []
         self.videos: list[str] = []
         self._owner: CrossProcessFileLock | None = None
+        require_regular_artifacts(job_dir, _REVIEW_ARTIFACTS)
         self.folder.mkdir()
         try:
             self._owner = _take_backup_folder(self.folder)
@@ -1393,14 +1431,23 @@ def _backup_folders(jobs_dir: Path, job_name: str = "") -> list[Path]:
         entries = sorted(jobs_dir.iterdir())
     except FileNotFoundError:
         return []
-    return [folder for folder in entries
-            if folder.name.startswith(prefix) and _SAVE_BACKUP_MARK in folder.name and folder.is_dir()]
+    folders = []
+    for folder in entries:
+        if not (folder.name.startswith(prefix) and _SAVE_BACKUP_MARK in folder.name):
+            continue
+        try:
+            if stat.S_ISDIR(nofollow_stat(folder).st_mode):
+                folders.append(folder)
+        except (OSError, ValueError):
+            continue
+    return folders
 
 
 def _read_backup_manifest(folder: Path) -> dict[str, Any] | None:
     """The folder's manifest, or None if it has none. A manifest that exists but cannot be read raises: the folder
     is then kept, not dropped as if the save had not started."""
     path = folder / _SAVE_BACKUP_MANIFEST
+    require_regular_artifacts(folder, (_SAVE_BACKUP_MANIFEST, _SAVE_BACKUP_OWNER, *_SAVE_BACKUP_FILES, *_TRANSCRIPT_SAVE_VIDEOS))
     if not path.is_file():
         return None
     manifest = json.loads(path.read_text(encoding="utf-8"))
@@ -1421,8 +1468,9 @@ def _settle_backup_folder(settings: Any, jobs_dir: Path, folder: Path) -> bool:
     written)."""
     log = logging.getLogger(__name__)
     try:
+        require_regular_artifacts(folder, (_SAVE_BACKUP_OWNER,))
         owner = _take_backup_folder(folder)
-    except OSError:
+    except (OSError, ValueError):
         log.warning("Could not open %s; it is settled later", folder, exc_info=True)
         return False
     if owner is None:
@@ -1430,7 +1478,12 @@ def _settle_backup_folder(settings: Any, jobs_dir: Path, folder: Path) -> bool:
         return False
     try:
         manifest = _read_backup_manifest(folder)
-        job_dir = jobs_dir / str((manifest or {}).get("job") or folder.name[1:].split(_SAVE_BACKUP_MARK, 1)[0])
+        folder_job = folder.name[1:].rsplit(_SAVE_BACKUP_MARK, 1)[0]
+        job_name = str((manifest or {}).get("job") or folder_job)
+        job_dir = safe_job_dir(jobs_dir, job_name)
+        if job_name != folder_job or job_dir is None:
+            raise ValueError("invalid saved job backup destination")
+        require_regular_artifacts(job_dir, _REVIEW_ARTIFACTS)
         backup = _TranscriptFilesBackup._reopen(job_dir, folder, manifest or {}, owner)
         if manifest is None:
             for name in _TRANSCRIPT_SAVE_VIDEOS:
@@ -1537,7 +1590,7 @@ _held_transcripts_lock = threading.Lock()
 
 
 def _held_transcript_key(job: Job) -> str:
-    return str(job.job_dir.resolve())
+    return str(checked_local_directory(job.job_dir, allow_missing=True))
 
 
 def _transcript_apply_lock(key: str) -> JobSaveLock:

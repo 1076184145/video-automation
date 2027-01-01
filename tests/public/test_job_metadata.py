@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import threading
 from dataclasses import replace
-from http.client import HTTPConnection
+from auth_test_support import AuthenticatedConnection
 from pathlib import Path
 
 import pytest
@@ -20,7 +20,7 @@ def request_job(settings):
     thread.start()
 
     def request(source=None):
-        client = HTTPConnection(*server.server_address, timeout=10)
+        client = AuthenticatedConnection(server, timeout=10)
         try:
             if source is None:
                 client.request("GET", "/jobs")

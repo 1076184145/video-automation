@@ -14,7 +14,7 @@ import sqlite3
 import threading
 from dataclasses import replace
 from functools import partial
-from http.client import HTTPConnection
+from auth_test_support import AuthenticatedConnection
 from typing import Any
 
 import pytest
@@ -80,7 +80,7 @@ class Client:
         self.start()
 
     def post(self, path: str, body: dict[str, Any]) -> tuple[int, Any]:
-        client = HTTPConnection(*self.server.server_address, timeout=10)
+        client = AuthenticatedConnection(self.server, timeout=10)
         try:
             client.request("POST", path, json.dumps(body), {"Content-Type": "application/json"})
             response = client.getresponse()

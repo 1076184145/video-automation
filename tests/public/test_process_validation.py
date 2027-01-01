@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import threading
 from dataclasses import replace
-from http.client import HTTPConnection
+from auth_test_support import AuthenticatedConnection
 from pathlib import Path
 
 import pytest
@@ -21,7 +21,7 @@ def request_api(settings):
     thread.start()
 
     def request(route, payload=None):
-        client = HTTPConnection(*server.server_address, timeout=10)
+        client = AuthenticatedConnection(server, timeout=10)
         try:
             if payload is None:
                 client.request("GET", route)

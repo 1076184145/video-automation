@@ -1,7 +1,16 @@
 from __future__ import annotations
 
 import json
+import socket
+import ssl
+from urllib.error import URLError
 from typing import Any
+
+from .url_security import ProviderTransportError
+
+
+MAX_PROVIDER_ERROR_BYTES = 8192
+MAX_TEXT_PROVIDER_RESPONSE_BYTES = 2 * 1024 * 1024
 
 
 PROVIDER_ERROR_CODES = {
@@ -70,9 +79,17 @@ def provider_http_error(
         provider,
         operation,
         code,
-        message,
+        _HTTP_ERROR_MESSAGES.get(code, "Provider rejected the HTTP request."),
         http_status=http_status,
     )
+
+
+_HTTP_ERROR_MESSAGES = {
+    "credentials_invalid": "Provider rejected the configured credentials.",
+    "quota_exhausted": "Provider quota or billing limit reached.",
+    "rate_limited": "Provider request rate limit reached.",
+    "model_unavailable": "The configured model is not available from this provider.",
+}
 
 
 def provider_network_error(
@@ -80,12 +97,51 @@ def provider_network_error(
     operation: str,
     error: BaseException,
 ) -> ProviderRequestError:
-    return ProviderRequestError(
-        provider,
-        operation,
-        "network_error",
-        str(error) or type(error).__name__,
-    )
+    # Network exceptions can contain URLs, query credentials, response content,
+    # or filesystem paths. Preserve useful error categories, not raw strings.
+    reason = error.reason if isinstance(error, URLError) else error
+    if isinstance(reason, ProviderTransportError):
+        detail = "Provider redirect blocked: destination must remain on the same secure origin."
+    elif isinstance(reason, TimeoutError):
+        detail = "Provider connection or response timed out."
+    elif isinstance(reason, ssl.SSLError):
+        detail = "Provider TLS connection failed."
+    elif isinstance(reason, socket.gaierror):
+        detail = "Provider hostname could not be resolved."
+    elif isinstance(reason, ConnectionRefusedError):
+        detail = "Provider connection was refused."
+    else:
+        detail = "Provider connection failed."
+    return ProviderRequestError(provider, operation, "network_error", detail)
+
+
+def read_provider_error(error: Any) -> str:
+    """Read a bounded error body for transient classification only."""
+    try:
+        return error.read(MAX_PROVIDER_ERROR_BYTES).decode("utf-8", errors="replace")
+    except (OSError, ValueError):
+        return ""
+    finally:
+        error.close()
+
+
+def read_provider_json(response: Any, max_bytes: int, provider: str, operation: str) -> dict[str, Any]:
+    data = response.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ProviderRequestError(
+            provider, operation, "response_invalid", "Provider response exceeds the allowed size."
+        )
+    try:
+        payload = json.loads(data)
+    except (ValueError, RecursionError):
+        raise ProviderRequestError(
+            provider, operation, "response_invalid", "Provider returned invalid JSON."
+        ) from None
+    if not isinstance(payload, dict):
+        raise ProviderRequestError(
+            provider, operation, "response_invalid", "Provider returned an invalid JSON object."
+        )
+    return payload
 
 
 def provider_error_code(error: BaseException) -> str:
@@ -100,7 +156,7 @@ def _provider_error_detail(response_body: str) -> tuple[str, str]:
         return "The provider returned an empty error response.", ""
     try:
         payload = json.loads(body)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return _safe_provider_message(body), ""
     if not isinstance(payload, dict):
         return _safe_provider_message(body), ""

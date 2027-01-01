@@ -9,7 +9,7 @@ import subprocess
 import sys
 import threading
 from dataclasses import replace
-from http.client import HTTPConnection
+from auth_test_support import AuthenticatedConnection
 from pathlib import Path
 
 import pytest
@@ -449,7 +449,7 @@ def request_local(settings):
     thread.start()
 
     def send(query="", post=False, headers=None):
-        connection = HTTPConnection(*server.server_address, timeout=5)
+        connection = AuthenticatedConnection(server, timeout=5)
         try:
             connection.request("POST" if post else "GET", "/api/diagnostics" + query,
                                '{"path":"ignored"}' if post else None, headers or {})

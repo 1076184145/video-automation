@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .resources import CrossProcessFileLock, ResourceWaitTimeout
+from .path_security import checked_local_directory, require_regular_artifacts
 
 _SAVE_LOCKS_FOLDER = "job-save-locks"  # beside the library database, outside the jobs folder
 
@@ -19,7 +20,7 @@ class JobSaveLock:
 
     def __init__(self, job_dir: Path) -> None:
         self._thread_lock = threading.Lock()
-        self._path = job_dir.resolve().parent.parent / _SAVE_LOCKS_FOLDER / f"{job_dir.name}.lock"
+        self._path = checked_local_directory(job_dir, allow_missing=True).parent.parent / _SAVE_LOCKS_FOLDER / f"{job_dir.name}.lock"
         self._file_lock: CrossProcessFileLock | None = None
 
     def acquire(self, blocking: bool = True) -> bool:
@@ -27,6 +28,8 @@ class JobSaveLock:
             return False
         file_lock = CrossProcessFileLock(self._path, poll_interval_seconds=0.05)
         try:
+            lock_dir = checked_local_directory(self._path.parent, allow_missing=True)
+            require_regular_artifacts(lock_dir, (self._path.name,))
             file_lock.acquire(max_wait_seconds=None if blocking else 0)
         except ResourceWaitTimeout:
             self._thread_lock.release()
@@ -63,7 +66,7 @@ _LOCKS_GUARD = threading.Lock()
 
 def job_save_lock(job_dir: Path) -> JobSaveLock:
     """Return the one shared lock instance for ``job_dir``, keyed by its normalized path."""
-    key = job_dir.resolve()
+    key = checked_local_directory(job_dir, allow_missing=True)
     with _LOCKS_GUARD:
         lock = _LOCKS.get(key)
         if lock is None:

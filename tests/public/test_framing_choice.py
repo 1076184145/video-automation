@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from http.client import HTTPConnection
+from auth_test_support import AuthenticatedConnection
 from pathlib import Path
 from unittest.mock import patch
 
@@ -91,7 +91,7 @@ def ask(client, recording):  # noqa: F811
 
 
 def answer_to(client, route: str) -> dict:  # noqa: F811
-    connection = HTTPConnection(*client.server.server_address, timeout=10)
+    connection = AuthenticatedConnection(client.server, timeout=10)
     try:
         connection.request("GET", route)
         return json.loads(connection.getresponse().read())

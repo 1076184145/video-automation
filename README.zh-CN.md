@@ -62,7 +62,7 @@ python3 -m venv venv
 - 如需使用 OpenAI Whisper 命令行版，改用 `requirements.txt`；如需 FunASR（搭配 Faster-Whisper 作为备用），改用 `requirements-transcription-funasr.txt`；桌面打包、Pillow（本地封面）和 Demucs（人声分离）等可选依赖在 `requirements-optional.txt`。
 - 如果使用 WSL，必须在 WSL 内单独创建 Linux 虚拟环境，不能直接共用 Windows 下的虚拟环境。
 
-启动后在浏览器打开 [http://127.0.0.1:8765/#/](http://127.0.0.1:8765/#/)。使用期间不要关闭运行服务的终端窗口。
+启动后在浏览器打开交互式终端打印的私密会话链接，使用期间不要关闭终端窗口。桌面应用自动认证；直接打开 [http://127.0.0.1:8765/#/](http://127.0.0.1:8765/#/) 需要输入会话令牌，请勿分享令牌。
 
 ### 可选：本地开源 AI 模型（Hugging Face）
 
@@ -223,7 +223,7 @@ python3 -m venv venv
 .\venv\Scripts\python.exe .\tools\ci_smoke.py
 ```
 
-本地 Web 服务默认只允许本机访问（监听 `127.0.0.1:8765`），直接绑定外部地址会被默认拒绝。只有显式设置 `API_ALLOW_REMOTE=true` 才允许远程访问；注意这个开关**不提供登录认证**，远程使用时必须自行配置防火墙、带认证的反向代理和 HTTPS。如果通过反向代理访问本机服务，请把对外访问的域名加入 `API_ALLOWED_ORIGINS`，供 Host 检查使用。参与开发前请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
+本地 Web 服务默认只允许本机访问（监听 `127.0.0.1:8765`），直接绑定外部地址会被默认拒绝。只有显式设置 `API_ALLOW_REMOTE=true` 才允许远程访问；本地和远程的任务及 API 均需要私密会话令牌。这个远程开关不能替代防火墙、带认证的反向代理和 HTTPS。工具路径、远程 AI 请求限额及 MCP 认证请见 [SECURITY.md](SECURITY.md)。如果通过反向代理访问本机服务，请把对外访问的域名加入 `API_ALLOWED_ORIGINS`，供 Host 检查使用。参与开发前请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 隐私与使用边界
 

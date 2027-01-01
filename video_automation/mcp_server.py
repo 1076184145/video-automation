@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import os
 import re
 from typing import Any
 from urllib.parse import quote
@@ -16,9 +17,12 @@ _LOCAL_PATH = re.compile(r"(?<!\w)(?:[A-Za-z]:[\\/]|\\\\|(?<![:/])/(?!/))[^\s<>\
 
 
 def _get_json(port: int, route: str) -> Any:
+    token = os.environ.get("VIDEO_AUTOMATION_API_TOKEN", "")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", token):
+        raise ValueError("Set VIDEO_AUTOMATION_API_TOKEN to the private local API session token.")
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
     try:
-        connection.request("GET", route, headers={"Accept": "application/json"})
+        connection.request("GET", route, headers={"Accept": "application/json", "Authorization": f"Bearer {token}"})
         response = connection.getresponse()
         if response.status == 404:
             raise ValueError("Video job not found.")

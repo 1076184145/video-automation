@@ -15,6 +15,7 @@ import os
 import platform
 import re
 import socket
+import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterable
@@ -23,9 +24,11 @@ from typing import Any, TypeVar
 
 from . import __version__
 from .build_info import build_info
+from .api_security import SESSION_TOKEN_ENV
 from .config import Settings
 from .health import health_payload
-from .jobs import list_jobs, safe_job_dir
+from .jobs import list_jobs, safe_job_dir, valid_job_name
+from .path_security import checked_local_directory, nofollow_stat, regular_file
 
 ISSUE_URL = "https://github.com/1076184145/video-automation/issues/new?template=bug_report.yml"
 # GitHub prefills an issue-form field from the query parameter named after the field's id in
@@ -52,7 +55,7 @@ HEADER = re.compile(
     r"(?i)\b((?:proxy-)?authorization|(?:set-)?cookie|x-(?:goog-)?api-key|x-auth-token)(\s*[\"']?\s*[:=]\s*)\S.*"
 )
 SCHEME = re.compile(r"(?i)\b(bearer|basic)(\s+)([A-Za-z0-9._~+/-]+=*)")
-QUERY = re.compile(r"(?i)([?&;](?:key|code|sig|signature|token|access_token|x-amz-[\w-]+|x-goog-[\w-]+)=)[^&#\s\"'<>]+")
+QUERY = re.compile(r"(?i)([?#&;](?:key|code|sig|signature|token|access_token|auth|launch|launch_token|session_token|media_token|event_token|x-amz-[\w-]+|x-goog-[\w-]+)=)[^&#\s\"'<>]+")
 KEYED = re.compile(
     r"(?i)(?<![\w-])[\w.-]*?"
     r"(?:api[_-]?key|apikey|access[_-]?key|secret|passw(?:or)?d|pwd|token|credentials?|cookie|sessdata|bili_jct|"
@@ -79,6 +82,9 @@ TOKENS = re.compile(
     r"|\bhf_[A-Za-z0-9]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}"
     r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
     r"|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"
+    # token_urlsafe(32): exact standalone app launch/session/file/event credential.
+    r"|(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"
+    r"|(?<![A-Za-z0-9_-])[0-9]{9,12}_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"
 )
 USERINFO = re.compile(r"(?<=://)[^\s/@\"'<>]+@")
 EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])")
@@ -264,6 +270,8 @@ class Redactor:
         self.hide_names = hide_names
         self.aliases: dict[tuple[str, str], str] = {}
         self.identities = _identities()
+        configured_token = os.environ.get(SESSION_TOKEN_ENV, "")
+        self.configured_api_token = configured_token if re.fullmatch(r"[A-Za-z0-9_-]{43,128}", configured_token) else ""
         kinds: dict[str, str] = {}
         for value, kind in known_names:
             value = str(value or "").strip()
@@ -287,6 +295,8 @@ class Redactor:
         return "\n".join(self.line(line) for line in _private_keys(lines))
 
     def line(self, line: str) -> str:
+        if self.configured_api_token:
+            line = line.replace(self.configured_api_token, REDACTED)
         if BLOB.fullmatch(line) and all(re.search(cls, line) for cls in ("[A-Z]", "[a-z]", "[0-9]")):
             return REDACTED
         line = HEADER.sub(lambda m: m[1] + m[2] + REDACTED, line)
@@ -396,9 +406,18 @@ def known_names(settings: Settings) -> list[tuple[str, str]]:
 
     Each job.json is read on its own, so one damaged job does not expose the names of all the others."""
     names: list[tuple[str, str]] = []
-    for state in sorted(Path(settings.jobs_dir).glob("*/job.json")):
-        folder = state.parent.name
-        if folder.startswith("."):
+    try:
+        root = checked_local_directory(Path(settings.jobs_dir))
+        folders = sorted(root.iterdir())
+    except (OSError, ValueError):
+        return names
+    for entry in folders:
+        folder = entry.name
+        directory = safe_job_dir(root, folder)
+        if directory is None:
+            continue
+        state = directory / "job.json"
+        if not regular_file(state):
             continue
         names.append((folder, "job"))
         shaped = re.fullmatch(r"\d{8}-\d{6}-(.+)-[0-9a-f]{32}", folder)
@@ -415,7 +434,7 @@ def known_names(settings: Settings) -> list[tuple[str, str]]:
 
 
 def validate_job_id(job_id: str) -> None:
-    if job_id and (job_id.strip().startswith(".") or len(job_id) > 255 or re.search(r"[/\\:\x00-\x1f]", job_id)):
+    if job_id and not valid_job_name(job_id):
         raise ValueError("invalid job_id")
 
 
@@ -428,23 +447,28 @@ def _job_log(settings: Settings, job_id: str) -> Path | None:
             return None
         name = failed.job_dir.name
     directory = safe_job_dir(settings.jobs_dir, name)
-    if directory is None or directory.parent != Path(settings.jobs_dir).resolve():
+    if directory is None:
         return None
     log = directory / "job.log"
-    return log if log.is_file() and not log.is_symlink() else None
+    return log if regular_file(log) else None
 
 
 def log_sources(settings: Settings, job_id: str, notes: list[str] | None = None) -> list[Path]:
     """The newest app log plus the selected job's log, defaulting to the most recently updated failed job."""
     newest: tuple[int, Path] | None = None
-    for name in LOG_NAMES:
-        candidate = settings.logs_dir / name
+    try:
+        logs_root = checked_local_directory(settings.logs_dir)
+    except (OSError, ValueError):
+        logs_root = None
+    for name in LOG_NAMES if logs_root is not None else ():
+        candidate = logs_root / name
         try:
-            if candidate.is_file() and not candidate.is_symlink():
-                modified = candidate.stat().st_mtime_ns
+            info = nofollow_stat(candidate)
+            if stat.S_ISREG(info.st_mode):
+                modified = info.st_mtime_ns
                 if newest is None or modified > newest[0]:
                     newest = modified, candidate
-        except OSError:
+        except (OSError, ValueError):
             continue
     paths = [newest[1]] if newest else []
     try:

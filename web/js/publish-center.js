@@ -1,3 +1,4 @@
+import { refreshVisibleFiles } from "./session-auth.js";
 import { API, isAbortError } from "./api.js";
 import { localizedErrorMessage, t } from "./i18n.js";
 import { setButtonLoading, showToast } from "./toast.js";
@@ -28,6 +29,7 @@ export async function renderPublishCenterPage(_match, { signal } = {}) {
         packages: packages.items || [],
       };
       app.innerHTML = renderPublishCenter(state);
+      void refreshVisibleFiles();
     } catch (error) {
       if (!isActive() || version !== loadVersion || isAbortError(error, signal)) return;
       app.innerHTML = errorState(error.message || t("common.error"), { retryLabel: t("common.retry") });
